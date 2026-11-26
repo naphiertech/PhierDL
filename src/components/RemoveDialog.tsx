@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { X } from "lucide-react";
 
+import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import type { DownloadRecord } from "../types/download";
 
 interface RemoveDialogProps {
@@ -14,6 +15,9 @@ export function RemoveDialog({
   onClose,
   onConfirm,
 }: RemoveDialogProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(dialogRef);
+
   const [deleteFile, setDeleteFile] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +41,7 @@ export function RemoveDialog({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="remove-dialog-title"

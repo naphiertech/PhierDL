@@ -6,6 +6,7 @@ import App from "./App";
 import type {
   AppSettings,
   CategoryRecord,
+  ClipboardUrlEvent,
   DownloadRecord,
   EngineEvent,
   QueueRecord,
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   getDefaultDownloadDir: vi.fn(),
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  regenerateLoopbackToken: vi.fn(),
   listQueues: vi.fn(),
   createQueue: vi.fn(),
   updateQueue: vi.fn(),
@@ -45,7 +47,9 @@ const mocks = vi.hoisted(() => ({
   openFile: vi.fn(),
   revealInFileManager: vi.fn(),
   subscribeEngineEvents: vi.fn(),
+  subscribeClipboardUrls: vi.fn(),
   emit: null as ((event: EngineEvent) => void) | null,
+  emitClipboard: null as ((event: ClipboardUrlEvent) => void) | null,
 }));
 
 vi.mock("./lib/ipc", async (importOriginal) => {
@@ -71,6 +75,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     getDefaultDownloadDir: mocks.getDefaultDownloadDir,
     getSettings: mocks.getSettings,
     updateSettings: mocks.updateSettings,
+    regenerateLoopbackToken: mocks.regenerateLoopbackToken,
     listQueues: mocks.listQueues,
     createQueue: mocks.createQueue,
     updateQueue: mocks.updateQueue,
@@ -85,6 +90,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     openFile: mocks.openFile,
     revealInFileManager: mocks.revealInFileManager,
     subscribeEngineEvents: mocks.subscribeEngineEvents,
+    subscribeClipboardUrls: mocks.subscribeClipboardUrls,
   };
 });
 
@@ -97,6 +103,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   duplicatePolicy: "auto_rename",
   themeMode: "light",
   accentColor: "monochrome",
+  closeToTray: true,
+  notifyOnComplete: true,
+  notifyOnFailure: true,
+  notifyOnNeedsRefresh: true,
+  notifyOnQueueComplete: true,
+  clipboardMonitorEnabled: false,
+  loopbackPort: 47832,
+  loopbackAuthToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 };
 
 const DEFAULT_QUEUES: QueueRecord[] = [
@@ -188,11 +202,17 @@ describe("PhierDL App", () => {
     document.documentElement.dataset.theme = "light";
     document.documentElement.style.removeProperty("--color-accent");
     mocks.emit = null;
+    mocks.emitClipboard = null;
     mocks.listDownloads.mockResolvedValue([]);
     mocks.queryDownloads.mockResolvedValue(undefined);
     mocks.getDefaultDownloadDir.mockResolvedValue("C:/Downloads");
     mocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS });
     mocks.updateSettings.mockImplementation(async (s: AppSettings) => s);
+    mocks.regenerateLoopbackToken.mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      loopbackAuthToken:
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    });
     mocks.listQueues.mockResolvedValue([...DEFAULT_QUEUES]);
     mocks.listCategories.mockResolvedValue([...DEFAULT_CATEGORIES]);
     mocks.getGlobalSpeedLimit.mockResolvedValue({
@@ -212,6 +232,14 @@ describe("PhierDL App", () => {
         mocks.emit = handler;
         return () => {
           mocks.emit = null;
+        };
+      },
+    );
+    mocks.subscribeClipboardUrls.mockImplementation(
+      async (handler: (event: ClipboardUrlEvent) => void) => {
+        mocks.emitClipboard = handler;
+        return () => {
+          mocks.emitClipboard = null;
         };
       },
     );
@@ -524,13 +552,27 @@ describe("PhierDL App", () => {
       await screen.findByRole("heading", { name: /^settings$/i }),
     ).toBeInTheDocument();
 
-    // Switch to Dark mode and verify root data-theme attribute updates.
-    await user.click(screen.getByRole("radio", { name: /^dark$/i }));
+    // Switch to Dark mode via click, then ArrowRight to System and confirm DOM focus follows.
+    const darkRadio = screen.getByRole("radio", { name: /^dark$/i });
+    const systemRadio = screen.getByRole("radio", { name: /^system$/i });
+    await user.click(darkRadio);
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe("dark");
       expect(mocks.updateSettings).toHaveBeenCalledWith(
         expect.objectContaining({ themeMode: "dark" }),
       );
+    });
+    darkRadio.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(systemRadio).toHaveFocus();
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ themeMode: "system" }),
+      );
+    });
+    await user.click(darkRadio);
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe("dark");
     });
 
     // Reject low-contrast custom hex in dark mode (#1a1a1a on #141414 fails 4.5:1).
@@ -733,5 +775,155 @@ describe("PhierDL App", () => {
     await waitFor(() => {
       expect(mocks.removeDownload).toHaveBeenCalledWith("dl-doc", true);
     });
+  });
+
+  it("displays quiet clipboard URL banner, deduplicates repeated reads, supports dismiss and one-click add", async () => {
+    const user = userEvent.setup();
+    mocks.addDownload.mockResolvedValue(
+      makeRecord({
+        id: "dl-clip",
+        filename: "sdk.tar.gz",
+        url: "https://cdn.example.com/sdk.tar.gz",
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(mocks.subscribeClipboardUrls).toHaveBeenCalledTimes(1);
+    });
+
+    // Emit first URL -> banner appears without opening a modal.
+    act(() => {
+      mocks.emitClipboard?.({ url: "https://cdn.example.com/first.zip" });
+    });
+    const banner = await screen.findByRole("status", {
+      name: /clipboard url detected/i,
+    });
+    expect(banner).toHaveTextContent("https://cdn.example.com/first.zip");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Dismiss and re-emit same URL -> deduplicated, banner stays hidden.
+    await user.click(
+      within(banner).getByRole("button", { name: /dismiss clipboard url/i }),
+    );
+    expect(
+      screen.queryByRole("status", { name: /clipboard url detected/i }),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      mocks.emitClipboard?.({ url: "https://cdn.example.com/first.zip" });
+    });
+    expect(
+      screen.queryByRole("status", { name: /clipboard url detected/i }),
+    ).not.toBeInTheDocument();
+
+    // Emit a new URL -> click one-click Add download.
+    act(() => {
+      mocks.emitClipboard?.({ url: "https://cdn.example.com/sdk.tar.gz" });
+    });
+    const secondBanner = await screen.findByRole("status", {
+      name: /clipboard url detected/i,
+    });
+    await user.click(
+      within(secondBanner).getByRole("button", { name: /add download/i }),
+    );
+
+    await waitFor(() => {
+      expect(mocks.addDownload).toHaveBeenCalledWith({
+        url: "https://cdn.example.com/sdk.tar.gz",
+        queueId: "default",
+      });
+    });
+    expect(
+      screen.queryByRole("status", { name: /clipboard url detected/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("persists tray, notification, clipboard, loopback port settings, and regenerates pairing token", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+
+    // Toggle close-to-tray off.
+    await user.click(
+      screen.getByLabelText(/minimize to system tray when closing window/i),
+    );
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ closeToTray: false }),
+      );
+    });
+
+    // Toggle clipboard monitor on.
+    await user.click(
+      screen.getByLabelText(/monitor clipboard for downloadable urls/i),
+    );
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ clipboardMonitorEnabled: true }),
+      );
+    });
+
+    // Toggle download failure notifications off.
+    await user.click(screen.getByLabelText(/notify on download failure/i));
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ notifyOnFailure: false }),
+      );
+    });
+
+    // Update loopback port.
+    const portInput = screen.getByLabelText(/loopback port/i);
+    await user.clear(portInput);
+    await user.type(portInput, "48900");
+    await user.click(screen.getByRole("button", { name: /save port/i }));
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ loopbackPort: 48900 }),
+      );
+    });
+
+    // Pairing token displays and regenerates via IPC.
+    const tokenInput = screen.getByLabelText(/pairing token/i);
+    expect(tokenInput).toHaveValue(DEFAULT_SETTINGS.loopbackAuthToken);
+    await user.click(screen.getByRole("button", { name: /regenerate/i }));
+    await waitFor(() => {
+      expect(mocks.regenerateLoopbackToken).toHaveBeenCalledTimes(1);
+      expect(tokenInput).toHaveValue(
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      );
+    });
+  });
+
+  it("traps Tab focus inside modal dialogs and restores focus when closed", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const newDlBtn = await screen.findByRole("button", {
+      name: /new download/i,
+    });
+    newDlBtn.focus();
+    await user.click(newDlBtn);
+
+    const dialog = screen.getByRole("dialog");
+    const closeBtn = within(dialog).getByRole("button", {
+      name: /close dialog/i,
+    });
+    const submitBtn = within(dialog).getByRole("button", {
+      name: /^download$/i,
+    });
+
+    // Tab from last focusable wraps to first; Shift+Tab from first wraps to last.
+    submitBtn.focus();
+    await user.tab();
+    expect(closeBtn).toHaveFocus();
+
+    await user.tab({ shift: true });
+    expect(submitBtn).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(newDlBtn).toHaveFocus();
   });
 });

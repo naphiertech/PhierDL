@@ -15,13 +15,22 @@ workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+axum.workspace = true
 dirs = "6"
 phierdl-engine = { path = "../crates/engine" }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile = "3"

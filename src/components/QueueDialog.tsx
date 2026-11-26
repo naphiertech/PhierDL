@@ -1,5 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Trash2, X } from "lucide-react";
+
+import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 
 import type {
   CreateQueueRequest,
@@ -37,6 +39,9 @@ export function QueueDialog({
   onUpdate,
   onDelete,
 }: QueueDialogProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(dialogRef);
+
   const [name, setName] = useState(queue?.name ?? "");
   const [maxConcurrent, setMaxConcurrent] = useState(
     String(queue?.maxConcurrent ?? 3),
@@ -113,6 +118,7 @@ export function QueueDialog({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="queue-dialog-title"

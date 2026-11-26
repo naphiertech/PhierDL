@@ -19,7 +19,7 @@ interface ToolbarProps {
 }
 
 const GHOST_BTN =
-  "inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
+  "inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
 
 export function Toolbar({
   title,
@@ -94,8 +94,8 @@ export function Toolbar({
         ) : null}
       </div>
 
-      <div className="flex items-center gap-2">
-        <div className="relative flex items-center">
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="relative flex min-w-[120px] items-center">
           <Search
             size={16}
             strokeWidth={1.5}
@@ -109,7 +109,7 @@ export function Toolbar({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search filename or URL"
-            className="h-8 w-52 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] pl-8 pr-7 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
+            className="h-8 w-44 min-w-[120px] rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] pl-8 pr-7 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
           />
           {searchQuery ? (
             <button
@@ -175,7 +175,7 @@ export function Toolbar({
         <button
           type="button"
           onClick={onOpenAddDialog}
-          className="inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
+          className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
         >
           <Plus size={16} strokeWidth={1.5} />
           <span>New download</span>

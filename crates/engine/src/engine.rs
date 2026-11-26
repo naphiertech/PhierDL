@@ -61,6 +61,7 @@ struct QueueRuntime {
     manual_override_open: bool,
     last_window_open: Option<bool>,
     paused_by_schedule: HashSet<String>,
+    completion_notified: bool,
 }
 
 impl QueueRuntime {
@@ -74,6 +75,7 @@ impl QueueRuntime {
             manual_override_open: false,
             last_window_open: None,
             paused_by_schedule: HashSet::new(),
+            completion_notified: true,
         }
     }
 
@@ -154,7 +156,11 @@ impl DownloadEngine {
             );
         }
 
-        let settings = db.get_settings(config.default_download_dir.clone()).await?;
+        let mut settings = db.get_settings(config.default_download_dir.clone()).await?;
+        if settings.loopback_auth_token.trim().is_empty() {
+            settings.loopback_auth_token = generate_loopback_token();
+            db.save_settings(settings.clone()).await?;
+        }
         let persisted_limit = db.get_global_speed_limit().await?;
         let effective_bps = if persisted_limit.enabled && persisted_limit.limit_bps > 0 {
             Some(persisted_limit.limit_bps)
@@ -332,12 +338,45 @@ impl DownloadEngine {
                 "default download directory cannot be empty".to_string(),
             ));
         }
+        if next.loopback_port < 1024 {
+            return Err(EngineError::InvalidSettings(
+                "loopback port must be between 1024 and 65535".to_string(),
+            ));
+        }
         next.default_download_dir = dir_trimmed.to_string();
         next.default_max_connections = next.default_max_connections.clamp(1, 16);
         next.max_retries = next.max_retries.min(20);
         next.accent_color = validate_accent_color(&next.accent_color)?;
 
+        // Keep loopback_auth_token server-owned so stale drafts or weak values cannot overwrite it.
+        // Token rotation happens exclusively via `regenerate_loopback_token`.
+        let current_token = self.get_settings().loopback_auth_token;
+        next.loopback_auth_token = if current_token.trim().is_empty() {
+            generate_loopback_token()
+        } else {
+            current_token
+        };
+
         tokio::fs::create_dir_all(&next.default_download_dir).await?;
+        self.inner.db.save_settings(next.clone()).await?;
+        {
+            let mut guard = self
+                .inner
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = next.clone();
+        }
+        let _ = self.inner.events.send(EngineEvent::SettingsUpdated {
+            settings: next.clone(),
+        });
+        Ok(next)
+    }
+
+    /// Generates a new cryptographically random loopback pairing token and persists it to SQLite.
+    pub async fn regenerate_loopback_token(&self) -> Result<AppSettings, EngineError> {
+        let mut next = self.get_settings();
+        next.loopback_auth_token = generate_loopback_token();
         self.inner.db.save_settings(next.clone()).await?;
         {
             let mut guard = self
@@ -1099,6 +1138,21 @@ impl DownloadEngine {
     }
 
     pub async fn pause_all(&self) -> Result<(), EngineError> {
+        // Pause all Queued items first so finishing active transfers cannot immediately promote them.
+        let downloads = self.inner.db.list_downloads().await?;
+        for mut dl in downloads {
+            if dl.status == DownloadStatus::Queued {
+                let _ = transition_status(
+                    &self.inner.db,
+                    &self.inner.events,
+                    &mut dl,
+                    DownloadStatus::Paused,
+                    None,
+                )
+                .await;
+            }
+        }
+
         let ids: Vec<String> = self
             .inner
             .active
@@ -1457,6 +1511,13 @@ fn spawn_transfer_with_permit(
         );
     }
 
+    {
+        let mut guard = inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rt) = guard.get_mut(&queue_id) {
+            rt.completion_notified = false;
+        }
+    }
+
     let ctx = TransferContext {
         db: inner.db.clone(),
         client: inner.client.clone(),
@@ -1468,7 +1529,7 @@ fn spawn_transfer_with_permit(
     };
 
     tokio::spawn(async move {
-        run_download_lifecycle(&inner, ctx, record, launch, stop_reason).await;
+        let completed = run_download_lifecycle(&inner, ctx, record, launch, stop_reason).await;
 
         inner
             .active
@@ -1480,8 +1541,58 @@ fn spawn_transfer_with_permit(
 
         if !inner.shutdown_token.is_cancelled() {
             dispatch_queue(&inner, &queue_id).await;
+            if completed {
+                maybe_emit_queue_completed(&inner, &queue_id).await;
+            }
         }
     });
+}
+
+async fn maybe_emit_queue_completed(inner: &EngineInner, queue_id: &str) {
+    let Ok(items) = inner.db.list_downloads_in_queue(queue_id.to_string()).await else {
+        return;
+    };
+    let has_remaining = items.iter().any(|d| {
+        matches!(
+            d.status,
+            DownloadStatus::Queued
+                | DownloadStatus::Probing
+                | DownloadStatus::Downloading
+                | DownloadStatus::Verifying
+        )
+    });
+    if has_remaining {
+        return;
+    }
+
+    let should_notify = {
+        let active_guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+        let has_active_in_queue = active_guard.values().any(|h| h.queue_id == queue_id);
+        if has_active_in_queue {
+            false
+        } else {
+            let mut queues_guard = inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+            queues_guard.get_mut(queue_id).is_some_and(|rt| {
+                if rt.completion_notified {
+                    false
+                } else {
+                    rt.completion_notified = true;
+                    true
+                }
+            })
+        }
+    };
+
+    if should_notify && let Ok(queue) = inner.db.get_queue(queue_id.to_string()).await {
+        let _ = inner.events.send(EngineEvent::QueueCompleted {
+            queue_id: queue.id,
+            queue_name: queue.name,
+        });
+    }
+}
+
+fn generate_loopback_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 fn release_permit(permit: OwnedSemaphorePermit, shrink_debt: &AtomicUsize) {
@@ -1503,11 +1614,11 @@ async fn run_download_lifecycle(
     mut record: DownloadRecord,
     launch: PendingLaunch,
     stop_reason: Arc<Mutex<Option<StopReason>>>,
-) {
+) -> bool {
     let outcome = execute_download(inner, &ctx, &mut record, &launch).await;
 
     match outcome {
-        Ok(TransferStop::Completed) => {}
+        Ok(TransferStop::Completed) => true,
         Ok(TransferStop::Cancelled) => {
             let reason = *stop_reason.lock().unwrap_or_else(|e| e.into_inner());
             match reason {
@@ -1538,6 +1649,7 @@ async fn run_download_lifecycle(
                     .await;
                 }
             }
+            false
         }
         Ok(TransferStop::LinkExpired { status, url }) => {
             let msg = EngineError::LinkExpired { status, url }.to_string();
@@ -1549,6 +1661,7 @@ async fn run_download_lifecycle(
                 Some(msg),
             )
             .await;
+            false
         }
         Ok(TransferStop::Failed(err)) | Err(err) => {
             if let EngineError::LinkExpired { .. } = &err {
@@ -1560,7 +1673,7 @@ async fn run_download_lifecycle(
                     Some(err.to_string()),
                 )
                 .await;
-                return;
+                return false;
             }
             warn!(download_id = %record.id, error = %err, "download failed");
             if let Err(db_err) = transition_status(
@@ -1574,6 +1687,7 @@ async fn run_download_lifecycle(
             {
                 error!(download_id = %record.id, error = %db_err, "failed to persist Failed status");
             }
+            false
         }
     }
 }

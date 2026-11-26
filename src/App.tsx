@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Clipboard, Plus, X } from "lucide-react";
 
 import { AddDownloadDialog } from "./components/AddDownloadDialog";
 import { DownloadList } from "./components/DownloadList";
@@ -25,12 +26,14 @@ import {
   listQueues,
   moveDownloadToQueue,
   openFile,
+  parseDuplicateError,
   pauseAll,
   pauseDownload,
   pauseQueue,
   pickFolder,
   queryDownloads,
   refreshDownloadLink,
+  regenerateLoopbackToken,
   removeDownload,
   reorderQueue,
   restartDownload,
@@ -41,6 +44,7 @@ import {
   setDownloadSpeedLimit,
   setGlobalSpeedLimit,
   startQueue,
+  subscribeClipboardUrls,
   subscribeEngineEvents,
   updateCategory,
   updateQueue,
@@ -72,6 +76,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   duplicatePolicy: "auto_rename",
   themeMode: "light",
   accentColor: "monochrome",
+  closeToTray: true,
+  notifyOnComplete: true,
+  notifyOnFailure: true,
+  notifyOnNeedsRefresh: true,
+  notifyOnQueueComplete: true,
+  clipboardMonitorEnabled: false,
+  loopbackPort: 47832,
+  loopbackAuthToken: "",
 };
 
 const DEFAULT_QUEUE: QueueRecord = {
@@ -197,19 +209,43 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusSelectedSeq, setFocusSelectedSeq] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
+  const [addInitialUrl, setAddInitialUrl] = useState<string | undefined>(
+    undefined,
+  );
   const [queueDialogState, setQueueDialogState] = useState<{
     open: boolean;
     queue: QueueRecord | null;
   }>({ open: false, queue: null });
   const [removeTarget, setRemoveTarget] = useState<DownloadRecord | null>(null);
+  const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const seenClipboardUrlsRef = useRef<Set<string>>(new Set());
 
   // Initial load and engine event subscription.
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | null = null;
+    let unlistenClipboard: (() => void) | null = null;
+
+    void subscribeClipboardUrls((event) => {
+      if (!active) return;
+      const candidate = event.url.trim();
+      if (!candidate || seenClipboardUrlsRef.current.has(candidate)) {
+        return;
+      }
+      seenClipboardUrlsRef.current.add(candidate);
+      setClipboardUrl(candidate);
+    })
+      .then((fn) => {
+        if (active) {
+          unlistenClipboard = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
 
     void subscribeEngineEvents((event) => {
       if (!active) return;
@@ -311,6 +347,7 @@ export default function App() {
     return () => {
       active = false;
       unlisten?.();
+      unlistenClipboard?.();
     };
   }, []);
 
@@ -731,6 +768,31 @@ export default function App() {
     setSettings(saved);
   }
 
+  async function handleRegenerateToken() {
+    const saved = await regenerateLoopbackToken();
+    setSettings(saved);
+  }
+
+  async function handleAcceptClipboardUrl() {
+    if (!clipboardUrl) return;
+    const urlToAdd = clipboardUrl;
+    setClipboardUrl(null);
+    try {
+      await handleAddDownload({
+        url: urlToAdd,
+        queueId: activeNav.kind === "queue" ? activeNav.queueId : "default",
+      });
+      setActionError(null);
+    } catch (err) {
+      if (parseDuplicateError(err)) {
+        setAddInitialUrl(urlToAdd);
+        setAddOpen(true);
+      } else {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
   async function handleSaveCategory(id: string, req: UpdateCategoryRequest) {
     const updated = await updateCategory(id, req);
     setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
@@ -812,36 +874,81 @@ export default function App() {
 
       <main className="flex min-w-0 flex-1 flex-col">
         {activeNav.kind === "settings" ? (
-          <>
-            <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-6">
-              <h1 className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
-                Settings
-              </h1>
-            </header>
-            <SettingsView
-              settings={settings}
-              categories={categories}
-              onSaveSettings={handleSaveSettings}
-              onSaveCategory={handleSaveCategory}
-              onPickFolder={pickFolder}
-            />
-          </>
+          <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-6">
+            <h1 className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
+              Settings
+            </h1>
+          </header>
+        ) : (
+          <Toolbar
+            title={viewTitle}
+            activeQueue={activeQueue}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchInputRef={searchInputRef}
+            globalLimit={globalLimit}
+            onUpdateGlobalLimit={handleUpdateGlobalLimit}
+            onPauseAll={pauseAll}
+            onResumeAll={resumeAll}
+            onStartQueue={startQueue}
+            onPauseQueue={pauseQueue}
+            onOpenAddDialog={() => {
+              setAddInitialUrl(undefined);
+              setAddOpen(true);
+            }}
+          />
+        )}
+        {clipboardUrl ? (
+          <div
+            role="status"
+            aria-label="Clipboard URL detected"
+            className="flex items-center justify-between gap-4 border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-[12px]">
+              <Clipboard
+                size={16}
+                strokeWidth={1.5}
+                aria-hidden="true"
+                className="shrink-0 text-[var(--color-mute)]"
+              />
+              <span className="shrink-0 font-medium text-[var(--color-ink)]">
+                Clipboard URL
+              </span>
+              <span className="font-mono-tabular truncate text-[var(--color-body)]">
+                {clipboardUrl}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleAcceptClipboardUrl()}
+                className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 text-[12px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
+              >
+                <Plus size={16} strokeWidth={1.5} />
+                <span>Add download</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss clipboard URL"
+                onClick={() => setClipboardUrl(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-mute)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+              >
+                <X size={16} strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {activeNav.kind === "settings" ? (
+          <SettingsView
+            settings={settings}
+            categories={categories}
+            onSaveSettings={handleSaveSettings}
+            onRegenerateToken={handleRegenerateToken}
+            onSaveCategory={handleSaveCategory}
+            onPickFolder={pickFolder}
+          />
         ) : (
           <>
-            <Toolbar
-              title={viewTitle}
-              activeQueue={activeQueue}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              searchInputRef={searchInputRef}
-              globalLimit={globalLimit}
-              onUpdateGlobalLimit={handleUpdateGlobalLimit}
-              onPauseAll={pauseAll}
-              onResumeAll={resumeAll}
-              onStartQueue={startQueue}
-              onPauseQueue={pauseQueue}
-              onOpenAddDialog={() => setAddOpen(true)}
-            />
             {actionError ? (
               <div
                 role="alert"
@@ -874,7 +981,10 @@ export default function App() {
               onRevealFile={handleRevealFile}
               onCopyUrl={handleCopyUrl}
               onMovePriority={handleMovePriority}
-              onOpenAddDialog={() => setAddOpen(true)}
+              onOpenAddDialog={() => {
+                setAddInitialUrl(undefined);
+                setAddOpen(true);
+              }}
             />
           </>
         )}
@@ -910,7 +1020,11 @@ export default function App() {
           initialQueueId={
             activeNav.kind === "queue" ? activeNav.queueId : "default"
           }
-          onClose={() => setAddOpen(false)}
+          {...(addInitialUrl ? { initialUrl: addInitialUrl } : {})}
+          onClose={() => {
+            setAddOpen(false);
+            setAddInitialUrl(undefined);
+          }}
           onPickFolder={pickFolder}
           onSubmit={handleAddDownload}
         />

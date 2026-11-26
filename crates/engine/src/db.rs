@@ -35,6 +35,14 @@ const SETTING_AUTO_CATEGORIZE: &str = "auto_categorize";
 const SETTING_DUPLICATE_POLICY: &str = "duplicate_policy";
 const SETTING_THEME_MODE: &str = "theme_mode";
 const SETTING_ACCENT_COLOR: &str = "accent_color";
+const SETTING_CLOSE_TO_TRAY: &str = "close_to_tray";
+const SETTING_NOTIFY_ON_COMPLETE: &str = "notify_on_complete";
+const SETTING_NOTIFY_ON_FAILURE: &str = "notify_on_failure";
+const SETTING_NOTIFY_ON_NEEDS_REFRESH: &str = "notify_on_needs_refresh";
+const SETTING_NOTIFY_ON_QUEUE_COMPLETE: &str = "notify_on_queue_complete";
+const SETTING_CLIPBOARD_MONITOR_ENABLED: &str = "clipboard_monitor_enabled";
+const SETTING_LOOPBACK_PORT: &str = "loopback_port";
+const SETTING_LOOPBACK_AUTH_TOKEN: &str = "loopback_auth_token";
 
 #[derive(Clone)]
 pub struct DbHandle {
@@ -1032,6 +1040,35 @@ fn get_settings(conn: &Connection, fallback_dir: &Path) -> Result<AppSettings, E
     {
         s.accent_color = val;
     }
+    if let Some(val) = get_setting(conn, SETTING_CLOSE_TO_TRAY)? {
+        s.close_to_tray = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_COMPLETE)? {
+        s.notify_on_complete = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_FAILURE)? {
+        s.notify_on_failure = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_NEEDS_REFRESH)? {
+        s.notify_on_needs_refresh = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_QUEUE_COMPLETE)? {
+        s.notify_on_queue_complete = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_CLIPBOARD_MONITOR_ENABLED)? {
+        s.clipboard_monitor_enabled = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_LOOPBACK_PORT)?
+        && let Ok(port) = val.parse::<u16>()
+        && port >= 1024
+    {
+        s.loopback_port = port;
+    }
+    if let Some(val) = get_setting(conn, SETTING_LOOPBACK_AUTH_TOKEN)?
+        && !val.trim().is_empty()
+    {
+        s.loopback_auth_token = val;
+    }
 
     Ok(s)
 }
@@ -1040,6 +1077,7 @@ fn save_settings(conn: &Connection, s: &AppSettings) -> Result<(), EngineError> 
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| EngineError::Database(e.to_string()))?;
+    let bool_str = |v: bool| if v { "true" } else { "false" };
     set_setting(&tx, SETTING_DEFAULT_DOWNLOAD_DIR, &s.default_download_dir)?;
     set_setting(
         &tx,
@@ -1047,23 +1085,39 @@ fn save_settings(conn: &Connection, s: &AppSettings) -> Result<(), EngineError> 
         &s.default_max_connections.to_string(),
     )?;
     set_setting(&tx, SETTING_MAX_RETRIES, &s.max_retries.to_string())?;
-    set_setting(
-        &tx,
-        SETTING_AUTO_RESUME,
-        if s.auto_resume_on_startup {
-            "true"
-        } else {
-            "false"
-        },
-    )?;
-    set_setting(
-        &tx,
-        SETTING_AUTO_CATEGORIZE,
-        if s.auto_categorize { "true" } else { "false" },
-    )?;
+    set_setting(&tx, SETTING_AUTO_RESUME, bool_str(s.auto_resume_on_startup))?;
+    set_setting(&tx, SETTING_AUTO_CATEGORIZE, bool_str(s.auto_categorize))?;
     set_setting(&tx, SETTING_DUPLICATE_POLICY, s.duplicate_policy.as_str())?;
     set_setting(&tx, SETTING_THEME_MODE, s.theme_mode.as_str())?;
     set_setting(&tx, SETTING_ACCENT_COLOR, &s.accent_color)?;
+    set_setting(&tx, SETTING_CLOSE_TO_TRAY, bool_str(s.close_to_tray))?;
+    set_setting(
+        &tx,
+        SETTING_NOTIFY_ON_COMPLETE,
+        bool_str(s.notify_on_complete),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_NOTIFY_ON_FAILURE,
+        bool_str(s.notify_on_failure),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_NOTIFY_ON_NEEDS_REFRESH,
+        bool_str(s.notify_on_needs_refresh),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_NOTIFY_ON_QUEUE_COMPLETE,
+        bool_str(s.notify_on_queue_complete),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_CLIPBOARD_MONITOR_ENABLED,
+        bool_str(s.clipboard_monitor_enabled),
+    )?;
+    set_setting(&tx, SETTING_LOOPBACK_PORT, &s.loopback_port.to_string())?;
+    set_setting(&tx, SETTING_LOOPBACK_AUTH_TOKEN, &s.loopback_auth_token)?;
     tx.commit()
         .map_err(|e| EngineError::Database(e.to_string()))?;
     Ok(())

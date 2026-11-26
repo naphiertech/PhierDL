@@ -1,5 +1,11 @@
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Check, FolderOpen } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { Check, Copy, FolderOpen, RefreshCw } from "lucide-react";
 
 import {
   ACCENT_PRESETS,
@@ -18,6 +24,7 @@ interface SettingsViewProps {
   settings: AppSettings;
   categories: CategoryRecord[];
   onSaveSettings: (next: AppSettings) => Promise<void>;
+  onRegenerateToken: () => Promise<void>;
   onSaveCategory: (id: string, req: UpdateCategoryRequest) => Promise<void>;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
 }
@@ -32,6 +39,7 @@ export function SettingsView({
   settings,
   categories,
   onSaveSettings,
+  onRegenerateToken,
   onSaveCategory,
   onPickFolder,
 }: SettingsViewProps) {
@@ -39,12 +47,18 @@ export function SettingsView({
   const [customHex, setCustomHex] = useState(
     settings.accentColor.startsWith("#") ? settings.accentColor : "",
   );
+  const [portInput, setPortInput] = useState(String(settings.loopbackPort));
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [accentError, setAccentError] = useState<string | null>(null);
+  const [desktopError, setDesktopError] = useState<string | null>(null);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [bridgeMessage, setBridgeMessage] = useState<string | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [savedCategoryId, setSavedCategoryId] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const themeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const [catEdits, setCatEdits] = useState<
     Record<string, { extensions: string; destinationDir: string }>
@@ -52,6 +66,7 @@ export function SettingsView({
 
   useEffect(() => {
     setDraft(settings);
+    setPortInput(String(settings.loopbackPort));
     if (settings.accentColor.startsWith("#")) {
       setCustomHex(settings.accentColor);
     }
@@ -101,6 +116,78 @@ export function SettingsView({
     }
   }
 
+  async function commitDesktopPatch(
+    patch: Partial<
+      Pick<
+        AppSettings,
+        | "closeToTray"
+        | "notifyOnComplete"
+        | "notifyOnFailure"
+        | "notifyOnNeedsRefresh"
+        | "notifyOnQueueComplete"
+        | "clipboardMonitorEnabled"
+      >
+    >,
+  ) {
+    setSaving(true);
+    setDesktopError(null);
+    const next = { ...settings, ...patch };
+    setDraft(next);
+    try {
+      await onSaveSettings(next);
+    } catch (err) {
+      setDraft(settings);
+      setDesktopError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSaveLoopbackPort(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const parsed = Number.parseInt(portInput, 10);
+    if (!Number.isFinite(parsed) || parsed < 1024 || parsed > 65535) {
+      setBridgeError("Port must be between 1024 and 65535");
+      return;
+    }
+    setSaving(true);
+    setBridgeError(null);
+    setBridgeMessage(null);
+    try {
+      await onSaveSettings({ ...settings, loopbackPort: parsed });
+      setBridgeMessage("Saved");
+    } catch (err) {
+      setBridgeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCopyToken() {
+    if (!settings.loopbackAuthToken) return;
+    try {
+      await navigator.clipboard.writeText(settings.loopbackAuthToken);
+      setTokenCopied(true);
+    } catch {
+      setTokenCopied(false);
+    }
+  }
+
+  async function handleRegenerateToken() {
+    setSaving(true);
+    setBridgeError(null);
+    setBridgeMessage(null);
+    setTokenCopied(false);
+    try {
+      await onRegenerateToken();
+      setBridgeMessage("Token regenerated");
+    } catch (err) {
+      setBridgeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleGeneralSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await commitGeneralSettings({
@@ -130,12 +217,21 @@ export function SettingsView({
     event: KeyboardEvent<HTMLButtonElement>,
     index: number,
   ) {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    if (
+      event.key !== "ArrowRight" &&
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp"
+    ) {
+      return;
+    }
     event.preventDefault();
-    const delta = event.key === "ArrowRight" ? 1 : -1;
+    const delta =
+      event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
     const nextIdx = (index + delta + THEME_MODES.length) % THEME_MODES.length;
     const nextMode = THEME_MODES[nextIdx];
     if (nextMode) {
+      themeRadioRefs.current[nextIdx]?.focus();
       void handleSelectTheme(nextMode);
     }
   }
@@ -396,6 +492,9 @@ export function SettingsView({
                   return (
                     <button
                       key={mode}
+                      ref={(el) => {
+                        themeRadioRefs.current[idx] = el;
+                      }}
                       type="button"
                       role="radio"
                       aria-checked={selected}
@@ -496,6 +595,212 @@ export function SettingsView({
                 </p>
               ) : null}
             </div>
+          </div>
+        </section>
+
+        {/* Desktop Tray, Notifications & Clipboard */}
+        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
+          <h2 className="font-mono-tabular mb-4 text-[12px] font-medium uppercase text-[var(--color-mute)]">
+            Desktop & Notifications
+          </h2>
+
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                System tray & clipboard
+              </p>
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.closeToTray}
+                  onChange={(e) =>
+                    void commitDesktopPatch({ closeToTray: e.target.checked })
+                  }
+                />
+                <span>Minimize to system tray when closing window</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.clipboardMonitorEnabled}
+                  onChange={(e) =>
+                    void commitDesktopPatch({
+                      clipboardMonitorEnabled: e.target.checked,
+                    })
+                  }
+                />
+                <span>
+                  Monitor clipboard for downloadable URLs (quiet in-app banner)
+                </span>
+              </label>
+            </div>
+
+            <div className="space-y-2 border-t border-[var(--color-hairline)] pt-4">
+              <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                Native desktop notifications
+              </p>
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.notifyOnComplete}
+                  onChange={(e) =>
+                    void commitDesktopPatch({
+                      notifyOnComplete: e.target.checked,
+                    })
+                  }
+                />
+                <span>Notify on download completion</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.notifyOnFailure}
+                  onChange={(e) =>
+                    void commitDesktopPatch({
+                      notifyOnFailure: e.target.checked,
+                    })
+                  }
+                />
+                <span>Notify on download failure</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.notifyOnNeedsRefresh}
+                  onChange={(e) =>
+                    void commitDesktopPatch({
+                      notifyOnNeedsRefresh: e.target.checked,
+                    })
+                  }
+                />
+                <span>Notify when a download link expires</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.notifyOnQueueComplete}
+                  onChange={(e) =>
+                    void commitDesktopPatch({
+                      notifyOnQueueComplete: e.target.checked,
+                    })
+                  }
+                />
+                <span>Notify when a queue finishes all downloads</span>
+              </label>
+            </div>
+
+            {desktopError ? (
+              <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                {desktopError}
+              </p>
+            ) : null}
+          </div>
+        </section>
+
+        {/* Browser Integration (127.0.0.1 loopback bridge) */}
+        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              Browser integration
+            </h2>
+            {bridgeMessage ? (
+              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                <Check size={16} strokeWidth={1.5} />
+                <span>{bridgeMessage}</span>
+              </span>
+            ) : null}
+          </div>
+
+          <div className="space-y-4">
+            <p className="text-[12px] text-[var(--color-mute)]">
+              Local HTTP bridge bound strictly to{" "}
+              <span className="font-mono-tabular text-[var(--color-ink)]">
+                127.0.0.1:{settings.loopbackPort}
+              </span>{" "}
+              for the PhierDL Manifest V3 companion extension.
+            </p>
+
+            <form
+              onSubmit={handleSaveLoopbackPort}
+              className="flex items-end gap-2"
+            >
+              <div className="w-44">
+                <label
+                  htmlFor="settings-loopback-port"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Loopback port
+                </label>
+                <input
+                  id="settings-loopback-port"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={portInput}
+                  onChange={(e) => {
+                    setPortInput(e.target.value);
+                    setBridgeError(null);
+                  }}
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)] disabled:opacity-50"
+              >
+                Save port
+              </button>
+            </form>
+
+            <div>
+              <label
+                htmlFor="settings-pairing-token"
+                className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+              >
+                Pairing token
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="settings-pairing-token"
+                  type="text"
+                  readOnly
+                  value={settings.loopbackAuthToken}
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCopyToken()}
+                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+                >
+                  {tokenCopied ? (
+                    <Check size={16} strokeWidth={1.5} />
+                  ) : (
+                    <Copy size={16} strokeWidth={1.5} />
+                  )}
+                  <span>{tokenCopied ? "Copied" : "Copy token"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleRegenerateToken()}
+                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)] disabled:opacity-50"
+                >
+                  <RefreshCw size={16} strokeWidth={1.5} />
+                  <span>Regenerate</span>
+                </button>
+              </div>
+            </div>
+
+            {bridgeError ? (
+              <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                {bridgeError}
+              </p>
+            ) : null}
           </div>
         </section>
 

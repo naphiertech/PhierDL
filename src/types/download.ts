@@ -46,6 +46,18 @@ export interface AppSettings {
   duplicatePolicy: DuplicatePolicy;
   themeMode: ThemeMode;
   accentColor: string;
+  closeToTray: boolean;
+  notifyOnComplete: boolean;
+  notifyOnFailure: boolean;
+  notifyOnNeedsRefresh: boolean;
+  notifyOnQueueComplete: boolean;
+  clipboardMonitorEnabled: boolean;
+  loopbackPort: number;
+  loopbackAuthToken: string;
+}
+
+export interface ClipboardUrlEvent {
+  url: string;
 }
 
 export interface QueueRecord {
@@ -209,6 +221,11 @@ export type EngineEvent =
   | {
       type: "queue_deleted";
       id: string;
+    }
+  | {
+      type: "queue_completed";
+      queueId: string;
+      queueName: string;
     }
   | {
       type: "settings_updated";

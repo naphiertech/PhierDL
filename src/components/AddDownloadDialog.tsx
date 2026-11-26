@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { FolderOpen, X } from "lucide-react";
 
+import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { parseHeaderLines } from "../lib/headers";
 import { parseDuplicateError } from "../lib/ipc";
 import type {
@@ -16,6 +17,7 @@ interface AddDownloadDialogProps {
   autoCategorize: boolean;
   queues: QueueRecord[];
   initialQueueId?: string;
+  initialUrl?: string;
   onClose: () => void;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
   onSubmit: (request: AddDownloadRequest) => Promise<void>;
@@ -32,11 +34,15 @@ export function AddDownloadDialog({
   autoCategorize,
   queues,
   initialQueueId,
+  initialUrl,
   onClose,
   onPickFolder,
   onSubmit,
 }: AddDownloadDialogProps) {
-  const [url, setUrl] = useState("");
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(dialogRef);
+
+  const [url, setUrl] = useState(initialUrl ?? "");
   const [filename, setFilename] = useState("");
   const [destinationDir, setDestinationDir] = useState("");
   const [queueId, setQueueId] = useState(initialQueueId ?? "default");
@@ -120,6 +126,7 @@ export function AddDownloadDialog({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-download-title"

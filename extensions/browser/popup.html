@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PhierDL Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div>
+          <p class="eyebrow">PHIERDL COMPANION</p>
+          <h1 class="title">Browser handoff</h1>
+        </div>
+        <span id="status-badge" class="badge">Checking</span>
+      </header>
+
+      <form id="config-form" class="form">
+        <label class="checkbox-row">
+          <input id="enabled" type="checkbox" />
+          <span>Intercept matching downloads</span>
+        </label>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="port">Loopback port</label>
+            <input id="port" type="number" min="1024" max="65535" class="mono" />
+          </div>
+          <div class="field">
+            <label for="min-size-kb">Min size (KB)</label>
+            <input id="min-size-kb" type="number" min="0" class="mono" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="token">Pairing token</label>
+          <input
+            id="token"
+            type="password"
+            placeholder="Paste token from PhierDL Settings"
+            class="mono"
+          />
+        </div>
+
+        <div class="field">
+          <label for="extensions">Extensions (comma-separated)</label>
+          <input
+            id="extensions"
+            type="text"
+            placeholder="zip, tar, gz, iso, exe, mp4"
+            class="mono"
+          />
+        </div>
+
+        <div class="field">
+          <label for="excluded-domains">Excluded domains (comma-separated)</label>
+          <input
+            id="excluded-domains"
+            type="text"
+            placeholder="localhost, internal.example"
+            class="mono"
+          />
+        </div>
+
+        <div class="footer">
+          <span id="feedback" class="feedback" role="status"></span>
+          <button type="submit" class="btn-primary">Save</button>
+        </div>
+      </form>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

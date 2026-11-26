@@ -169,6 +169,12 @@ export function DownloadList({
                 aria-selected={isSelected}
                 tabIndex={isSelected || (selectedId === null && idx === 0) ? 0 : -1}
                 onClick={() => onSelect(item.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && e.target === e.currentTarget) {
+                    e.preventDefault();
+                    onSelect(item.id);
+                  }
+                }}
                 className={`cursor-pointer border-l-2 px-4 py-3 transition-colors ${
                   isSelected
                     ? "border-l-[var(--color-accent)] bg-[var(--color-canvas)]"

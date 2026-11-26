@@ -285,6 +285,32 @@ pub struct AppSettings {
     pub theme_mode: ThemeMode,
     /// Either `"monochrome"` or a `#RRGGBB` hex color string.
     pub accent_color: String,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_complete: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_failure: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_needs_refresh: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_queue_complete: bool,
+    #[serde(default)]
+    pub clipboard_monitor_enabled: bool,
+    #[serde(default = "default_loopback_port")]
+    pub loopback_port: u16,
+    #[serde(default)]
+    pub loopback_auth_token: String,
+}
+
+pub const DEFAULT_LOOPBACK_PORT: u16 = 47832;
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_loopback_port() -> u16 {
+    DEFAULT_LOOPBACK_PORT
 }
 
 impl AppSettings {
@@ -298,6 +324,14 @@ impl AppSettings {
             duplicate_policy: DuplicatePolicy::AutoRename,
             theme_mode: ThemeMode::Light,
             accent_color: "monochrome".to_string(),
+            close_to_tray: true,
+            notify_on_complete: true,
+            notify_on_failure: true,
+            notify_on_needs_refresh: true,
+            notify_on_queue_complete: true,
+            clipboard_monitor_enabled: false,
+            loopback_port: DEFAULT_LOOPBACK_PORT,
+            loopback_auth_token: String::new(),
         }
     }
 }
@@ -512,6 +546,12 @@ pub enum EngineEvent {
     },
     QueueDeleted {
         id: String,
+    },
+    QueueCompleted {
+        #[serde(rename = "queueId")]
+        queue_id: String,
+        #[serde(rename = "queueName")]
+        queue_name: String,
     },
     SettingsUpdated {
         settings: AppSettings,

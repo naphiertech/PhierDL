@@ -6,6 +6,7 @@ import type {
   AppSettings,
   CategoryRecord,
   ChecksumAlgorithm,
+  ClipboardUrlEvent,
   CreateQueueRequest,
   DownloadFilter,
   DownloadRecord,
@@ -19,6 +20,7 @@ import type {
 } from "../types/download";
 
 export const ENGINE_EVENT_CHANNEL = "phierdl://event";
+export const CLIPBOARD_URL_CHANNEL = "phierdl://clipboard-url";
 
 export function parseDuplicateError(err: unknown): DuplicateConflict | null {
   const msg = err instanceof Error ? err.message : String(err);
@@ -141,6 +143,10 @@ export async function updateSettings(
   return invoke<AppSettings>("update_settings", { settings });
 }
 
+export async function regenerateLoopbackToken(): Promise<AppSettings> {
+  return invoke<AppSettings>("regenerate_loopback_token");
+}
+
 export async function listQueues(): Promise<QueueRecord[]> {
   return invoke<QueueRecord[]>("list_queues");
 }
@@ -215,6 +221,14 @@ export async function subscribeEngineEvents(
   handler: (event: EngineEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<EngineEvent>(ENGINE_EVENT_CHANNEL, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function subscribeClipboardUrls(
+  handler: (event: ClipboardUrlEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ClipboardUrlEvent>(CLIPBOARD_URL_CHANNEL, (event) => {
     handler(event.payload);
   });
 }

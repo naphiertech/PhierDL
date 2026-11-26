@@ -1,19 +1,49 @@
+pub mod bridge;
+pub mod clipboard;
+
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use phierdl_engine::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, CreateQueueRequest,
-    DownloadEngine, DownloadFilter, DownloadRecord, EngineConfig, GlobalSpeedLimit, QueueRecord,
-    RefreshLinkRequest, UpdateCategoryRequest, UpdateQueueRequest,
+    DownloadEngine, DownloadFilter, DownloadRecord, DownloadStatus, EngineConfig, EngineEvent,
+    GlobalSpeedLimit, QueueRecord, RefreshLinkRequest, UpdateCategoryRequest, UpdateQueueRequest,
 };
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
-use tracing::error;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, warn};
+
+use crate::bridge::BridgeController;
+use crate::clipboard::ClipboardUrlWatcher;
+
+const TRAY_ID: &str = "phierdl-tray";
+const MENU_SHOW_HIDE: &str = "tray_show_hide";
+const MENU_PAUSE_ALL: &str = "tray_pause_all";
+const MENU_RESUME_ALL: &str = "tray_resume_all";
+const MENU_SPEED_LIMIT: &str = "tray_speed_limit";
+const MENU_QUIT: &str = "tray_quit";
+const QUICK_SPEED_LIMIT_DEFAULT_BPS: u64 = 1024 * 1024; // 1 MB/s fallback when toggling on from 0
+
+#[derive(Debug, Clone, Serialize)]
+struct ClipboardUrlPayload {
+    url: String,
+}
 
 struct AppState {
     engine: Arc<DownloadEngine>,
+    bridge: Arc<BridgeController>,
+    quitting: Arc<AtomicBool>,
+    shutdown_token: CancellationToken,
 }
 
 #[tauri::command]
@@ -202,9 +232,31 @@ async fn update_settings(
     settings: AppSettings,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
+    if settings.loopback_port < 1024 {
+        return Err("loopback port must be between 1024 and 65535".to_string());
+    }
+    let prev_port = state.engine.get_settings().loopback_port;
+    let target_port = settings.loopback_port;
+
+    // Bind/verify the loopback bridge BEFORE persisting so failed binds never leave SQLite/UI out of sync.
+    state.bridge.start_or_restart(target_port).await?;
+
+    match state.engine.update_settings(settings).await {
+        Ok(saved) => Ok(saved),
+        Err(err) => {
+            if target_port != prev_port {
+                let _ = state.bridge.start_or_restart(prev_port).await;
+            }
+            Err(err.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+async fn regenerate_loopback_token(state: State<'_, AppState>) -> Result<AppSettings, String> {
     state
         .engine
-        .update_settings(settings)
+        .regenerate_loopback_token()
         .await
         .map_err(|e| e.to_string())
 }
@@ -354,6 +406,172 @@ async fn reveal_in_file_manager(path: String, app: AppHandle) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let visible = window.is_visible().unwrap_or(true);
+        let minimized = window.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            let _ = window.hide();
+        } else {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_hide = MenuItem::with_id(app, MENU_SHOW_HIDE, "Show / Hide Window", true, None::<&str>)?;
+    let pause_all_item = MenuItem::with_id(app, MENU_PAUSE_ALL, "Pause All", true, None::<&str>)?;
+    let resume_all_item = MenuItem::with_id(app, MENU_RESUME_ALL, "Resume All", true, None::<&str>)?;
+    let speed_limit_item = MenuItem::with_id(
+        app,
+        MENU_SPEED_LIMIT,
+        "Toggle Speed Limit",
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit PhierDL", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_hide,
+            &pause_all_item,
+            &resume_all_item,
+            &speed_limit_item,
+            &quit_item,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("PhierDL")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            match id {
+                MENU_SHOW_HIDE => toggle_main_window(app),
+                MENU_PAUSE_ALL => {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let engine = Arc::clone(&state.engine);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = engine.pause_all().await;
+                        });
+                    }
+                }
+                MENU_RESUME_ALL => {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let engine = Arc::clone(&state.engine);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = engine.resume_all().await;
+                        });
+                    }
+                }
+                MENU_SPEED_LIMIT => {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let engine = Arc::clone(&state.engine);
+                        tauri::async_runtime::spawn(async move {
+                            let current = engine.get_global_speed_limit();
+                            let next_enabled = !current.enabled;
+                            let next_bps = if current.limit_bps > 0 {
+                                current.limit_bps
+                            } else {
+                                QUICK_SPEED_LIMIT_DEFAULT_BPS
+                            };
+                            let _ = engine.set_global_speed_limit(next_enabled, next_bps).await;
+                        });
+                    }
+                }
+                MENU_QUIT => {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.quitting.store(true, Ordering::SeqCst);
+                    }
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    let _tray = builder.build(app)?;
+    Ok(())
+}
+
+fn dispatch_desktop_notification(app: &AppHandle, settings: &AppSettings, event: &EngineEvent) {
+    let payload = match event {
+        EngineEvent::Completed { download } if settings.notify_on_complete => Some((
+            "Download complete".to_string(),
+            download.filename.clone(),
+        )),
+        EngineEvent::StatusChanged {
+            status: DownloadStatus::Failed,
+            download,
+            error_message,
+            ..
+        } if settings.notify_on_failure => Some((
+            "Download failed".to_string(),
+            match error_message.as_deref() {
+                Some(reason) if !reason.trim().is_empty() => {
+                    format!("{}: {}", download.filename, reason)
+                }
+                _ => download.filename.clone(),
+            },
+        )),
+        EngineEvent::StatusChanged {
+            status: DownloadStatus::NeedsRefresh,
+            download,
+            ..
+        } if settings.notify_on_needs_refresh => Some((
+            "Download link expired".to_string(),
+            format!("Refresh the link to resume {}", download.filename),
+        )),
+        EngineEvent::QueueCompleted { queue_name, .. } if settings.notify_on_queue_complete => {
+            Some((
+                "Queue completed".to_string(),
+                format!("All downloads in {queue_name} have finished"),
+            ))
+        }
+        _ => None,
+    };
+
+    if let Some((title, body)) = payload {
+        let app_clone = app.clone();
+        drop(tokio::task::spawn_blocking(move || {
+            if let Err(err) = app_clone
+                .notification()
+                .builder()
+                .title(title)
+                .body(body)
+                .show()
+            {
+                warn!("failed to show desktop notification: {err}");
+            }
+        }));
+    }
+}
+
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -374,6 +592,19 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && let Some(state) = window.app_handle().try_state::<AppState>()
+            {
+                let quitting = state.quitting.load(Ordering::SeqCst);
+                if !quitting && state.engine.get_settings().close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(move |app| {
             let config = EngineConfig {
                 db_path: db_path.clone(),
@@ -384,8 +615,30 @@ pub fn run() {
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
             let engine = Arc::new(engine);
 
+            let bridge = Arc::new(BridgeController::new(Arc::clone(&engine)));
+            let initial_port = engine.get_settings().loopback_port;
+            if let Err(err) = tauri::async_runtime::block_on(bridge.start_or_restart(initial_port))
+            {
+                warn!("{err}");
+            }
+
+            let quitting = Arc::new(AtomicBool::new(false));
+            let shutdown_token = CancellationToken::new();
+            app.manage(AppState {
+                engine: Arc::clone(&engine),
+                bridge,
+                quitting: Arc::clone(&quitting),
+                shutdown_token: shutdown_token.clone(),
+            });
+
+            if let Err(err) = setup_tray(app) {
+                warn!("failed to initialize system tray: {err}");
+            }
+
+            // Engine event forwarder + native desktop notifications.
             let mut rx = engine.subscribe();
             let app_handle = app.handle().clone();
+            let notif_engine = Arc::clone(&engine);
             tauri::async_runtime::spawn(async move {
                 loop {
                     match rx.recv().await {
@@ -393,6 +646,8 @@ pub fn run() {
                             if let Err(err) = app_handle.emit("phierdl://event", &event) {
                                 error!("failed to emit engine event: {err}");
                             }
+                            let settings = notif_engine.get_settings();
+                            dispatch_desktop_notification(&app_handle, &settings, &event);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -400,7 +655,38 @@ pub fn run() {
                 }
             });
 
-            app.manage(AppState { engine });
+            // Quiet deduplicated clipboard URL monitor (never steals window focus).
+            let clip_app = app.handle().clone();
+            let clip_engine = Arc::clone(&engine);
+            let clip_shutdown = shutdown_token;
+            tauri::async_runtime::spawn(async move {
+                let mut watcher = ClipboardUrlWatcher::new();
+                let mut interval = tokio::time::interval(Duration::from_millis(1500));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = clip_shutdown.cancelled() => break,
+                        _ = interval.tick() => {}
+                    }
+                    if !clip_engine.get_settings().clipboard_monitor_enabled {
+                        watcher.reset();
+                        continue;
+                    }
+                    let reader_app = clip_app.clone();
+                    let read_result =
+                        tokio::task::spawn_blocking(move || reader_app.clipboard().read_text())
+                            .await;
+                    if let Ok(Ok(text)) = read_result
+                        && let Some(url) = watcher.observe(&text)
+                        && let Err(err) =
+                            clip_app.emit("phierdl://clipboard-url", ClipboardUrlPayload { url })
+                    {
+                        warn!("failed to emit clipboard url event: {err}");
+                    }
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -424,6 +710,7 @@ pub fn run() {
             get_default_download_dir,
             get_settings,
             update_settings,
+            regenerate_loopback_token,
             list_queues,
             create_queue,
             update_queue,
@@ -446,7 +733,12 @@ pub fn run() {
                 if let RunEvent::Exit = event
                     && let Some(state) = handle.try_state::<AppState>()
                 {
-                    tauri::async_runtime::block_on(state.engine.shutdown());
+                    state.quitting.store(true, Ordering::SeqCst);
+                    state.shutdown_token.cancel();
+                    tauri::async_runtime::block_on(async {
+                        state.bridge.shutdown().await;
+                        state.engine.shutdown().await;
+                    });
                 }
             });
         }
