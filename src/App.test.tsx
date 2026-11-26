@@ -419,12 +419,27 @@ describe("PhierDL App", () => {
     const limitInput = await screen.findByLabelText(
       /global speed limit in kb\/s/i,
     );
+    expect(
+      screen.getByRole("button", { name: /toggle global speed limit/i }),
+    ).toHaveTextContent("Unlimited");
     await user.clear(limitInput);
     await user.type(limitInput, "250");
     await user.click(
       screen.getByRole("button", { name: /toggle global speed limit/i }),
     );
     expect(mocks.setGlobalSpeedLimit).toHaveBeenCalledWith(true, 250 * 1024);
+    expect(
+      await screen.findByRole("button", {
+        name: /set speed limit to unlimited/i,
+      }),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /set speed limit to unlimited/i }),
+    );
+    expect(mocks.setGlobalSpeedLimit).toHaveBeenLastCalledWith(
+      false,
+      250 * 1024,
+    );
 
     await user.click(screen.getByText("signed.iso"));
     const inspector = screen.getByLabelText("Download inspector");
