@@ -1,0 +1,17 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Node / pnpm / Vite
+/node_modules/
+/dist/
+*.tsbuildinfo
+
+# Tauri build artifacts
+/src-tauri/target/
+/src-tauri/gen/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.log
