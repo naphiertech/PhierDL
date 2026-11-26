@@ -12,6 +12,9 @@ pub enum EngineError {
     #[error("invalid HTTP header: {0}")]
     InvalidHeader(String),
 
+    #[error("invalid checksum: {0}")]
+    InvalidChecksum(String),
+
     #[error("invalid state transition from {from:?} to {to:?}")]
     InvalidTransition {
         from: DownloadStatus,
@@ -23,6 +26,15 @@ pub enum EngineError {
 
     #[error("server returned HTTP {status} for {url}")]
     HttpStatus { status: u16, url: String },
+
+    #[error("download link expired or unauthorized (HTTP {status}) for {url}")]
+    LinkExpired { status: u16, url: String },
+
+    #[error("remote file changed since pause ({reason}); restart the download to avoid corruption")]
+    RemoteFileChanged { reason: String },
+
+    #[error("file missing on disk: {0}")]
+    FileMissing(String),
 
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),

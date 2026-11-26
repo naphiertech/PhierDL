@@ -1,8 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use phierdl_engine::{AddDownloadRequest, DownloadEngine, DownloadRecord, EngineConfig};
-use tauri::{Emitter, Manager, State};
+use phierdl_engine::{
+    AddDownloadRequest, ChecksumAlgorithm, DownloadEngine, DownloadRecord, EngineConfig,
+    GlobalSpeedLimit, RefreshLinkRequest,
+};
+use tauri::{Emitter, Manager, RunEvent, State};
 use tracing::error;
 
 struct AppState {
@@ -12,9 +15,14 @@ struct AppState {
 
 #[tauri::command]
 async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadRecord>, String> {
+    state.engine.list_downloads().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_download(id: String, state: State<'_, AppState>) -> Result<DownloadRecord, String> {
     state
         .engine
-        .list_downloads()
+        .get_download(&id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -27,6 +35,126 @@ async fn add_download(
     state
         .engine
         .add_download(request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pause_download(id: String, state: State<'_, AppState>) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .pause_download(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn resume_download(id: String, state: State<'_, AppState>) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .resume_download(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cancel_download(
+    id: String,
+    delete_part: bool,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .cancel_download(&id, delete_part)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn retry_download(id: String, state: State<'_, AppState>) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .retry_download(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restart_download(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .restart_download(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn refresh_download_link(
+    id: String,
+    request: RefreshLinkRequest,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .refresh_download_link(&id, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pause_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.engine.pause_all().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn resume_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.engine.resume_all().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_global_speed_limit(state: State<'_, AppState>) -> GlobalSpeedLimit {
+    state.engine.get_global_speed_limit()
+}
+
+#[tauri::command]
+async fn set_global_speed_limit(
+    enabled: bool,
+    limit_bps: u64,
+    state: State<'_, AppState>,
+) -> Result<GlobalSpeedLimit, String> {
+    state
+        .engine
+        .set_global_speed_limit(enabled, limit_bps)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_download_speed_limit(
+    id: String,
+    limit_bps: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .set_download_speed_limit(&id, limit_bps)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn verify_download_checksum(
+    id: String,
+    algorithm: Option<ChecksumAlgorithm>,
+    expected_hex: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .verify_checksum(&id, algorithm, expected_hex)
         .await
         .map_err(|e| e.to_string())
 }
@@ -53,7 +181,7 @@ pub fn run() {
         .join("PhierDL");
     let db_path = data_dir.join("phierdl.db");
 
-    let builder = tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(move |app| {
             let config = EngineConfig {
                 db_path: db_path.clone(),
@@ -88,11 +216,34 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_downloads,
+            get_download,
             add_download,
+            pause_download,
+            resume_download,
+            cancel_download,
+            retry_download,
+            restart_download,
+            refresh_download_link,
+            pause_all,
+            resume_all,
+            get_global_speed_limit,
+            set_global_speed_limit,
+            set_download_speed_limit,
+            verify_download_checksum,
             get_default_download_dir
-        ]);
+        ])
+        .build(tauri::generate_context!());
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        error!("failed to run PhierDL desktop app: {err}");
+    match app {
+        Ok(app) => {
+            app.run(|handle, event| {
+                if let RunEvent::Exit = event
+                    && let Some(state) = handle.try_state::<AppState>()
+                {
+                    tauri::async_runtime::block_on(state.engine.shutdown());
+                }
+            });
+        }
+        Err(err) => error!("failed to build PhierDL desktop app: {err}"),
     }
 }

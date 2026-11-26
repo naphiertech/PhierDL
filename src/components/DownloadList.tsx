@@ -1,4 +1,12 @@
-import { ArrowDownToLine } from "lucide-react";
+import {
+  ArrowDownToLine,
+  Pause,
+  Play,
+  RotateCw,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 
 import {
   computePercent,
@@ -10,6 +18,12 @@ import type { DownloadRecord, DownloadStatus } from "../types/download";
 
 interface DownloadListProps {
   downloads: DownloadRecord[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  onPause: (id: string) => Promise<void>;
+  onResume: (id: string) => Promise<void>;
+  onRetry: (id: string) => Promise<void>;
+  onCancel: (id: string, deletePart: boolean) => Promise<void>;
   onOpenAddDialog: () => void;
 }
 
@@ -25,6 +39,9 @@ const STATUS_LABELS: Record<DownloadStatus, string> = {
   cancelled: "Cancelled",
 };
 
+const ICON_BTN =
+  "flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]";
+
 function hostOf(rawUrl: string): string {
   try {
     return new URL(rawUrl).host;
@@ -35,6 +52,12 @@ function hostOf(rawUrl: string): string {
 
 export function DownloadList({
   downloads,
+  selectedId,
+  onSelect,
+  onPause,
+  onResume,
+  onRetry,
+  onCancel,
   onOpenAddDialog,
 }: DownloadListProps) {
   if (downloads.length === 0) {
@@ -76,14 +99,50 @@ export function DownloadList({
                 ? `${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}`
                 : formatBytes(item.downloadedBytes);
             const isFailed = item.status === "failed";
+            const isNeedsRefresh = item.status === "needs_refresh";
+            const isSelected = selectedId === item.id;
+            const canPause =
+              item.status === "downloading" ||
+              item.status === "probing" ||
+              item.status === "queued";
+            const canResume = item.status === "paused";
+            const canRetry = item.status === "failed";
+            const canCancel =
+              item.status !== "completed" && item.status !== "cancelled";
 
             return (
-              <li key={item.id} className="px-4 py-3">
+              <li
+                key={item.id}
+                onClick={() => onSelect(item.id)}
+                className={`cursor-pointer px-4 py-3 transition-colors ${
+                  isSelected
+                    ? "bg-[var(--color-canvas)]"
+                    : "hover:bg-[var(--color-canvas)]"
+                }`}
+              >
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-medium text-[var(--color-ink)]">
-                      {item.filename}
-                    </p>
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-[14px] font-medium text-[var(--color-ink)]">
+                        {item.filename}
+                      </p>
+                      {item.checksumStatus === "verified" ? (
+                        <span
+                          title="Checksum verified"
+                          className="text-[var(--color-ink)]"
+                        >
+                          <ShieldCheck size={16} strokeWidth={1.5} />
+                        </span>
+                      ) : null}
+                      {item.checksumStatus === "mismatch" ? (
+                        <span
+                          title="Checksum mismatch"
+                          className="text-[var(--color-error)]"
+                        >
+                          <ShieldAlert size={16} strokeWidth={1.5} />
+                        </span>
+                      ) : null}
+                    </div>
                     <p className="mt-1 truncate text-[12px] text-[var(--color-mute)]">
                       {hostOf(item.finalUrl ?? item.url)}
                     </p>
@@ -108,7 +167,7 @@ export function DownloadList({
                     </span>
                     <span
                       className={`w-24 text-[12px] font-medium ${
-                        isFailed
+                        isFailed || isNeedsRefresh
                           ? "text-[var(--color-error)]"
                           : item.status === "completed"
                             ? "text-[var(--color-ink)]"
@@ -117,6 +176,52 @@ export function DownloadList({
                     >
                       {STATUS_LABELS[item.status]}
                     </span>
+
+                    <div
+                      className="flex w-16 justify-end gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {canPause ? (
+                        <button
+                          type="button"
+                          aria-label={`Pause ${item.filename}`}
+                          onClick={() => void onPause(item.id)}
+                          className={ICON_BTN}
+                        >
+                          <Pause size={16} strokeWidth={1.5} />
+                        </button>
+                      ) : null}
+                      {canResume ? (
+                        <button
+                          type="button"
+                          aria-label={`Resume ${item.filename}`}
+                          onClick={() => void onResume(item.id)}
+                          className={ICON_BTN}
+                        >
+                          <Play size={16} strokeWidth={1.5} />
+                        </button>
+                      ) : null}
+                      {canRetry ? (
+                        <button
+                          type="button"
+                          aria-label={`Retry ${item.filename}`}
+                          onClick={() => void onRetry(item.id)}
+                          className={ICON_BTN}
+                        >
+                          <RotateCw size={16} strokeWidth={1.5} />
+                        </button>
+                      ) : null}
+                      {canCancel ? (
+                        <button
+                          type="button"
+                          aria-label={`Cancel ${item.filename}`}
+                          onClick={() => void onCancel(item.id, true)}
+                          className={ICON_BTN}
+                        >
+                          <X size={16} strokeWidth={1.5} />
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
 
@@ -135,12 +240,13 @@ export function DownloadList({
                       backgroundColor: isFailed
                         ? "var(--color-error)"
                         : "var(--color-accent)",
-                      opacity: pct === null && item.status === "downloading" ? 0.35 : 1,
+                      opacity:
+                        pct === null && item.status === "downloading" ? 0.35 : 1,
                     }}
                   />
                 </div>
 
-                {isFailed && item.errorMessage ? (
+                {(isFailed || isNeedsRefresh) && item.errorMessage ? (
                   <p className="mt-2 text-[12px] text-[var(--color-error)]">
                     {item.errorMessage}
                   </p>

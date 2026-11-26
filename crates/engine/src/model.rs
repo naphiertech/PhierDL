@@ -54,17 +54,163 @@ impl DownloadStatus {
         matches!(
             (self, next),
             (Queued, Probing | Paused | Cancelled | Failed)
-                | (Probing, Downloading | NeedsRefresh | Failed | Cancelled)
+                | (Probing, Downloading | Paused | NeedsRefresh | Failed | Cancelled)
                 | (
                     Downloading,
                     Verifying | Completed | Paused | NeedsRefresh | Failed | Cancelled
                 )
-                | (Paused, Queued | Probing | Downloading | Cancelled)
+                | (Paused, Queued | Probing | Downloading | Cancelled | Failed)
                 | (NeedsRefresh, Queued | Probing | Cancelled)
-                | (Verifying, Completed | Failed)
+                | (Verifying, Completed | Failed | Paused | Cancelled)
                 | (Failed, Queued | Probing | Cancelled)
-                | (Completed, Queued)
+                | (Completed, Queued | Verifying)
+                | (Cancelled, Queued)
         )
+    }
+}
+
+/// Lifecycle state of an individual HTTP Range segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentStatus {
+    Pending,
+    Active,
+    Paused,
+    Completed,
+    Failed,
+}
+
+impl SegmentStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "pending" => Some(Self::Pending),
+            "active" => Some(Self::Active),
+            "paused" => Some(Self::Paused),
+            "completed" => Some(Self::Completed),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Persisted and live progress state for one segment of a download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentRecord {
+    pub index_num: u32,
+    pub start_byte: u64,
+    /// Inclusive end byte offset.
+    pub end_byte: u64,
+    /// Next byte offset to download (`end_byte + 1` once completed).
+    pub current_byte: u64,
+    pub status: SegmentStatus,
+    pub speed_bps: u64,
+}
+
+impl SegmentRecord {
+    pub const fn downloaded_bytes(&self) -> u64 {
+        self.current_byte.saturating_sub(self.start_byte)
+    }
+
+    pub const fn remaining_bytes(&self) -> u64 {
+        self.end_byte
+            .saturating_add(1)
+            .saturating_sub(self.current_byte)
+    }
+
+    pub const fn is_done(&self) -> bool {
+        self.current_byte > self.end_byte
+    }
+}
+
+/// Supported file integrity hash algorithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChecksumAlgorithm {
+    Sha256,
+    Sha512,
+    Md5,
+    Sha1,
+}
+
+impl ChecksumAlgorithm {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::Sha512 => "sha512",
+            Self::Md5 => "md5",
+            Self::Sha1 => "sha1",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sha256" | "sha-256" => Some(Self::Sha256),
+            "sha512" | "sha-512" => Some(Self::Sha512),
+            "md5" => Some(Self::Md5),
+            "sha1" | "sha-1" => Some(Self::Sha1),
+            _ => None,
+        }
+    }
+
+    pub const fn hex_len(self) -> usize {
+        match self {
+            Self::Md5 => 32,
+            Self::Sha1 => 40,
+            Self::Sha256 => 64,
+            Self::Sha512 => 128,
+        }
+    }
+
+    pub const fn detect_from_hex_len(len: usize) -> Option<Self> {
+        match len {
+            32 => Some(Self::Md5),
+            40 => Some(Self::Sha1),
+            64 => Some(Self::Sha256),
+            128 => Some(Self::Sha512),
+            _ => None,
+        }
+    }
+}
+
+/// Verification outcome for a download's checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksumStatus {
+    Unverified,
+    Verifying,
+    Verified,
+    Mismatch,
+}
+
+impl ChecksumStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unverified => "unverified",
+            Self::Verifying => "verifying",
+            Self::Verified => "verified",
+            Self::Mismatch => "mismatch",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "unverified" => Some(Self::Unverified),
+            "verifying" => Some(Self::Verifying),
+            "verified" => Some(Self::Verified),
+            "mismatch" => Some(Self::Mismatch),
+            _ => None,
+        }
     }
 }
 
@@ -84,6 +230,27 @@ pub struct AddDownloadRequest {
     pub destination_dir: Option<PathBuf>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    pub max_connections: Option<u32>,
+    pub speed_limit_bps: Option<u64>,
+    pub expected_checksum: Option<String>,
+    pub expected_checksum_algo: Option<ChecksumAlgorithm>,
+}
+
+/// Updated URL and/or request headers used to resume a `NeedsRefresh` download.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshLinkRequest {
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Global live-adjustable speed limit configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSpeedLimit {
+    pub enabled: bool,
+    pub limit_bps: u64,
 }
 
 /// Metadata resolved during the HTTP probe phase.
@@ -95,6 +262,7 @@ pub struct ProbeMetadata {
     pub accepts_ranges: bool,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    pub server_digest: Option<(ChecksumAlgorithm, String)>,
 }
 
 /// Persisted snapshot of a download item exposed across engine and IPC boundaries.
@@ -118,7 +286,16 @@ pub struct DownloadRecord {
     pub last_modified: Option<String>,
     pub accepts_ranges: bool,
     pub queue_id: String,
+    pub max_connections: u32,
+    pub speed_limit_bps: Option<u64>,
     pub headers: BTreeMap<String, String>,
+    pub expected_checksum_algo: Option<ChecksumAlgorithm>,
+    pub expected_checksum_hex: Option<String>,
+    pub computed_checksum_algo: Option<ChecksumAlgorithm>,
+    pub computed_checksum_hex: Option<String>,
+    pub checksum_status: ChecksumStatus,
+    pub retry_count: u32,
+    pub segments: Vec<SegmentRecord>,
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
@@ -148,8 +325,17 @@ pub enum EngineEvent {
         speed_bps: u64,
         #[serde(rename = "etaSeconds")]
         eta_seconds: Option<u64>,
+        segments: Vec<SegmentRecord>,
     },
     Completed {
         download: DownloadRecord,
+    },
+    Updated {
+        download: DownloadRecord,
+    },
+    GlobalSpeedLimitChanged {
+        enabled: bool,
+        #[serde(rename = "limitBps")]
+        limit_bps: u64,
     },
 }

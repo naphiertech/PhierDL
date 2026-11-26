@@ -1,0 +1,559 @@
+import { useEffect, useState, type FormEvent } from "react";
+import {
+  Check,
+  Copy,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCw,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+
+import { formatBytes, formatSpeed } from "../lib/format";
+import type {
+  ChecksumAlgorithm,
+  DownloadRecord,
+  RefreshLinkRequest,
+} from "../types/download";
+import { parseHeaderLines } from "./AddDownloadDialog";
+
+interface InspectorDrawerProps {
+  download: DownloadRecord;
+  onClose: () => void;
+  onPause: (id: string) => Promise<void>;
+  onResume: (id: string) => Promise<void>;
+  onCancel: (id: string, deletePart: boolean) => Promise<void>;
+  onRetry: (id: string) => Promise<void>;
+  onRestart: (id: string) => Promise<void>;
+  onRefreshLink: (id: string, req: RefreshLinkRequest) => Promise<void>;
+  onSetSpeedLimit: (id: string, limitBps: number | null) => Promise<void>;
+  onVerifyChecksum: (
+    id: string,
+    algo: ChecksumAlgorithm | null,
+    expectedHex: string | null,
+  ) => Promise<void>;
+}
+
+const INPUT_CLASS =
+  "w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+const GHOST_BTN =
+  "inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
+
+export function InspectorDrawer({
+  download,
+  onClose,
+  onPause,
+  onResume,
+  onCancel,
+  onRetry,
+  onRestart,
+  onRefreshLink,
+  onSetSpeedLimit,
+  onVerifyChecksum,
+}: InspectorDrawerProps) {
+  const [deletePartOnCancel, setDeletePartOnCancel] = useState(true);
+  const [speedCapKb, setSpeedCapKb] = useState(() =>
+    download.speedLimitBps ? String(Math.round(download.speedLimitBps / 1024)) : "",
+  );
+  const [refreshUrl, setRefreshUrl] = useState(download.url);
+  const [refreshHeaders, setRefreshHeaders] = useState("");
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+
+  const [checksumAlgo, setChecksumAlgo] = useState<ChecksumAlgorithm>(
+    download.computedChecksumAlgo ?? download.expectedChecksumAlgo ?? "sha256",
+  );
+  const [expectedHash, setExpectedHash] = useState(
+    download.expectedChecksumHex ?? "",
+  );
+  const [checksumError, setChecksumError] = useState<string | null>(null);
+  const [copiedDigest, setCopiedDigest] = useState(false);
+
+  useEffect(() => {
+    setSpeedCapKb(
+      download.speedLimitBps
+        ? String(Math.round(download.speedLimitBps / 1024))
+        : "",
+    );
+    setRefreshUrl(download.url);
+    setRefreshError(null);
+    setExpectedHash(download.expectedChecksumHex ?? "");
+    setChecksumAlgo(
+      download.computedChecksumAlgo ?? download.expectedChecksumAlgo ?? "sha256",
+    );
+    setChecksumError(null);
+  }, [
+    download.id,
+    download.url,
+    download.speedLimitBps,
+    download.expectedChecksumHex,
+    download.computedChecksumAlgo,
+    download.expectedChecksumAlgo,
+  ]);
+
+  const sortedSegments = [...download.segments].sort(
+    (a, b) => a.startByte - b.startByte,
+  );
+  const totalBytes = download.totalBytes ?? 0;
+
+  async function handleSpeedSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const kb = Number.parseInt(speedCapKb, 10);
+    await onSetSpeedLimit(
+      download.id,
+      Number.isFinite(kb) && kb > 0 ? kb * 1024 : null,
+    );
+  }
+
+  async function handleRefreshSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setRefreshError(null);
+    try {
+      const headers = parseHeaderLines(refreshHeaders);
+      await onRefreshLink(download.id, {
+        url: refreshUrl.trim(),
+        headers,
+      });
+    } catch (err) {
+      setRefreshError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleChecksumSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setChecksumError(null);
+    try {
+      await onVerifyChecksum(
+        download.id,
+        checksumAlgo,
+        expectedHash.trim() ? expectedHash.trim() : null,
+      );
+    } catch (err) {
+      setChecksumError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleCopyDigest() {
+    if (!download.computedChecksumHex) return;
+    try {
+      await navigator.clipboard.writeText(download.computedChecksumHex);
+      setCopiedDigest(true);
+      setTimeout(() => setCopiedDigest(false), 1500);
+    } catch {
+      // Clipboard API unavailable in headless test env.
+    }
+  }
+
+  const canPause =
+    download.status === "downloading" ||
+    download.status === "probing" ||
+    download.status === "queued";
+
+  return (
+    <aside
+      aria-label="Download inspector"
+      className="flex w-96 shrink-0 flex-col border-l border-[var(--color-hairline)] bg-[var(--color-surface)]"
+    >
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-hairline)] px-4">
+        <div className="min-w-0">
+          <p className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+            Inspector
+          </p>
+          <p className="truncate text-[14px] font-medium text-[var(--color-ink)]">
+            {download.filename}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close inspector"
+          className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
+        >
+          <X size={16} strokeWidth={1.5} />
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-6 overflow-y-auto p-4">
+        {/* Signature visual anchor: hairline-segmented live chunk progress bar */}
+        <section aria-label="Segments">
+          <div className="mb-2 flex items-baseline justify-between">
+            <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+              Segments
+            </h2>
+            <span className="font-mono-tabular text-[12px] text-[var(--color-body)]">
+              {sortedSegments.length > 0
+                ? `${sortedSegments.length} chunks`
+                : "Single stream"}
+            </span>
+          </div>
+
+          <div
+            data-testid="segment-progress-bar"
+            className="flex h-3 w-full gap-px overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-hairline)] p-px"
+          >
+            {sortedSegments.length > 0 && totalBytes > 0 ? (
+              sortedSegments.map((seg) => {
+                const segSize = Math.max(1, seg.endByte - seg.startByte + 1);
+                const segDone = Math.max(
+                  0,
+                  Math.min(segSize, seg.currentByte - seg.startByte),
+                );
+                const fillPct = (segDone / segSize) * 100;
+                const widthPct = (segSize / totalBytes) * 100;
+
+                return (
+                  <div
+                    key={seg.indexNum}
+                    data-testid={`segment-cell-${seg.indexNum}`}
+                    style={{ width: `${widthPct}%` }}
+                    className="h-full overflow-hidden bg-[var(--color-inset)]"
+                  >
+                    <div
+                      className="h-full transition-[width] duration-150"
+                      style={{
+                        width: `${fillPct}%`,
+                        backgroundColor:
+                          seg.status === "failed"
+                            ? "var(--color-error)"
+                            : "var(--color-accent)",
+                      }}
+                    />
+                  </div>
+                );
+              })
+            ) : (
+              <div className="h-full w-full bg-[var(--color-inset)]">
+                <div
+                  className="h-full transition-[width] duration-150"
+                  style={{
+                    width:
+                      download.status === "completed"
+                        ? "100%"
+                        : totalBytes > 0
+                          ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
+                          : "0%",
+                    backgroundColor: "var(--color-accent)",
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
+          {sortedSegments.length > 0 ? (
+            <div className="mt-3 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)]">
+              <table className="font-mono-tabular w-full text-left text-[12px]">
+                <thead className="border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] text-[var(--color-mute)]">
+                  <tr>
+                    <th className="px-2 py-1 font-medium">#</th>
+                    <th className="px-2 py-1 font-medium">Range</th>
+                    <th className="px-2 py-1 text-right font-medium">Speed</th>
+                    <th className="px-2 py-1 text-right font-medium">State</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-hairline)]">
+                  {sortedSegments.map((seg) => (
+                    <tr key={seg.indexNum}>
+                      <td className="px-2 py-1 text-[var(--color-mute)]">
+                        {seg.indexNum}
+                      </td>
+                      <td className="px-2 py-1 text-[var(--color-body)]">
+                        {formatBytes(seg.startByte)}–{formatBytes(seg.endByte + 1)}
+                      </td>
+                      <td className="px-2 py-1 text-right text-[var(--color-ink)]">
+                        {seg.status === "active"
+                          ? formatSpeed(seg.speedBps)
+                          : "--"}
+                      </td>
+                      <td className="px-2 py-1 text-right text-[var(--color-mute)]">
+                        {seg.status}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </section>
+
+        {/* Expired-link refresh flow */}
+        {download.status === "needs_refresh" ? (
+          <section
+            aria-label="Refresh expired link"
+            className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
+          >
+            <h2 className="text-[14px] font-medium text-[var(--color-error)]">
+              Link expired — refresh to resume
+            </h2>
+            <p className="mt-1 text-[12px] text-[var(--color-body)]">
+              Existing bytes ({formatBytes(download.downloadedBytes)}) are
+              preserved. Paste a fresh URL or headers below.
+            </p>
+            <form onSubmit={handleRefreshSubmit} className="mt-3 space-y-3">
+              <div>
+                <label
+                  htmlFor="refresh-url"
+                  className="mb-1 block text-[12px] font-medium text-[var(--color-ink)]"
+                >
+                  New URL
+                </label>
+                <input
+                  id="refresh-url"
+                  type="url"
+                  required
+                  value={refreshUrl}
+                  onChange={(e) => setRefreshUrl(e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="refresh-headers"
+                  className="mb-1 block text-[12px] font-medium text-[var(--color-ink)]"
+                >
+                  Updated headers (optional)
+                </label>
+                <textarea
+                  id="refresh-headers"
+                  rows={2}
+                  value={refreshHeaders}
+                  onChange={(e) => setRefreshHeaders(e.target.value)}
+                  placeholder="Authorization: Bearer ..."
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+              {refreshError ? (
+                <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                  {refreshError}
+                </p>
+              ) : null}
+              <button
+                type="submit"
+                className="inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
+              >
+                <RefreshCw size={16} strokeWidth={1.5} />
+                <span>Refresh and resume</span>
+              </button>
+            </form>
+          </section>
+        ) : null}
+
+        {/* Transfer controls */}
+        <section aria-label="Transfer controls" className="space-y-3">
+          <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+            Controls
+          </h2>
+          <div className="flex flex-wrap gap-2">
+            {canPause ? (
+              <button
+                type="button"
+                onClick={() => void onPause(download.id)}
+                className={GHOST_BTN}
+              >
+                <Pause size={16} strokeWidth={1.5} />
+                <span>Pause</span>
+              </button>
+            ) : null}
+            {download.status === "paused" ? (
+              <button
+                type="button"
+                onClick={() => void onResume(download.id)}
+                className={GHOST_BTN}
+              >
+                <Play size={16} strokeWidth={1.5} />
+                <span>Resume</span>
+              </button>
+            ) : null}
+            {download.status === "failed" ? (
+              <button
+                type="button"
+                onClick={() => void onRetry(download.id)}
+                className={GHOST_BTN}
+              >
+                <RotateCw size={16} strokeWidth={1.5} />
+                <span>Retry</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void onRestart(download.id)}
+              className={GHOST_BTN}
+            >
+              <RefreshCw size={16} strokeWidth={1.5} />
+              <span>Restart</span>
+            </button>
+            {download.status !== "completed" &&
+            download.status !== "cancelled" ? (
+              <button
+                type="button"
+                onClick={() => void onCancel(download.id, deletePartOnCancel)}
+                className={GHOST_BTN}
+              >
+                <X size={16} strokeWidth={1.5} />
+                <span>Cancel</span>
+              </button>
+            ) : null}
+          </div>
+
+          {download.status !== "completed" &&
+          download.status !== "cancelled" ? (
+            <label className="flex items-center gap-2 text-[12px] text-[var(--color-body)]">
+              <input
+                type="checkbox"
+                checked={deletePartOnCancel}
+                onChange={(e) => setDeletePartOnCancel(e.target.checked)}
+              />
+              <span>Delete partial file on cancel</span>
+            </label>
+          ) : null}
+
+          <form onSubmit={handleSpeedSubmit} className="flex items-end gap-2">
+            <div className="flex-1">
+              <label
+                htmlFor="inspector-speed-cap"
+                className="mb-1 block text-[12px] text-[var(--color-mute)]"
+              >
+                Per-download speed limit (KB/s)
+              </label>
+              <input
+                id="inspector-speed-cap"
+                type="number"
+                min={0}
+                value={speedCapKb}
+                onChange={(e) => setSpeedCapKb(e.target.value)}
+                placeholder="Unlimited"
+                className={`font-mono-tabular ${INPUT_CLASS}`}
+              />
+            </div>
+            <button type="submit" className={GHOST_BTN}>
+              Apply
+            </button>
+          </form>
+        </section>
+
+        {/* Streaming integrity verifier */}
+        <section aria-label="Integrity verification" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+              Integrity
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 text-[12px] font-medium ${
+                download.checksumStatus === "mismatch"
+                  ? "text-[var(--color-error)]"
+                  : download.checksumStatus === "verified"
+                    ? "text-[var(--color-ink)]"
+                    : "text-[var(--color-mute)]"
+              }`}
+            >
+              {download.checksumStatus === "verified" ? (
+                <ShieldCheck size={16} strokeWidth={1.5} />
+              ) : null}
+              {download.checksumStatus === "mismatch" ? (
+                <ShieldAlert size={16} strokeWidth={1.5} />
+              ) : null}
+              <span>
+                {download.checksumStatus === "verified"
+                  ? "Verified"
+                  : download.checksumStatus === "mismatch"
+                    ? "Mismatch"
+                    : download.checksumStatus === "verifying"
+                      ? "Verifying"
+                      : "Unverified"}
+              </span>
+            </span>
+          </div>
+
+          {download.computedChecksumHex ? (
+            <div className="rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-2">
+              <div className="flex items-center justify-between">
+                <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+                  {download.computedChecksumAlgo?.toUpperCase()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyDigest()}
+                  aria-label="Copy computed digest"
+                  className="inline-flex items-center gap-1 text-[12px] text-[var(--color-body)] hover:text-[var(--color-ink)]"
+                >
+                  {copiedDigest ? (
+                    <Check size={16} strokeWidth={1.5} />
+                  ) : (
+                    <Copy size={16} strokeWidth={1.5} />
+                  )}
+                  <span>{copiedDigest ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
+              <p className="font-mono-tabular mt-1 break-all text-[12px] text-[var(--color-ink)]">
+                {download.computedChecksumHex}
+              </p>
+            </div>
+          ) : null}
+
+          {download.status === "completed" ? (
+            <form onSubmit={handleChecksumSubmit} className="space-y-2">
+              <div className="flex gap-2">
+                <select
+                  aria-label="Checksum algorithm"
+                  value={checksumAlgo}
+                  onChange={(e) =>
+                    setChecksumAlgo(e.target.value as ChecksumAlgorithm)
+                  }
+                  className="h-9 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[14px] text-[var(--color-ink)]"
+                >
+                  <option value="sha256">SHA-256</option>
+                  <option value="sha512">SHA-512</option>
+                  <option value="md5">MD5</option>
+                  <option value="sha1">SHA-1</option>
+                </select>
+                <button type="submit" className={GHOST_BTN}>
+                  Verify
+                </button>
+              </div>
+              <input
+                type="text"
+                aria-label="Expected digest"
+                value={expectedHash}
+                onChange={(e) => setExpectedHash(e.target.value)}
+                placeholder="Optional expected digest"
+                className={`font-mono-tabular ${INPUT_CLASS}`}
+              />
+              {checksumError ? (
+                <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                  {checksumError}
+                </p>
+              ) : null}
+            </form>
+          ) : null}
+        </section>
+
+        {/* Metadata */}
+        <section aria-label="Details" className="space-y-2">
+          <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+            Details
+          </h2>
+          <dl className="space-y-2 text-[12px]">
+            <div>
+              <dt className="text-[var(--color-mute)]">Source URL</dt>
+              <dd className="font-mono-tabular mt-1 break-all text-[var(--color-body)]">
+                {download.finalUrl ?? download.url}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[var(--color-mute)]">Saved path</dt>
+              <dd className="font-mono-tabular mt-1 break-all text-[var(--color-body)]">
+                {download.finalPath ?? download.destinationDir}
+              </dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-[var(--color-mute)]">Range support</dt>
+              <dd className="font-mono-tabular text-[var(--color-ink)]">
+                {download.acceptsRanges ? "Yes" : "No"}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </aside>
+  );
+}

@@ -7,6 +7,7 @@ use reqwest::header::{
 use reqwest::{Client, Response};
 use url::Url;
 
+use crate::checksum::parse_server_digest;
 use crate::error::EngineError;
 use crate::model::ProbeMetadata;
 
@@ -41,8 +42,20 @@ pub async fn probe_url(
     let head_res = client.head(url).headers(header_map.clone()).send().await;
     let (resp, is_get) = match head_res {
         Ok(r) if r.status().is_success() => (r, false),
-        Ok(r) if matches!(r.status().as_u16(), 405 | 501 | 400 | 403) => {
+        Ok(r) if matches!(r.status().as_u16(), 405 | 501 | 400) => {
             (client.get(url).headers(header_map).send().await?, true)
+        }
+        Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 410) => {
+            // Confirm via GET in case the server only blocks HEAD on signed URLs.
+            let get_resp = client.get(url).headers(header_map).send().await?;
+            let code = get_resp.status().as_u16();
+            if matches!(code, 401 | 403 | 410) {
+                return Err(EngineError::LinkExpired {
+                    status: code,
+                    url: get_resp.url().to_string(),
+                });
+            }
+            (get_resp, true)
         }
         Ok(r) => {
             return Err(EngineError::HttpStatus {
@@ -54,9 +67,17 @@ pub async fn probe_url(
     };
 
     if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let target = resp.url().to_string();
+        if matches!(code, 401 | 403 | 410) {
+            return Err(EngineError::LinkExpired {
+                status: code,
+                url: target,
+            });
+        }
         return Err(EngineError::HttpStatus {
-            status: resp.status().as_u16(),
-            url: resp.url().to_string(),
+            status: code,
+            url: target,
         });
     }
 
@@ -88,6 +109,7 @@ pub async fn probe_url(
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_disposition_filename);
 
+    let server_digest = parse_server_digest(resp_headers);
     let filename = resolve_filename(explicit_filename, cd_filename.as_deref(), &final_url);
 
     Ok(ProbeOutcome {
@@ -98,6 +120,7 @@ pub async fn probe_url(
             accepts_ranges,
             etag,
             last_modified,
+            server_digest,
         },
         open_get_response: if is_get { Some(resp) } else { None },
     })

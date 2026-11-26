@@ -132,6 +132,7 @@ async fn downloads_known_length_file_with_content_disposition_and_headers() {
             filename: None,
             destination_dir: None,
             headers,
+            ..Default::default()
         })
         .await
         .expect("add download");

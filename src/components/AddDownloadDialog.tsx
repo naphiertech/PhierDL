@@ -14,7 +14,7 @@ const LABEL_CLASS =
 const INPUT_CLASS =
   "w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
 
-function parseHeaders(raw: string): Record<string, string> {
+export function parseHeaderLines(raw: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -43,6 +43,9 @@ export function AddDownloadDialog({
   const [url, setUrl] = useState("");
   const [filename, setFilename] = useState("");
   const [destinationDir, setDestinationDir] = useState(defaultDir);
+  const [maxConnections, setMaxConnections] = useState("8");
+  const [speedLimitKb, setSpeedLimitKb] = useState("");
+  const [expectedChecksum, setExpectedChecksum] = useState("");
   const [headersRaw, setHeadersRaw] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,12 +61,26 @@ export function AddDownloadDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const headers = parseHeaders(headersRaw);
+      const headers = parseHeaderLines(headersRaw);
+      const parsedConn = Number.parseInt(maxConnections, 10);
+      const parsedLimitKb = Number.parseInt(speedLimitKb, 10);
+
       await onSubmit({
         url: trimmedUrl,
         filename: filename.trim() ? filename.trim() : null,
         destinationDir: destinationDir.trim() ? destinationDir.trim() : null,
         headers,
+        maxConnections:
+          Number.isFinite(parsedConn) && parsedConn >= 1 && parsedConn <= 16
+            ? parsedConn
+            : 8,
+        speedLimitBps:
+          Number.isFinite(parsedLimitKb) && parsedLimitKb > 0
+            ? parsedLimitKb * 1024
+            : null,
+        expectedChecksum: expectedChecksum.trim()
+          ? expectedChecksum.trim()
+          : null,
       });
       onClose();
     } catch (err) {
@@ -142,6 +159,52 @@ export function AddDownloadDialog({
                 className={INPUT_CLASS}
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="dl-connections" className={LABEL_CLASS}>
+                Connections
+              </label>
+              <input
+                id="dl-connections"
+                type="number"
+                min={1}
+                max={16}
+                value={maxConnections}
+                onChange={(e) => setMaxConnections(e.target.value)}
+                className={`font-mono-tabular ${INPUT_CLASS}`}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
+                Speed limit (KB/s)
+              </label>
+              <input
+                id="dl-speed-limit"
+                type="number"
+                min={0}
+                value={speedLimitKb}
+                onChange={(e) => setSpeedLimitKb(e.target.value)}
+                placeholder="Unlimited"
+                className={`font-mono-tabular ${INPUT_CLASS}`}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="dl-checksum" className={LABEL_CLASS}>
+              Expected checksum
+            </label>
+            <input
+              id="dl-checksum"
+              type="text"
+              value={expectedChecksum}
+              onChange={(e) => setExpectedChecksum(e.target.value)}
+              placeholder="SHA-256, SHA-512, MD5, or SHA-1 digest"
+              className={`font-mono-tabular ${INPUT_CLASS}`}
+            />
           </div>
 
           <div>

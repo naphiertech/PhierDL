@@ -8,6 +8,18 @@ import type { DownloadRecord, EngineEvent } from "./types/download";
 const mocks = vi.hoisted(() => ({
   listDownloads: vi.fn(),
   addDownload: vi.fn(),
+  pauseDownload: vi.fn(),
+  resumeDownload: vi.fn(),
+  cancelDownload: vi.fn(),
+  retryDownload: vi.fn(),
+  restartDownload: vi.fn(),
+  refreshDownloadLink: vi.fn(),
+  pauseAll: vi.fn(),
+  resumeAll: vi.fn(),
+  getGlobalSpeedLimit: vi.fn(),
+  setGlobalSpeedLimit: vi.fn(),
+  setDownloadSpeedLimit: vi.fn(),
+  verifyDownloadChecksum: vi.fn(),
   getDefaultDownloadDir: vi.fn(),
   subscribeEngineEvents: vi.fn(),
   emit: null as ((event: EngineEvent) => void) | null,
@@ -16,6 +28,18 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./lib/ipc", () => ({
   listDownloads: mocks.listDownloads,
   addDownload: mocks.addDownload,
+  pauseDownload: mocks.pauseDownload,
+  resumeDownload: mocks.resumeDownload,
+  cancelDownload: mocks.cancelDownload,
+  retryDownload: mocks.retryDownload,
+  restartDownload: mocks.restartDownload,
+  refreshDownloadLink: mocks.refreshDownloadLink,
+  pauseAll: mocks.pauseAll,
+  resumeAll: mocks.resumeAll,
+  getGlobalSpeedLimit: mocks.getGlobalSpeedLimit,
+  setGlobalSpeedLimit: mocks.setGlobalSpeedLimit,
+  setDownloadSpeedLimit: mocks.setDownloadSpeedLimit,
+  verifyDownloadChecksum: mocks.verifyDownloadChecksum,
   getDefaultDownloadDir: mocks.getDefaultDownloadDir,
   subscribeEngineEvents: mocks.subscribeEngineEvents,
 }));
@@ -29,7 +53,7 @@ function makeRecord(overrides: Partial<DownloadRecord> = {}): DownloadRecord {
     destinationDir: "C:/Downloads",
     tempPath: null,
     finalPath: null,
-    totalBytes: 1024 * 1024,
+    totalBytes: 4 * 1024 * 1024,
     downloadedBytes: 0,
     speedBps: 0,
     etaSeconds: null,
@@ -37,9 +61,18 @@ function makeRecord(overrides: Partial<DownloadRecord> = {}): DownloadRecord {
     errorMessage: null,
     etag: null,
     lastModified: null,
-    acceptsRanges: false,
+    acceptsRanges: true,
     queueId: "default",
+    maxConnections: 8,
+    speedLimitBps: null,
     headers: {},
+    expectedChecksumAlgo: null,
+    expectedChecksumHex: null,
+    computedChecksumAlgo: null,
+    computedChecksumHex: null,
+    checksumStatus: "unverified",
+    retryCount: 0,
+    segments: [],
     createdAt: "2026-11-26T00:00:00Z",
     updatedAt: "2026-11-26T00:00:00Z",
     completedAt: null,
@@ -53,6 +86,13 @@ describe("PhierDL App", () => {
     mocks.emit = null;
     mocks.listDownloads.mockResolvedValue([]);
     mocks.getDefaultDownloadDir.mockResolvedValue("C:/Downloads");
+    mocks.getGlobalSpeedLimit.mockResolvedValue({
+      enabled: false,
+      limitBps: 0,
+    });
+    mocks.setGlobalSpeedLimit.mockImplementation(
+      async (enabled: boolean, limitBps: number) => ({ enabled, limitBps }),
+    );
     mocks.subscribeEngineEvents.mockImplementation(
       async (handler: (event: EngineEvent) => void) => {
         mocks.emit = handler;
@@ -63,7 +103,7 @@ describe("PhierDL App", () => {
     );
   });
 
-  it("lets a user add a download and renders live progress until completion", async () => {
+  it("adds a download, renders live multi-segment Inspector progress, and completes", async () => {
     const user = userEvent.setup();
     const initial = makeRecord();
     mocks.addDownload.mockResolvedValue(initial);
@@ -88,10 +128,14 @@ describe("PhierDL App", () => {
         filename: "release.tar.gz",
         destinationDir: "C:/Downloads",
         headers: {},
+        maxConnections: 8,
+        speedLimitBps: null,
+        expectedChecksum: null,
       });
     });
 
-    expect(await screen.findByText("release.tar.gz")).toBeInTheDocument();
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("release.tar.gz")).toBeInTheDocument();
 
     act(() => {
       mocks.emit?.({
@@ -104,57 +148,138 @@ describe("PhierDL App", () => {
       mocks.emit?.({
         type: "progress",
         id: "dl-1",
-        downloadedBytes: 512 * 1024,
-        totalBytes: 1024 * 1024,
-        speedBps: 256 * 1024,
-        etaSeconds: 2,
+        downloadedBytes: 2 * 1024 * 1024,
+        totalBytes: 4 * 1024 * 1024,
+        speedBps: 512 * 1024,
+        etaSeconds: 4,
+        segments: [
+          {
+            indexNum: 0,
+            startByte: 0,
+            endByte: 2 * 1024 * 1024 - 1,
+            currentByte: 1024 * 1024,
+            status: "active",
+            speedBps: 256 * 1024,
+          },
+          {
+            indexNum: 1,
+            startByte: 2 * 1024 * 1024,
+            endByte: 4 * 1024 * 1024 - 1,
+            currentByte: 3 * 1024 * 1024,
+            status: "active",
+            speedBps: 256 * 1024,
+          },
+        ],
       });
     });
 
-    expect(await screen.findByText("50.0%")).toBeInTheDocument();
-    expect(screen.getAllByText("256.0 KB/s").length).toBeGreaterThanOrEqual(1);
+    expect(await within(main).findByText("50.0%")).toBeInTheDocument();
+    expect(screen.getByTestId("segment-cell-0")).toBeInTheDocument();
+    expect(screen.getByTestId("segment-cell-1")).toBeInTheDocument();
 
     act(() => {
       mocks.emit?.({
         type: "completed",
         download: makeRecord({
           status: "completed",
-          downloadedBytes: 1024 * 1024,
-          totalBytes: 1024 * 1024,
-          speedBps: 0,
-          etaSeconds: 0,
+          downloadedBytes: 4 * 1024 * 1024,
+          totalBytes: 4 * 1024 * 1024,
           finalPath: "C:/Downloads/release.tar.gz",
           completedAt: "2026-11-26T00:00:05Z",
         }),
       });
     });
 
-    const main = screen.getByRole("main");
     expect(await within(main).findByText("100.0%")).toBeInTheDocument();
     expect(within(main).getByText("Completed")).toBeInTheDocument();
   });
 
-  it("filters downloads by status in the sidebar", async () => {
+  it("supports pause/resume, live speed limits, expired-link refresh, and checksum verification", async () => {
     const user = userEvent.setup();
-    mocks.listDownloads.mockResolvedValue([
-      makeRecord({ id: "a", filename: "done.zip", status: "completed" }),
-      makeRecord({
-        id: "b",
-        filename: "broken.iso",
-        status: "failed",
-        errorMessage: "server returned HTTP 404",
-      }),
-    ]);
+    const expired = makeRecord({
+      id: "dl-exp",
+      filename: "signed.iso",
+      status: "needs_refresh",
+      downloadedBytes: 1024 * 1024,
+      errorMessage: "download link expired (HTTP 403)",
+    });
+    const completed = makeRecord({
+      id: "dl-done",
+      filename: "ubuntu.iso",
+      status: "completed",
+      downloadedBytes: 4 * 1024 * 1024,
+      finalPath: "C:/Downloads/ubuntu.iso",
+    });
+
+    mocks.listDownloads.mockResolvedValue([expired, completed]);
+    mocks.refreshDownloadLink.mockResolvedValue({
+      ...expired,
+      url: "https://example.com/fresh-signed.iso",
+      status: "queued",
+      errorMessage: null,
+    });
+    mocks.setDownloadSpeedLimit.mockResolvedValue({
+      ...expired,
+      speedLimitBps: 500 * 1024,
+    });
+    mocks.verifyDownloadChecksum.mockResolvedValue({
+      ...completed,
+      computedChecksumAlgo: "sha256",
+      computedChecksumHex: "a".repeat(64),
+      expectedChecksumAlgo: "sha256",
+      expectedChecksumHex: "a".repeat(64),
+      checksumStatus: "verified",
+    });
 
     render(<App />);
 
-    expect(await screen.findByText("done.zip")).toBeInTheDocument();
-    expect(screen.getByText("broken.iso")).toBeInTheDocument();
+    // Toggle global speed limit in toolbar.
+    const limitInput = await screen.findByLabelText(/global speed limit in kb\/s/i);
+    await user.clear(limitInput);
+    await user.type(limitInput, "250");
+    await user.click(
+      screen.getByRole("button", { name: /toggle global speed limit/i }),
+    );
+    expect(mocks.setGlobalSpeedLimit).toHaveBeenCalledWith(true, 250 * 1024);
 
-    await user.click(screen.getByRole("button", { name: /^failed/i }));
+    // Open expired download in Inspector and refresh its URL.
+    await user.click(screen.getByText("signed.iso"));
+    const inspector = screen.getByLabelText("Download inspector");
+    const newUrlInput = within(inspector).getByLabelText(/new url/i);
+    await user.clear(newUrlInput);
+    await user.type(newUrlInput, "https://example.com/fresh-signed.iso");
+    await user.click(
+      within(inspector).getByRole("button", { name: /refresh and resume/i }),
+    );
+    expect(mocks.refreshDownloadLink).toHaveBeenCalledWith("dl-exp", {
+      url: "https://example.com/fresh-signed.iso",
+      headers: {},
+    });
 
-    expect(screen.queryByText("done.zip")).not.toBeInTheDocument();
-    expect(screen.getByText("broken.iso")).toBeInTheDocument();
-    expect(screen.getByText(/HTTP 404/i)).toBeInTheDocument();
+    // Apply per-download speed limit in Inspector.
+    const perDlInput = within(inspector).getByLabelText(
+      /per-download speed limit/i,
+    );
+    await user.type(perDlInput, "500");
+    await user.click(within(inspector).getByRole("button", { name: /^apply$/i }));
+    expect(mocks.setDownloadSpeedLimit).toHaveBeenCalledWith(
+      "dl-exp",
+      500 * 1024,
+    );
+
+    // Switch to completed download and run on-demand checksum verification.
+    await user.click(screen.getByText("ubuntu.iso"));
+    const expectedInput = within(inspector).getByLabelText(/expected digest/i);
+    await user.type(expectedInput, "a".repeat(64));
+    await user.click(within(inspector).getByRole("button", { name: /^verify$/i }));
+
+    await waitFor(() => {
+      expect(mocks.verifyDownloadChecksum).toHaveBeenCalledWith(
+        "dl-done",
+        "sha256",
+        "a".repeat(64),
+      );
+    });
+    expect(await within(inspector).findByText("Verified")).toBeInTheDocument();
   });
 });
