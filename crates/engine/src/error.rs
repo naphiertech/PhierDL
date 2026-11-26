@@ -15,6 +15,18 @@ pub enum EngineError {
     #[error("invalid checksum: {0}")]
     InvalidChecksum(String),
 
+    #[error("invalid queue: {0}")]
+    InvalidQueue(String),
+
+    #[error("invalid schedule: {0}")]
+    InvalidSchedule(String),
+
+    #[error("invalid settings: {0}")]
+    InvalidSettings(String),
+
+    #[error("duplicate_file:{filename}:{path}")]
+    DuplicateFile { filename: String, path: String },
+
     #[error("invalid state transition from {from:?} to {to:?}")]
     InvalidTransition {
         from: DownloadStatus,

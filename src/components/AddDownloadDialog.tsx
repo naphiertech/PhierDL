@@ -1,12 +1,23 @@
 import { useState, type FormEvent } from "react";
-import { X } from "lucide-react";
+import { FolderOpen, X } from "lucide-react";
 
 import { parseHeaderLines } from "../lib/headers";
-import type { AddDownloadRequest } from "../types/download";
+import { parseDuplicateError } from "../lib/ipc";
+import type {
+  AddDownloadRequest,
+  DuplicateConflict,
+  DuplicatePolicy,
+  QueueRecord,
+} from "../types/download";
 
 interface AddDownloadDialogProps {
   defaultDir: string;
+  defaultMaxConnections: number;
+  autoCategorize: boolean;
+  queues: QueueRecord[];
+  initialQueueId?: string;
   onClose: () => void;
+  onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
   onSubmit: (request: AddDownloadRequest) => Promise<void>;
 }
 
@@ -17,21 +28,60 @@ const INPUT_CLASS =
 
 export function AddDownloadDialog({
   defaultDir,
+  defaultMaxConnections,
+  autoCategorize,
+  queues,
+  initialQueueId,
   onClose,
+  onPickFolder,
   onSubmit,
 }: AddDownloadDialogProps) {
   const [url, setUrl] = useState("");
   const [filename, setFilename] = useState("");
-  const [destinationDir, setDestinationDir] = useState(defaultDir);
-  const [maxConnections, setMaxConnections] = useState("8");
+  const [destinationDir, setDestinationDir] = useState("");
+  const [queueId, setQueueId] = useState(initialQueueId ?? "default");
+  const [maxConnections, setMaxConnections] = useState(
+    String(defaultMaxConnections || 8),
+  );
   const [speedLimitKb, setSpeedLimitKb] = useState("");
   const [expectedChecksum, setExpectedChecksum] = useState("");
   const [headersRaw, setHeadersRaw] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [duplicateConflict, setDuplicateConflict] =
+    useState<DuplicateConflict | null>(null);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function buildRequest(
+    duplicatePolicyOverride?: DuplicatePolicy,
+  ): AddDownloadRequest {
+    const headers = parseHeaderLines(headersRaw);
+    const parsedConn = Number.parseInt(maxConnections, 10);
+    const parsedLimitKb = Number.parseInt(speedLimitKb, 10);
+    const req: AddDownloadRequest = {
+      url: url.trim(),
+      filename: filename.trim() ? filename.trim() : null,
+      destinationDir: destinationDir.trim() ? destinationDir.trim() : null,
+      headers,
+      maxConnections:
+        Number.isFinite(parsedConn) && parsedConn >= 1 && parsedConn <= 16
+          ? parsedConn
+          : defaultMaxConnections || 8,
+      speedLimitBps:
+        Number.isFinite(parsedLimitKb) && parsedLimitKb > 0
+          ? parsedLimitKb * 1024
+          : null,
+      expectedChecksum: expectedChecksum.trim()
+        ? expectedChecksum.trim()
+        : null,
+      queueId,
+    };
+    if (duplicatePolicyOverride) {
+      req.duplicatePolicy = duplicatePolicyOverride;
+    }
+    return req;
+  }
+
+  async function submitWithPolicy(override?: DuplicatePolicy) {
     const trimmedUrl = url.trim();
     if (!trimmedUrl) {
       setError("Enter a valid HTTP or HTTPS URL");
@@ -41,32 +91,30 @@ export function AddDownloadDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const headers = parseHeaderLines(headersRaw);
-      const parsedConn = Number.parseInt(maxConnections, 10);
-      const parsedLimitKb = Number.parseInt(speedLimitKb, 10);
-
-      await onSubmit({
-        url: trimmedUrl,
-        filename: filename.trim() ? filename.trim() : null,
-        destinationDir: destinationDir.trim() ? destinationDir.trim() : null,
-        headers,
-        maxConnections:
-          Number.isFinite(parsedConn) && parsedConn >= 1 && parsedConn <= 16
-            ? parsedConn
-            : 8,
-        speedLimitBps:
-          Number.isFinite(parsedLimitKb) && parsedLimitKb > 0
-            ? parsedLimitKb * 1024
-            : null,
-        expectedChecksum: expectedChecksum.trim()
-          ? expectedChecksum.trim()
-          : null,
-      });
+      await onSubmit(buildRequest(override));
+      setDuplicateConflict(null);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const conflict = parseDuplicateError(err);
+      if (conflict) {
+        setDuplicateConflict(conflict);
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await submitWithPolicy();
+  }
+
+  async function handleBrowse() {
+    const chosen = await onPickFolder(destinationDir || defaultDir);
+    if (chosen) {
+      setDestinationDir(chosen);
     }
   }
 
@@ -128,16 +176,50 @@ export function AddDownloadDialog({
             </div>
 
             <div>
-              <label htmlFor="dl-dir" className={LABEL_CLASS}>
-                Destination folder
+              <label htmlFor="dl-queue" className={LABEL_CLASS}>
+                Queue
               </label>
+              <select
+                id="dl-queue"
+                value={queueId}
+                onChange={(e) => setQueueId(e.target.value)}
+                className={INPUT_CLASS}
+              >
+                {queues.map((q) => (
+                  <option key={q.id} value={q.id}>
+                    {q.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="dl-dir" className={LABEL_CLASS}>
+              Destination folder
+            </label>
+            <div className="flex gap-2">
               <input
                 id="dl-dir"
                 type="text"
                 value={destinationDir}
                 onChange={(e) => setDestinationDir(e.target.value)}
-                className={INPUT_CLASS}
+                placeholder={
+                  autoCategorize
+                    ? `Auto (${defaultDir}/<Category>)`
+                    : defaultDir || "Default folder"
+                }
+                className={`font-mono-tabular ${INPUT_CLASS}`}
               />
+              <button
+                type="button"
+                aria-label="Browse destination folder"
+                onClick={() => void handleBrowse()}
+                className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+              >
+                <FolderOpen size={16} strokeWidth={1.5} />
+                <span>Browse</span>
+              </button>
             </div>
           </div>
 
@@ -200,6 +282,47 @@ export function AddDownloadDialog({
               className={`font-mono-tabular ${INPUT_CLASS}`}
             />
           </div>
+
+          {duplicateConflict ? (
+            <div
+              role="alert"
+              className="space-y-3 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-3"
+            >
+              <div>
+                <p className="text-[14px] font-medium text-[var(--color-ink)]">
+                  File already exists
+                </p>
+                <p className="font-mono-tabular mt-1 break-all text-[12px] text-[var(--color-body)]">
+                  {duplicateConflict.path}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void submitWithPolicy("auto_rename")}
+                  className="h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[12px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
+                >
+                  Auto-rename
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void submitWithPolicy("overwrite")}
+                  className="h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+                >
+                  Overwrite existing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDuplicateConflict(null)}
+                  className="h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {error ? (
             <p role="alert" className="text-[12px] text-[var(--color-error)]">

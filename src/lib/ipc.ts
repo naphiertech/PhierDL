@@ -3,17 +3,44 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   AddDownloadRequest,
+  AppSettings,
+  CategoryRecord,
   ChecksumAlgorithm,
+  CreateQueueRequest,
+  DownloadFilter,
   DownloadRecord,
+  DuplicateConflict,
   EngineEvent,
   GlobalSpeedLimit,
+  QueueRecord,
   RefreshLinkRequest,
+  UpdateCategoryRequest,
+  UpdateQueueRequest,
 } from "../types/download";
 
 export const ENGINE_EVENT_CHANNEL = "phierdl://event";
 
+export function parseDuplicateError(err: unknown): DuplicateConflict | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  const prefix = "duplicate_file:";
+  if (!msg.startsWith(prefix)) return null;
+  const rest = msg.slice(prefix.length);
+  const colonIdx = rest.indexOf(":");
+  if (colonIdx <= 0) return null;
+  return {
+    filename: rest.slice(0, colonIdx),
+    path: rest.slice(colonIdx + 1),
+  };
+}
+
 export async function listDownloads(): Promise<DownloadRecord[]> {
   return invoke<DownloadRecord[]>("list_downloads");
+}
+
+export async function queryDownloads(
+  filter: DownloadFilter,
+): Promise<DownloadRecord[]> {
+  return invoke<DownloadRecord[]>("query_downloads", { filter });
 }
 
 export async function addDownload(
@@ -35,6 +62,13 @@ export async function cancelDownload(
   deletePart: boolean,
 ): Promise<DownloadRecord> {
   return invoke<DownloadRecord>("cancel_download", { id, deletePart });
+}
+
+export async function removeDownload(
+  id: string,
+  deleteFile: boolean,
+): Promise<void> {
+  return invoke<void>("remove_download", { id, deleteFile });
 }
 
 export async function retryDownload(id: string): Promise<DownloadRecord> {
@@ -95,6 +129,86 @@ export async function verifyDownloadChecksum(
 
 export async function getDefaultDownloadDir(): Promise<string> {
   return invoke<string>("get_default_download_dir");
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>("get_settings");
+}
+
+export async function updateSettings(
+  settings: AppSettings,
+): Promise<AppSettings> {
+  return invoke<AppSettings>("update_settings", { settings });
+}
+
+export async function listQueues(): Promise<QueueRecord[]> {
+  return invoke<QueueRecord[]>("list_queues");
+}
+
+export async function createQueue(
+  request: CreateQueueRequest,
+): Promise<QueueRecord> {
+  return invoke<QueueRecord>("create_queue", { request });
+}
+
+export async function updateQueue(
+  id: string,
+  request: UpdateQueueRequest,
+): Promise<QueueRecord> {
+  return invoke<QueueRecord>("update_queue", { id, request });
+}
+
+export async function deleteQueue(id: string): Promise<void> {
+  return invoke<void>("delete_queue", { id });
+}
+
+export async function moveDownloadToQueue(
+  id: string,
+  queueId: string,
+): Promise<DownloadRecord> {
+  return invoke<DownloadRecord>("move_download_to_queue", { id, queueId });
+}
+
+export async function reorderQueue(
+  queueId: string,
+  orderedIds: string[],
+): Promise<void> {
+  return invoke<void>("reorder_queue", { queueId, orderedIds });
+}
+
+export async function startQueue(queueId: string): Promise<void> {
+  return invoke<void>("start_queue", { queueId });
+}
+
+export async function pauseQueue(queueId: string): Promise<void> {
+  return invoke<void>("pause_queue", { queueId });
+}
+
+export async function listCategories(): Promise<CategoryRecord[]> {
+  return invoke<CategoryRecord[]>("list_categories");
+}
+
+export async function updateCategory(
+  id: string,
+  request: UpdateCategoryRequest,
+): Promise<CategoryRecord> {
+  return invoke<CategoryRecord>("update_category", { id, request });
+}
+
+export async function pickFolder(
+  defaultPath?: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("pick_folder", {
+    defaultPath: defaultPath ?? null,
+  });
+}
+
+export async function openFile(path: string): Promise<void> {
+  return invoke<void>("open_file", { path });
+}
+
+export async function revealInFileManager(path: string): Promise<void> {
+  return invoke<void>("reveal_in_file_manager", { path });
 }
 
 export async function subscribeEngineEvents(

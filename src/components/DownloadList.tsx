@@ -1,10 +1,18 @@
+import { useEffect, useRef } from "react";
 import {
+  AlertTriangle,
+  ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
+  Copy,
+  ExternalLink,
+  FolderOpen,
   Pause,
   Play,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -19,11 +27,18 @@ import type { DownloadRecord, DownloadStatus } from "../types/download";
 interface DownloadListProps {
   downloads: DownloadRecord[];
   selectedId: string | null;
+  focusSelectedSeq?: number;
+  canReorderQueue: boolean;
   onSelect: (id: string) => void;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
   onRetry: (id: string) => Promise<void>;
   onCancel: (id: string, deletePart: boolean) => Promise<void>;
+  onRequestRemove: (item: DownloadRecord) => void;
+  onOpenFile: (path: string) => Promise<void>;
+  onRevealFile: (path: string) => Promise<void>;
+  onCopyUrl: (url: string) => Promise<void>;
+  onMovePriority?: (id: string, direction: "up" | "down") => Promise<void>;
   onOpenAddDialog: () => void;
 }
 
@@ -40,7 +55,7 @@ const STATUS_LABELS: Record<DownloadStatus, string> = {
 };
 
 const ICON_BTN =
-  "flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]";
+  "flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)] disabled:opacity-40";
 
 function hostOf(rawUrl: string): string {
   try {
@@ -53,13 +68,33 @@ function hostOf(rawUrl: string): string {
 export function DownloadList({
   downloads,
   selectedId,
+  focusSelectedSeq = 0,
+  canReorderQueue,
   onSelect,
   onPause,
   onResume,
   onRetry,
   onCancel,
+  onRequestRemove,
+  onOpenFile,
+  onRevealFile,
+  onCopyUrl,
+  onMovePriority,
   onOpenAddDialog,
 }: DownloadListProps) {
+  const rowRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+
+  useEffect(() => {
+    if (focusSelectedSeq === 0 || !selectedId) return;
+    const el = rowRefs.current.get(selectedId);
+    if (el) {
+      el.focus();
+      if (typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }, [focusSelectedSeq, selectedId]);
+
   if (downloads.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center p-6">
@@ -68,7 +103,7 @@ export function DownloadList({
             <ArrowDownToLine size={16} strokeWidth={1.5} />
           </span>
           <p className="text-[14px] font-medium text-[var(--color-ink)]">
-            No downloads yet
+            No matching downloads
           </p>
           <p className="mt-1 text-[12px] text-[var(--color-mute)]">
             Add an HTTP or HTTPS link to start a transfer
@@ -88,8 +123,12 @@ export function DownloadList({
   return (
     <div className="flex-1 overflow-y-auto p-6">
       <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)]">
-        <ul className="divide-y divide-[var(--color-hairline)]">
-          {downloads.map((item) => {
+        <ul
+          role="listbox"
+          aria-label="Downloads"
+          className="divide-y divide-[var(--color-hairline)]"
+        >
+          {downloads.map((item, idx) => {
             const pct =
               item.status === "completed"
                 ? 100
@@ -100,6 +139,12 @@ export function DownloadList({
                 : formatBytes(item.downloadedBytes);
             const isFailed = item.status === "failed";
             const isNeedsRefresh = item.status === "needs_refresh";
+            const isCompleted = item.status === "completed";
+            const isActiveTransfer =
+              item.status === "downloading" ||
+              item.status === "probing" ||
+              item.status === "verifying" ||
+              item.status === "queued";
             const isSelected = selectedId === item.id;
             const canPause =
               item.status === "downloading" ||
@@ -113,11 +158,21 @@ export function DownloadList({
             return (
               <li
                 key={item.id}
+                ref={(node) => {
+                  if (node) {
+                    rowRefs.current.set(item.id, node);
+                  } else {
+                    rowRefs.current.delete(item.id);
+                  }
+                }}
+                role="option"
+                aria-selected={isSelected}
+                tabIndex={isSelected || (selectedId === null && idx === 0) ? 0 : -1}
                 onClick={() => onSelect(item.id)}
-                className={`cursor-pointer px-4 py-3 transition-colors ${
+                className={`cursor-pointer border-l-2 px-4 py-3 transition-colors ${
                   isSelected
-                    ? "bg-[var(--color-canvas)]"
-                    : "hover:bg-[var(--color-canvas)]"
+                    ? "border-l-[var(--color-accent)] bg-[var(--color-canvas)]"
+                    : "border-l-transparent hover:bg-[var(--color-canvas)]"
                 }`}
               >
                 <div className="flex items-start justify-between gap-4">
@@ -129,6 +184,7 @@ export function DownloadList({
                       {item.checksumStatus === "verified" ? (
                         <span
                           title="Checksum verified"
+                          aria-label="Checksum verified"
                           className="text-[var(--color-ink)]"
                         >
                           <ShieldCheck size={16} strokeWidth={1.5} />
@@ -137,9 +193,16 @@ export function DownloadList({
                       {item.checksumStatus === "mismatch" ? (
                         <span
                           title="Checksum mismatch"
+                          aria-label="Checksum mismatch"
                           className="text-[var(--color-error)]"
                         >
                           <ShieldAlert size={16} strokeWidth={1.5} />
+                        </span>
+                      ) : null}
+                      {isCompleted && item.fileMissing ? (
+                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 text-[12px] text-[var(--color-error)]">
+                          <AlertTriangle size={16} strokeWidth={1.5} />
+                          <span>Missing file</span>
                         </span>
                       ) : null}
                     </div>
@@ -169,7 +232,7 @@ export function DownloadList({
                       className={`w-24 text-[12px] font-medium ${
                         isFailed || isNeedsRefresh
                           ? "text-[var(--color-error)]"
-                          : item.status === "completed"
+                          : isCompleted
                             ? "text-[var(--color-ink)]"
                             : "text-[var(--color-body)]"
                       }`}
@@ -178,9 +241,32 @@ export function DownloadList({
                     </span>
 
                     <div
-                      className="flex w-16 justify-end gap-1"
+                      className="flex items-center justify-end gap-1"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {canReorderQueue && onMovePriority ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            aria-label={`Move ${item.filename} up`}
+                            onClick={() => void onMovePriority(item.id, "up")}
+                            className={ICON_BTN}
+                          >
+                            <ArrowUp size={16} strokeWidth={1.5} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === downloads.length - 1}
+                            aria-label={`Move ${item.filename} down`}
+                            onClick={() => void onMovePriority(item.id, "down")}
+                            className={ICON_BTN}
+                          >
+                            <ArrowDown size={16} strokeWidth={1.5} />
+                          </button>
+                        </>
+                      ) : null}
+
                       {canPause ? (
                         <button
                           type="button"
@@ -221,6 +307,47 @@ export function DownloadList({
                           <X size={16} strokeWidth={1.5} />
                         </button>
                       ) : null}
+
+                      {isCompleted && item.finalPath && !item.fileMissing ? (
+                        <>
+                          <button
+                            type="button"
+                            aria-label={`Open ${item.filename}`}
+                            onClick={() => void onOpenFile(item.finalPath!)}
+                            className={ICON_BTN}
+                          >
+                            <ExternalLink size={16} strokeWidth={1.5} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Reveal ${item.filename}`}
+                            onClick={() => void onRevealFile(item.finalPath!)}
+                            className={ICON_BTN}
+                          >
+                            <FolderOpen size={16} strokeWidth={1.5} />
+                          </button>
+                        </>
+                      ) : null}
+
+                      {isCompleted ? (
+                        <button
+                          type="button"
+                          aria-label={`Copy URL for ${item.filename}`}
+                          onClick={() => void onCopyUrl(item.url)}
+                          className={ICON_BTN}
+                        >
+                          <Copy size={16} strokeWidth={1.5} />
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.filename}`}
+                        onClick={() => onRequestRemove(item)}
+                        className={ICON_BTN}
+                      >
+                        <Trash2 size={16} strokeWidth={1.5} />
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -239,9 +366,13 @@ export function DownloadList({
                       width: `${pct ?? (item.status === "downloading" ? 100 : 0)}%`,
                       backgroundColor: isFailed
                         ? "var(--color-error)"
-                        : "var(--color-accent)",
+                        : isActiveTransfer
+                          ? "var(--color-accent)"
+                          : "var(--color-ink)",
                       opacity:
-                        pct === null && item.status === "downloading" ? 0.35 : 1,
+                        pct === null && item.status === "downloading"
+                          ? 0.35
+                          : 1,
                     }}
                   />
                 </div>

@@ -31,7 +31,37 @@ pub fn build_header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap,
 }
 
 /// Probes an HTTP(S) URL using HEAD, falling back to GET (and returning that stream) if HEAD fails.
+/// Retries transient 5xx/network failures up to `max_retries` times with exponential backoff.
 pub async fn probe_url(
+    client: &Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    explicit_filename: Option<&str>,
+    max_retries: u32,
+) -> Result<ProbeOutcome, EngineError> {
+    let mut attempt: u32 = 0;
+    loop {
+        match probe_url_once(client, url, headers, explicit_filename).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(err) if is_retryable_probe_error(&err) && attempt < max_retries => {
+                attempt += 1;
+                let delay_ms = 200u64.saturating_mul(1u64 << attempt.min(4));
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn is_retryable_probe_error(err: &EngineError) -> bool {
+    match err {
+        EngineError::Network(_) => true,
+        EngineError::HttpStatus { status, .. } => matches!(*status, 429 | 500 | 502 | 503 | 504),
+        _ => false,
+    }
+}
+
+async fn probe_url_once(
     client: &Client,
     url: &str,
     headers: &BTreeMap<String, String>,
@@ -216,7 +246,7 @@ const fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Removes path traversal and OS-disallowed filename characters.
+/// Removes path traversal, Windows reserved device names, and OS-disallowed filename characters.
 pub fn sanitize_filename(name: &str) -> String {
     let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
     let cleaned: String = leaf
@@ -229,8 +259,56 @@ pub fn sanitize_filename(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim_matches([' ', '.']);
     if trimmed.is_empty() {
-        "download.bin".to_string()
+        return "download.bin".to_string();
+    }
+
+    // Guard Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9).
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let is_windows_reserved = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    let mut safe = if is_windows_reserved {
+        format!("_{trimmed}")
     } else {
         trimmed.to_string()
+    };
+
+    // Cap overly long filenames while preserving extension.
+    if safe.chars().count() > 200 {
+        let path = std::path::Path::new(&safe);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.chars().count() <= 20)
+            .map(ToOwned::to_owned);
+        let max_stem = 200 - ext.as_ref().map_or(0, |e| e.chars().count() + 1);
+        let trunc_stem: String = safe.chars().take(max_stem).collect();
+        safe = match ext {
+            Some(e) => format!("{}.{}", trunc_stem.trim_end_matches('.'), e),
+            None => trunc_stem,
+        };
     }
+    safe
 }

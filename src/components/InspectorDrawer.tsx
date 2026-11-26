@@ -1,13 +1,17 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  AlertTriangle,
   Check,
   Copy,
+  ExternalLink,
+  FolderOpen,
   Pause,
   Play,
   RefreshCw,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -16,11 +20,13 @@ import { parseHeaderLines } from "../lib/headers";
 import type {
   ChecksumAlgorithm,
   DownloadRecord,
+  QueueRecord,
   RefreshLinkRequest,
 } from "../types/download";
 
 interface InspectorDrawerProps {
   download: DownloadRecord;
+  queues: QueueRecord[];
   onClose: () => void;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
@@ -29,11 +35,16 @@ interface InspectorDrawerProps {
   onRestart: (id: string) => Promise<void>;
   onRefreshLink: (id: string, req: RefreshLinkRequest) => Promise<void>;
   onSetSpeedLimit: (id: string, limitBps: number | null) => Promise<void>;
+  onMoveToQueue: (id: string, queueId: string) => Promise<void>;
   onVerifyChecksum: (
     id: string,
     algo: ChecksumAlgorithm | null,
     expectedHex: string | null,
   ) => Promise<void>;
+  onOpenFile: (path: string) => Promise<void>;
+  onRevealFile: (path: string) => Promise<void>;
+  onCopyUrl: (url: string) => Promise<void>;
+  onRequestRemove: (item: DownloadRecord) => void;
 }
 
 const INPUT_CLASS =
@@ -43,6 +54,7 @@ const GHOST_BTN =
 
 export function InspectorDrawer({
   download,
+  queues,
   onClose,
   onPause,
   onResume,
@@ -51,11 +63,18 @@ export function InspectorDrawer({
   onRestart,
   onRefreshLink,
   onSetSpeedLimit,
+  onMoveToQueue,
   onVerifyChecksum,
+  onOpenFile,
+  onRevealFile,
+  onCopyUrl,
+  onRequestRemove,
 }: InspectorDrawerProps) {
   const [deletePartOnCancel, setDeletePartOnCancel] = useState(true);
   const [speedCapKb, setSpeedCapKb] = useState(() =>
-    download.speedLimitBps ? String(Math.round(download.speedLimitBps / 1024)) : "",
+    download.speedLimitBps
+      ? String(Math.round(download.speedLimitBps / 1024))
+      : "",
   );
   const [refreshUrl, setRefreshUrl] = useState(download.url);
   const [refreshHeaders, setRefreshHeaders] = useState("");
@@ -69,6 +88,20 @@ export function InspectorDrawer({
   );
   const [checksumError, setChecksumError] = useState<string | null>(null);
   const [copiedDigest, setCopiedDigest] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setRefreshUrl(download.url);
+    setRefreshHeaders("");
+    setRefreshError(null);
+    setChecksumAlgo("auto");
+    setChecksumError(null);
+    setCopiedDigest(false);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [download.id]);
 
   useEffect(() => {
     setSpeedCapKb(
@@ -76,17 +109,19 @@ export function InspectorDrawer({
         ? String(Math.round(download.speedLimitBps / 1024))
         : "",
     );
-    setRefreshUrl(download.url);
-    setRefreshError(null);
+  }, [download.id, download.speedLimitBps]);
+
+  useEffect(() => {
     setExpectedHash(download.expectedChecksumHex ?? "");
-    setChecksumAlgo("auto");
-    setChecksumError(null);
-  }, [
-    download.id,
-    download.url,
-    download.speedLimitBps,
-    download.expectedChecksumHex,
-  ]);
+  }, [download.id, download.expectedChecksumHex]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const sortedSegments = [...download.segments].sort(
     (a, b) => a.startByte - b.startByte,
@@ -142,11 +177,23 @@ export function InspectorDrawer({
     try {
       await navigator.clipboard.writeText(download.computedChecksumHex);
       setCopiedDigest(true);
-      setTimeout(() => setCopiedDigest(false), 1500);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedDigest(false);
+        copyTimerRef.current = null;
+      }, 1500);
     } catch {
       // Clipboard API unavailable in headless test env.
     }
   }
+
+  const isActiveTransfer =
+    download.status === "downloading" ||
+    download.status === "probing" ||
+    download.status === "verifying" ||
+    download.status === "queued";
 
   const canPause =
     download.status === "downloading" ||
@@ -192,6 +239,22 @@ export function InspectorDrawer({
           </section>
         ) : null}
 
+        {download.status === "completed" && download.fileMissing ? (
+          <section
+            role="alert"
+            className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
+          >
+            <p className="inline-flex items-center gap-2 text-[14px] font-medium text-[var(--color-error)]">
+              <AlertTriangle size={16} strokeWidth={1.5} />
+              <span>File missing on disk</span>
+            </p>
+            <p className="mt-1 text-[12px] text-[var(--color-body)]">
+              This file was moved or deleted externally. You can restart the
+              download or remove it from history.
+            </p>
+          </section>
+        ) : null}
+
         {/* Signature visual anchor: hairline-segmented live chunk progress bar */}
         <section aria-label="Segments">
           <div className="mb-2 flex items-baseline justify-between">
@@ -233,7 +296,9 @@ export function InspectorDrawer({
                         backgroundColor:
                           seg.status === "failed"
                             ? "var(--color-error)"
-                            : "var(--color-accent)",
+                            : isActiveTransfer
+                              ? "var(--color-accent)"
+                              : "var(--color-ink)",
                       }}
                     />
                   </div>
@@ -250,7 +315,9 @@ export function InspectorDrawer({
                         : totalBytes > 0
                           ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
                           : "0%",
-                    backgroundColor: "var(--color-accent)",
+                    backgroundColor: isActiveTransfer
+                      ? "var(--color-accent)"
+                      : "var(--color-ink)",
                   }}
                 />
               </div>
@@ -275,7 +342,8 @@ export function InspectorDrawer({
                         {seg.indexNum}
                       </td>
                       <td className="px-2 py-1 text-[var(--color-body)]">
-                        {formatBytes(seg.startByte)}–{formatBytes(seg.endByte + 1)}
+                        {formatBytes(seg.startByte)}–
+                        {formatBytes(seg.endByte + 1)}
                       </td>
                       <td className="px-2 py-1 text-right text-[var(--color-ink)]">
                         {seg.status === "active"
@@ -340,7 +408,10 @@ export function InspectorDrawer({
                 />
               </div>
               {refreshError ? (
-                <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                <p
+                  role="alert"
+                  className="text-[12px] text-[var(--color-error)]"
+                >
                   {refreshError}
                 </p>
               ) : null}
@@ -391,6 +462,36 @@ export function InspectorDrawer({
                 <span>Retry</span>
               </button>
             ) : null}
+            {download.status === "completed" &&
+            download.finalPath &&
+            !download.fileMissing ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void onOpenFile(download.finalPath!)}
+                  className={GHOST_BTN}
+                >
+                  <ExternalLink size={16} strokeWidth={1.5} />
+                  <span>Open file</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onRevealFile(download.finalPath!)}
+                  className={GHOST_BTN}
+                >
+                  <FolderOpen size={16} strokeWidth={1.5} />
+                  <span>Reveal</span>
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void onCopyUrl(download.url)}
+              className={GHOST_BTN}
+            >
+              <Copy size={16} strokeWidth={1.5} />
+              <span>Copy URL</span>
+            </button>
             <button
               type="button"
               onClick={() => void onRestart(download.id)}
@@ -410,6 +511,14 @@ export function InspectorDrawer({
                 <span>Cancel</span>
               </button>
             ) : null}
+            <button
+              type="button"
+              onClick={() => onRequestRemove(download)}
+              className={GHOST_BTN}
+            >
+              <Trash2 size={16} strokeWidth={1.5} />
+              <span>Remove</span>
+            </button>
           </div>
 
           {download.status !== "completed" &&
@@ -423,6 +532,29 @@ export function InspectorDrawer({
               <span>Delete partial file on cancel</span>
             </label>
           ) : null}
+
+          <div>
+            <label
+              htmlFor="inspector-queue"
+              className="mb-1 block text-[12px] text-[var(--color-mute)]"
+            >
+              Queue
+            </label>
+            <select
+              id="inspector-queue"
+              value={download.queueId}
+              onChange={(e) =>
+                void onMoveToQueue(download.id, e.target.value)
+              }
+              className={INPUT_CLASS}
+            >
+              {queues.map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.name}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <form onSubmit={handleSpeedSubmit} className="flex items-end gap-2">
             <div className="flex-1">
@@ -507,7 +639,7 @@ export function InspectorDrawer({
             </div>
           ) : null}
 
-          {download.status === "completed" ? (
+          {download.status === "completed" && !download.fileMissing ? (
             <form onSubmit={handleChecksumSubmit} className="space-y-2">
               <div className="flex gap-2">
                 <select
@@ -526,7 +658,10 @@ export function InspectorDrawer({
                   <option value="md5">MD5</option>
                   <option value="sha1">SHA-1</option>
                 </select>
-                <button type="submit" className={GHOST_BTN}>
+                <button
+                  type="submit"
+                  className="inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+                >
                   Verify
                 </button>
               </div>
@@ -539,7 +674,10 @@ export function InspectorDrawer({
                 className={`font-mono-tabular ${INPUT_CLASS}`}
               />
               {checksumError ? (
-                <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                <p
+                  role="alert"
+                  className="text-[12px] text-[var(--color-error)]"
+                >
                   {checksumError}
                 </p>
               ) : null}

@@ -33,6 +33,72 @@ export type ChecksumStatus =
   | "verified"
   | "mismatch";
 
+export type DuplicatePolicy = "auto_rename" | "overwrite" | "prompt";
+
+export type ThemeMode = "light" | "dark" | "system";
+
+export interface AppSettings {
+  defaultDownloadDir: string;
+  defaultMaxConnections: number;
+  maxRetries: number;
+  autoResumeOnStartup: boolean;
+  autoCategorize: boolean;
+  duplicatePolicy: DuplicatePolicy;
+  themeMode: ThemeMode;
+  accentColor: string;
+}
+
+export interface QueueRecord {
+  id: string;
+  name: string;
+  maxConcurrent: number;
+  scheduleEnabled: boolean;
+  scheduleStartTime: string | null;
+  scheduleStopTime: string | null;
+  scheduleDaysMask: number;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface CreateQueueRequest {
+  name: string;
+  maxConcurrent?: number | null;
+  scheduleEnabled?: boolean;
+  scheduleStartTime?: string | null;
+  scheduleStopTime?: string | null;
+  scheduleDaysMask?: number;
+}
+
+export interface UpdateQueueRequest {
+  name?: string;
+  maxConcurrent?: number;
+  scheduleEnabled?: boolean;
+  scheduleStartTime?: string | null;
+  scheduleStopTime?: string | null;
+  scheduleDaysMask?: number;
+}
+
+export interface CategoryRecord {
+  id: string;
+  name: string;
+  extensions: string[];
+  destinationDir: string | null;
+  isBuiltin: boolean;
+  sortOrder: number;
+}
+
+export interface UpdateCategoryRequest {
+  extensions: string[];
+  destinationDir: string | null;
+}
+
+export interface DownloadFilter {
+  status?: string | null;
+  queueId?: string | null;
+  categoryId?: string | null;
+  search?: string | null;
+}
+
 export interface GlobalSpeedLimit {
   enabled: boolean;
   limitBps: number;
@@ -56,6 +122,8 @@ export interface DownloadRecord {
   lastModified: string | null;
   acceptsRanges: boolean;
   queueId: string;
+  queuePosition: number;
+  categoryId: string | null;
   maxConnections: number;
   speedLimitBps: number | null;
   headers: Record<string, string>;
@@ -66,6 +134,7 @@ export interface DownloadRecord {
   checksumStatus: ChecksumStatus;
   retryCount: number;
   segments: SegmentRecord[];
+  fileMissing: boolean;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -80,11 +149,19 @@ export interface AddDownloadRequest {
   speedLimitBps?: number | null;
   expectedChecksum?: string | null;
   expectedChecksumAlgo?: ChecksumAlgorithm | null;
+  queueId?: string | null;
+  categoryId?: string | null;
+  duplicatePolicy?: DuplicatePolicy | null;
 }
 
 export interface RefreshLinkRequest {
   url: string;
   headers?: Record<string, string>;
+}
+
+export interface DuplicateConflict {
+  filename: string;
+  path: string;
 }
 
 export type EngineEvent =
@@ -117,7 +194,27 @@ export type EngineEvent =
       download: DownloadRecord;
     }
   | {
+      type: "removed";
+      id: string;
+    }
+  | {
       type: "global_speed_limit_changed";
       enabled: boolean;
       limitBps: number;
+    }
+  | {
+      type: "queue_updated";
+      queue: QueueRecord;
+    }
+  | {
+      type: "queue_deleted";
+      id: string;
+    }
+  | {
+      type: "settings_updated";
+      settings: AppSettings;
+    }
+  | {
+      type: "categories_updated";
+      categories: CategoryRecord[];
     };

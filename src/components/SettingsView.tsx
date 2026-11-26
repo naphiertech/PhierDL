@@ -1,0 +1,622 @@
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Check, FolderOpen } from "lucide-react";
+
+import {
+  ACCENT_PRESETS,
+  resolveThemeMode,
+  validateAccentContrast,
+} from "../lib/theme";
+import type {
+  AppSettings,
+  CategoryRecord,
+  DuplicatePolicy,
+  ThemeMode,
+  UpdateCategoryRequest,
+} from "../types/download";
+
+interface SettingsViewProps {
+  settings: AppSettings;
+  categories: CategoryRecord[];
+  onSaveSettings: (next: AppSettings) => Promise<void>;
+  onSaveCategory: (id: string, req: UpdateCategoryRequest) => Promise<void>;
+  onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
+}
+
+const INPUT_CLASS =
+  "h-9 w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+const GHOST_BTN =
+  "inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
+const THEME_MODES: ThemeMode[] = ["light", "dark", "system"];
+
+export function SettingsView({
+  settings,
+  categories,
+  onSaveSettings,
+  onSaveCategory,
+  onPickFolder,
+}: SettingsViewProps) {
+  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [customHex, setCustomHex] = useState(
+    settings.accentColor.startsWith("#") ? settings.accentColor : "",
+  );
+  const [generalError, setGeneralError] = useState<string | null>(null);
+  const [accentError, setAccentError] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [savedCategoryId, setSavedCategoryId] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [catEdits, setCatEdits] = useState<
+    Record<string, { extensions: string; destinationDir: string }>
+  >({});
+
+  useEffect(() => {
+    setDraft(settings);
+    if (settings.accentColor.startsWith("#")) {
+      setCustomHex(settings.accentColor);
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    const next: Record<string, { extensions: string; destinationDir: string }> =
+      {};
+    for (const c of categories) {
+      next[c.id] = {
+        extensions: c.extensions.join(", "),
+        destinationDir: c.destinationDir ?? "",
+      };
+    }
+    setCatEdits(next);
+  }, [categories]);
+
+  const resolvedTheme = resolveThemeMode(settings.themeMode);
+
+  async function commitGeneralSettings(next: AppSettings) {
+    setSaving(true);
+    setSaveMessage(null);
+    setGeneralError(null);
+    try {
+      await onSaveSettings(next);
+      setDraft(next);
+      setSaveMessage("Saved");
+    } catch (err) {
+      setGeneralError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function commitAppearancePatch(
+    patch: Partial<Pick<AppSettings, "themeMode" | "accentColor">>,
+  ) {
+    setSaving(true);
+    setAccentError(null);
+    const next = { ...settings, ...patch };
+    try {
+      await onSaveSettings(next);
+    } catch (err) {
+      setAccentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleGeneralSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await commitGeneralSettings({
+      ...draft,
+      defaultMaxConnections: Math.max(
+        1,
+        Math.min(16, draft.defaultMaxConnections),
+      ),
+      maxRetries: Math.max(0, Math.min(20, draft.maxRetries)),
+    });
+  }
+
+  async function handleBrowseDefaultDir() {
+    const chosen = await onPickFolder(draft.defaultDownloadDir);
+    if (chosen) {
+      const next = { ...draft, defaultDownloadDir: chosen };
+      setDraft(next);
+      await commitGeneralSettings(next);
+    }
+  }
+
+  async function handleSelectTheme(mode: ThemeMode) {
+    await commitAppearancePatch({ themeMode: mode });
+  }
+
+  function handleThemeKeyDown(
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" ? 1 : -1;
+    const nextIdx = (index + delta + THEME_MODES.length) % THEME_MODES.length;
+    const nextMode = THEME_MODES[nextIdx];
+    if (nextMode) {
+      void handleSelectTheme(nextMode);
+    }
+  }
+
+  async function handleSelectPresetAccent(value: string) {
+    setAccentError(null);
+    if (value.startsWith("#")) {
+      setCustomHex(value);
+    }
+    await commitAppearancePatch({ accentColor: value });
+  }
+
+  async function handleApplyCustomHex(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = customHex.trim();
+    const validation = validateAccentContrast(trimmed, resolvedTheme);
+    if (!validation.valid) {
+      setAccentError(validation.error);
+      return;
+    }
+    setAccentError(null);
+    await commitAppearancePatch({ accentColor: trimmed.toLowerCase() });
+  }
+
+  async function handleSaveCategory(catId: string) {
+    const edit = catEdits[catId];
+    if (!edit) return;
+    setCategoryError(null);
+    setSavedCategoryId(null);
+    const extensions =
+      catId === "other"
+        ? []
+        : edit.extensions
+            .split(",")
+            .map((s) => s.trim().replace(/^\./, "").toLowerCase())
+            .filter(Boolean);
+    try {
+      await onSaveCategory(catId, {
+        extensions,
+        destinationDir: edit.destinationDir.trim()
+          ? edit.destinationDir.trim()
+          : null,
+      });
+      setSavedCategoryId(catId);
+    } catch (err) {
+      setCategoryError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleBrowseCategoryDir(catId: string) {
+    const edit = catEdits[catId];
+    const chosen = await onPickFolder(
+      edit?.destinationDir || draft.defaultDownloadDir,
+    );
+    if (chosen) {
+      setCatEdits((prev) => ({
+        ...prev,
+        [catId]: {
+          extensions: prev[catId]?.extensions ?? "",
+          destinationDir: chosen,
+        },
+      }));
+    }
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto p-6">
+      <div className="mx-auto max-w-3xl space-y-6">
+        {/* General & Transfers */}
+        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              General
+            </h2>
+            {saveMessage ? (
+              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                <Check size={16} strokeWidth={1.5} />
+                <span>{saveMessage}</span>
+              </span>
+            ) : null}
+          </div>
+
+          <form onSubmit={handleGeneralSubmit} className="space-y-4">
+            <div>
+              <label
+                htmlFor="settings-default-dir"
+                className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+              >
+                Default download directory
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="settings-default-dir"
+                  type="text"
+                  value={draft.defaultDownloadDir}
+                  onChange={(e) =>
+                    setDraft({ ...draft, defaultDownloadDir: e.target.value })
+                  }
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseDefaultDir()}
+                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+                >
+                  <FolderOpen size={16} strokeWidth={1.5} />
+                  <span>Browse</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="settings-max-conn"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Default max connections (1–16)
+                </label>
+                <input
+                  id="settings-max-conn"
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={draft.defaultMaxConnections}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      defaultMaxConnections:
+                        Number.parseInt(e.target.value, 10) || 1,
+                    })
+                  }
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-max-retries"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Retry attempts on transient errors
+                </label>
+                <input
+                  id="settings-max-retries"
+                  type="number"
+                  min={0}
+                  max={20}
+                  value={draft.maxRetries}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      maxRetries: Number.parseInt(e.target.value, 10) || 0,
+                    })
+                  }
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={draft.autoResumeOnStartup}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      autoResumeOnStartup: e.target.checked,
+                    })
+                  }
+                />
+                <span>Auto-resume interrupted downloads on startup</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={draft.autoCategorize}
+                  onChange={(e) =>
+                    setDraft({ ...draft, autoCategorize: e.target.checked })
+                  }
+                />
+                <span>
+                  Automatically sort downloads into category subfolders
+                </span>
+              </label>
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-duplicate-policy"
+                className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+              >
+                Duplicate filename policy
+              </label>
+              <select
+                id="settings-duplicate-policy"
+                value={draft.duplicatePolicy}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    duplicatePolicy: e.target.value as DuplicatePolicy,
+                  })
+                }
+                className={INPUT_CLASS}
+              >
+                <option value="auto_rename">
+                  Auto-rename (file (1).ext)
+                </option>
+                <option value="overwrite">Overwrite existing file</option>
+                <option value="prompt">Prompt before downloading</option>
+              </select>
+            </div>
+
+            {generalError ? (
+              <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                {generalError}
+              </p>
+            ) : null}
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={saving}
+                className="h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-4 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                Save preferences
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* Appearance: Theme & Accent */}
+        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
+          <h2 className="font-mono-tabular mb-4 text-[12px] font-medium uppercase text-[var(--color-mute)]">
+            Appearance
+          </h2>
+
+          <div className="space-y-6">
+            <div>
+              <p className="mb-2 text-[14px] font-medium text-[var(--color-ink)]">
+                Theme mode
+              </p>
+              <div
+                role="radiogroup"
+                aria-label="Theme mode"
+                className="grid grid-cols-3 gap-2"
+              >
+                {THEME_MODES.map((mode, idx) => {
+                  const selected = settings.themeMode === mode;
+                  const label =
+                    mode === "light"
+                      ? "Light"
+                      : mode === "dark"
+                        ? "Dark"
+                        : "System";
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onKeyDown={(e) => handleThemeKeyDown(e, idx)}
+                      onClick={() => void handleSelectTheme(mode)}
+                      className={`h-9 rounded-[var(--radius-sm)] border text-[14px] font-medium transition-colors ${
+                        selected
+                          ? "border-[var(--color-accent)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
+                          : "border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-1 text-[14px] font-medium text-[var(--color-ink)]">
+                Accent color
+              </p>
+              <p className="mb-3 text-[12px] text-[var(--color-mute)]">
+                Applies strictly to active progress fills, selected indicators,
+                and focus rings.
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                {ACCENT_PRESETS.map((preset) => {
+                  const isSelected =
+                    settings.accentColor.toLowerCase() ===
+                    preset.value.toLowerCase();
+                  const swatchColor =
+                    resolvedTheme === "dark" ? preset.darkHex : preset.lightHex;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() =>
+                        void handleSelectPresetAccent(preset.value)
+                      }
+                      className={`inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border px-3 text-[12px] font-medium transition-colors ${
+                        isSelected
+                          ? "border-[var(--color-accent)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
+                          : "border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-3 w-3 rounded-full border border-[var(--color-hairline)]"
+                        style={{ backgroundColor: swatchColor }}
+                      />
+                      <span>{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={handleApplyCustomHex}
+                className="mt-4 flex items-end gap-2"
+              >
+                <div className="w-48">
+                  <label
+                    htmlFor="custom-accent-hex"
+                    className="mb-1 block text-[12px] text-[var(--color-mute)]"
+                  >
+                    Custom hex (min 4.5:1 contrast)
+                  </label>
+                  <input
+                    id="custom-accent-hex"
+                    type="text"
+                    value={customHex}
+                    onChange={(e) => {
+                      setCustomHex(e.target.value);
+                      setAccentError(null);
+                    }}
+                    placeholder="#0070f3"
+                    className={`font-mono-tabular ${INPUT_CLASS}`}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+                >
+                  Apply accent
+                </button>
+              </form>
+
+              {accentError ? (
+                <p
+                  role="alert"
+                  className="mt-2 text-[12px] text-[var(--color-error)]"
+                >
+                  {accentError}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        {/* Categories */}
+        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              Categories
+            </h2>
+            {categoryError ? (
+              <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                {categoryError}
+              </p>
+            ) : null}
+          </div>
+          <div className="divide-y divide-[var(--color-hairline)]">
+            {categories.map((cat) => {
+              const edit = catEdits[cat.id] ?? {
+                extensions: cat.extensions.join(", "),
+                destinationDir: cat.destinationDir ?? "",
+              };
+              const isOther = cat.id === "other";
+              return (
+                <div
+                  key={cat.id}
+                  className="space-y-2 py-3 first:pt-0 last:pb-0"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[14px] font-medium text-[var(--color-ink)]">
+                        {cat.name}
+                      </span>
+                      {savedCategoryId === cat.id ? (
+                        <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                          <Check size={16} strokeWidth={1.5} />
+                          <span>Saved</span>
+                        </span>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveCategory(cat.id)}
+                      className={GHOST_BTN}
+                    >
+                      Save {cat.name}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor={`cat-ext-${cat.id}`}
+                        className="mb-1 block text-[12px] text-[var(--color-mute)]"
+                      >
+                        Extensions
+                      </label>
+                      <input
+                        id={`cat-ext-${cat.id}`}
+                        type="text"
+                        disabled={isOther}
+                        value={isOther ? "" : edit.extensions}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setCatEdits((prev) => ({
+                            ...prev,
+                            [cat.id]: {
+                              extensions: value,
+                              destinationDir:
+                                prev[cat.id]?.destinationDir ?? "",
+                            },
+                          }));
+                        }}
+                        placeholder={
+                          isOther
+                            ? "Fallback for unmatched extensions"
+                            : "pdf, txt, md"
+                        }
+                        className={`font-mono-tabular ${INPUT_CLASS} disabled:opacity-60`}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`cat-dir-${cat.id}`}
+                        className="mb-1 block text-[12px] text-[var(--color-mute)]"
+                      >
+                        Custom folder (optional)
+                      </label>
+                      <div className="flex gap-1">
+                        <input
+                          id={`cat-dir-${cat.id}`}
+                          type="text"
+                          value={edit.destinationDir}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setCatEdits((prev) => ({
+                              ...prev,
+                              [cat.id]: {
+                                extensions: prev[cat.id]?.extensions ?? "",
+                                destinationDir: value,
+                              },
+                            }));
+                          }}
+                          placeholder={`${draft.defaultDownloadDir}/${cat.name}`}
+                          className={`font-mono-tabular ${INPUT_CLASS}`}
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Browse folder for ${cat.name}`}
+                          onClick={() => void handleBrowseCategoryDir(cat.id)}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
+                        >
+                          <FolderOpen size={16} strokeWidth={1.5} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

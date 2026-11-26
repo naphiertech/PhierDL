@@ -4,6 +4,35 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PhierDL</title>
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem("phierdl_theme_mode") || "light";
+          var resolved =
+            mode === "system"
+              ? window.matchMedia &&
+                window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light"
+              : mode === "dark"
+                ? "dark"
+                : "light";
+          document.documentElement.dataset.theme = resolved;
+          var rawAccent = (localStorage.getItem("phierdl_accent_color") || "").toLowerCase();
+          var darkMap = {
+            "#0070f3": "#3b9eff",
+            "#475569": "#94a3b8",
+            "#047857": "#34d399",
+            "#b45309": "#fbbf24",
+            "#dc2626": "#f87171"
+          };
+          if (/^#[0-9a-f]{6}$/.test(rawAccent)) {
+            var resolvedAccent = resolved === "dark" && darkMap[rawAccent] ? darkMap[rawAccent] : rawAccent;
+            document.documentElement.style.setProperty("--color-accent", resolvedAccent);
+          }
+        } catch (_) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

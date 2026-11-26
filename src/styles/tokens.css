@@ -27,3 +27,27 @@
   --shadow-whisper: 0px 1px 1px rgba(0, 0, 0, 0.04);
   --shadow-floating: 0px 2px 2px rgba(0, 0, 0, 0.04), 0px 8px 16px -4px rgba(0, 0, 0, 0.08);
 }
+
+/* Inverted neutral graphite dark ramp (zero blue/purple cast, 8% ink hairlines) */
+[data-theme="dark"] {
+  --color-canvas: #0a0a0a;
+  --color-surface: #141414;
+  --color-inset: #1f1f1f;
+  --color-hairline: rgba(255, 255, 255, 0.08);
+
+  --color-ink: #ededed;
+  --color-body: #a1a1a1;
+  --color-mute: #737373;
+  --color-faint: #525252;
+
+  --color-primary: #ededed;
+  --color-on-primary: #0a0a0a;
+
+  --color-accent: #ededed;
+  --color-focus: var(--color-accent);
+
+  --color-error: #ff5555;
+
+  --shadow-whisper: 0px 1px 1px rgba(0, 0, 0, 0.32);
+  --shadow-floating: 0px 2px 2px rgba(0, 0, 0, 0.4), 0px 8px 16px -4px rgba(0, 0, 0, 0.56);
+}

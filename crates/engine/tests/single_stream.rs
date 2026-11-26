@@ -164,10 +164,10 @@ async fn downloads_known_length_file_with_content_disposition_and_headers() {
         Some("Wed, 21 Oct 2026 07:28:00 GMT")
     );
 
-    let final_path = download_dir.join("archive.bin");
+    let final_path = download_dir.join("Other").join("archive.bin");
     assert!(final_path.exists(), "final file must exist");
     assert!(
-        !download_dir.join("archive.bin.phierdl.part").exists(),
+        !download_dir.join("Other").join("archive.bin.phierdl.part").exists(),
         "temp part file must be atomically renamed away"
     );
     let written = std::fs::read(&final_path).expect("read downloaded file");

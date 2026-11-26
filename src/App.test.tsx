@@ -3,14 +3,22 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import type { DownloadRecord, EngineEvent } from "./types/download";
+import type {
+  AppSettings,
+  CategoryRecord,
+  DownloadRecord,
+  EngineEvent,
+  QueueRecord,
+} from "./types/download";
 
 const mocks = vi.hoisted(() => ({
   listDownloads: vi.fn(),
+  queryDownloads: vi.fn(),
   addDownload: vi.fn(),
   pauseDownload: vi.fn(),
   resumeDownload: vi.fn(),
   cancelDownload: vi.fn(),
+  removeDownload: vi.fn(),
   retryDownload: vi.fn(),
   restartDownload: vi.fn(),
   refreshDownloadLink: vi.fn(),
@@ -21,28 +29,116 @@ const mocks = vi.hoisted(() => ({
   setDownloadSpeedLimit: vi.fn(),
   verifyDownloadChecksum: vi.fn(),
   getDefaultDownloadDir: vi.fn(),
+  getSettings: vi.fn(),
+  updateSettings: vi.fn(),
+  listQueues: vi.fn(),
+  createQueue: vi.fn(),
+  updateQueue: vi.fn(),
+  deleteQueue: vi.fn(),
+  moveDownloadToQueue: vi.fn(),
+  reorderQueue: vi.fn(),
+  startQueue: vi.fn(),
+  pauseQueue: vi.fn(),
+  listCategories: vi.fn(),
+  updateCategory: vi.fn(),
+  pickFolder: vi.fn(),
+  openFile: vi.fn(),
+  revealInFileManager: vi.fn(),
   subscribeEngineEvents: vi.fn(),
   emit: null as ((event: EngineEvent) => void) | null,
 }));
 
-vi.mock("./lib/ipc", () => ({
-  listDownloads: mocks.listDownloads,
-  addDownload: mocks.addDownload,
-  pauseDownload: mocks.pauseDownload,
-  resumeDownload: mocks.resumeDownload,
-  cancelDownload: mocks.cancelDownload,
-  retryDownload: mocks.retryDownload,
-  restartDownload: mocks.restartDownload,
-  refreshDownloadLink: mocks.refreshDownloadLink,
-  pauseAll: mocks.pauseAll,
-  resumeAll: mocks.resumeAll,
-  getGlobalSpeedLimit: mocks.getGlobalSpeedLimit,
-  setGlobalSpeedLimit: mocks.setGlobalSpeedLimit,
-  setDownloadSpeedLimit: mocks.setDownloadSpeedLimit,
-  verifyDownloadChecksum: mocks.verifyDownloadChecksum,
-  getDefaultDownloadDir: mocks.getDefaultDownloadDir,
-  subscribeEngineEvents: mocks.subscribeEngineEvents,
-}));
+vi.mock("./lib/ipc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./lib/ipc")>();
+  return {
+    ...actual,
+    listDownloads: mocks.listDownloads,
+    queryDownloads: mocks.queryDownloads,
+    addDownload: mocks.addDownload,
+    pauseDownload: mocks.pauseDownload,
+    resumeDownload: mocks.resumeDownload,
+    cancelDownload: mocks.cancelDownload,
+    removeDownload: mocks.removeDownload,
+    retryDownload: mocks.retryDownload,
+    restartDownload: mocks.restartDownload,
+    refreshDownloadLink: mocks.refreshDownloadLink,
+    pauseAll: mocks.pauseAll,
+    resumeAll: mocks.resumeAll,
+    getGlobalSpeedLimit: mocks.getGlobalSpeedLimit,
+    setGlobalSpeedLimit: mocks.setGlobalSpeedLimit,
+    setDownloadSpeedLimit: mocks.setDownloadSpeedLimit,
+    verifyDownloadChecksum: mocks.verifyDownloadChecksum,
+    getDefaultDownloadDir: mocks.getDefaultDownloadDir,
+    getSettings: mocks.getSettings,
+    updateSettings: mocks.updateSettings,
+    listQueues: mocks.listQueues,
+    createQueue: mocks.createQueue,
+    updateQueue: mocks.updateQueue,
+    deleteQueue: mocks.deleteQueue,
+    moveDownloadToQueue: mocks.moveDownloadToQueue,
+    reorderQueue: mocks.reorderQueue,
+    startQueue: mocks.startQueue,
+    pauseQueue: mocks.pauseQueue,
+    listCategories: mocks.listCategories,
+    updateCategory: mocks.updateCategory,
+    pickFolder: mocks.pickFolder,
+    openFile: mocks.openFile,
+    revealInFileManager: mocks.revealInFileManager,
+    subscribeEngineEvents: mocks.subscribeEngineEvents,
+  };
+});
+
+const DEFAULT_SETTINGS: AppSettings = {
+  defaultDownloadDir: "C:/Downloads",
+  defaultMaxConnections: 8,
+  maxRetries: 4,
+  autoResumeOnStartup: false,
+  autoCategorize: true,
+  duplicatePolicy: "auto_rename",
+  themeMode: "light",
+  accentColor: "monochrome",
+};
+
+const DEFAULT_QUEUES: QueueRecord[] = [
+  {
+    id: "default",
+    name: "Default",
+    maxConcurrent: 3,
+    scheduleEnabled: false,
+    scheduleStartTime: null,
+    scheduleStopTime: null,
+    scheduleDaysMask: 0,
+    isDefault: true,
+    createdAt: "1970-01-01T00:00:00Z",
+  },
+];
+
+const DEFAULT_CATEGORIES: CategoryRecord[] = [
+  {
+    id: "documents",
+    name: "Documents",
+    extensions: ["pdf", "txt"],
+    destinationDir: null,
+    isBuiltin: true,
+    sortOrder: 1,
+  },
+  {
+    id: "archives",
+    name: "Archives",
+    extensions: ["zip", "gz"],
+    destinationDir: null,
+    isBuiltin: true,
+    sortOrder: 2,
+  },
+  {
+    id: "video",
+    name: "Video",
+    extensions: ["mp4", "mkv"],
+    destinationDir: null,
+    isBuiltin: true,
+    sortOrder: 3,
+  },
+];
 
 function makeRecord(overrides: Partial<DownloadRecord> = {}): DownloadRecord {
   return {
@@ -50,7 +146,7 @@ function makeRecord(overrides: Partial<DownloadRecord> = {}): DownloadRecord {
     url: "https://example.com/release.tar.gz",
     finalUrl: null,
     filename: "release.tar.gz",
-    destinationDir: "C:/Downloads",
+    destinationDir: "C:/Downloads/Archives",
     tempPath: null,
     finalPath: null,
     totalBytes: 4 * 1024 * 1024,
@@ -63,6 +159,8 @@ function makeRecord(overrides: Partial<DownloadRecord> = {}): DownloadRecord {
     lastModified: null,
     acceptsRanges: true,
     queueId: "default",
+    queuePosition: 0,
+    categoryId: "archives",
     maxConnections: 8,
     speedLimitBps: null,
     headers: {},
@@ -73,6 +171,7 @@ function makeRecord(overrides: Partial<DownloadRecord> = {}): DownloadRecord {
     checksumStatus: "unverified",
     retryCount: 0,
     segments: [],
+    fileMissing: false,
     createdAt: "2026-11-26T00:00:00Z",
     updatedAt: "2026-11-26T00:00:00Z",
     completedAt: null,
@@ -83,9 +182,19 @@ function makeRecord(overrides: Partial<DownloadRecord> = {}): DownloadRecord {
 describe("PhierDL App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    if (typeof window.localStorage?.clear === "function") {
+      window.localStorage.clear();
+    }
+    document.documentElement.dataset.theme = "light";
+    document.documentElement.style.removeProperty("--color-accent");
     mocks.emit = null;
     mocks.listDownloads.mockResolvedValue([]);
+    mocks.queryDownloads.mockResolvedValue(undefined);
     mocks.getDefaultDownloadDir.mockResolvedValue("C:/Downloads");
+    mocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS });
+    mocks.updateSettings.mockImplementation(async (s: AppSettings) => s);
+    mocks.listQueues.mockResolvedValue([...DEFAULT_QUEUES]);
+    mocks.listCategories.mockResolvedValue([...DEFAULT_CATEGORIES]);
     mocks.getGlobalSpeedLimit.mockResolvedValue({
       enabled: false,
       limitBps: 0,
@@ -93,6 +202,11 @@ describe("PhierDL App", () => {
     mocks.setGlobalSpeedLimit.mockImplementation(
       async (enabled: boolean, limitBps: number) => ({ enabled, limitBps }),
     );
+    mocks.startQueue.mockResolvedValue(undefined);
+    mocks.pauseQueue.mockResolvedValue(undefined);
+    mocks.removeDownload.mockResolvedValue(undefined);
+    mocks.openFile.mockResolvedValue(undefined);
+    mocks.revealInFileManager.mockResolvedValue(undefined);
     mocks.subscribeEngineEvents.mockImplementation(
       async (handler: (event: EngineEvent) => void) => {
         mocks.emit = handler;
@@ -126,16 +240,19 @@ describe("PhierDL App", () => {
       expect(mocks.addDownload).toHaveBeenCalledWith({
         url: "https://example.com/release.tar.gz",
         filename: "release.tar.gz",
-        destinationDir: "C:/Downloads",
+        destinationDir: null,
         headers: {},
         maxConnections: 8,
         speedLimitBps: null,
         expectedChecksum: null,
+        queueId: "default",
       });
     });
 
     const main = screen.getByRole("main");
-    expect(await within(main).findByText("release.tar.gz")).toBeInTheDocument();
+    expect(
+      await within(main).findByText("release.tar.gz"),
+    ).toBeInTheDocument();
 
     act(() => {
       mocks.emit?.({
@@ -184,7 +301,7 @@ describe("PhierDL App", () => {
           status: "completed",
           downloadedBytes: 4 * 1024 * 1024,
           totalBytes: 4 * 1024 * 1024,
-          finalPath: "C:/Downloads/release.tar.gz",
+          finalPath: "C:/Downloads/Archives/release.tar.gz",
           completedAt: "2026-11-26T00:00:05Z",
         }),
       });
@@ -258,7 +375,6 @@ describe("PhierDL App", () => {
 
     render(<App />);
 
-    // Pause, resume, and cancel controls on active transfer.
     await user.click(
       await screen.findByRole("button", { name: /pause active\.bin/i }),
     );
@@ -272,8 +388,9 @@ describe("PhierDL App", () => {
     );
     expect(mocks.cancelDownload).toHaveBeenCalledWith("dl-act", true);
 
-    // Toggle global speed limit in toolbar.
-    const limitInput = await screen.findByLabelText(/global speed limit in kb\/s/i);
+    const limitInput = await screen.findByLabelText(
+      /global speed limit in kb\/s/i,
+    );
     await user.clear(limitInput);
     await user.type(limitInput, "250");
     await user.click(
@@ -281,7 +398,6 @@ describe("PhierDL App", () => {
     );
     expect(mocks.setGlobalSpeedLimit).toHaveBeenCalledWith(true, 250 * 1024);
 
-    // Open expired download in Inspector and refresh its URL.
     await user.click(screen.getByText("signed.iso"));
     const inspector = screen.getByLabelText("Download inspector");
     const newUrlInput = within(inspector).getByLabelText(/new url/i);
@@ -295,7 +411,6 @@ describe("PhierDL App", () => {
       headers: {},
     });
 
-    // Apply per-download speed limit in Inspector.
     const perDlInput = within(inspector).getByLabelText(
       /per-download speed limit/i,
     );
@@ -306,11 +421,12 @@ describe("PhierDL App", () => {
       500 * 1024,
     );
 
-    // Switch to completed download and run on-demand checksum verification (Verified + Mismatch).
     await user.click(screen.getByText("ubuntu.iso"));
     const expectedInput = within(inspector).getByLabelText(/expected digest/i);
     await user.type(expectedInput, "a".repeat(64));
-    await user.click(within(inspector).getByRole("button", { name: /^verify$/i }));
+    await user.click(
+      within(inspector).getByRole("button", { name: /^verify$/i }),
+    );
 
     await waitFor(() => {
       expect(mocks.verifyDownloadChecksum).toHaveBeenCalledWith(
@@ -323,7 +439,299 @@ describe("PhierDL App", () => {
 
     await user.clear(expectedInput);
     await user.type(expectedInput, "b".repeat(64));
-    await user.click(within(inspector).getByRole("button", { name: /^verify$/i }));
+    await user.click(
+      within(inspector).getByRole("button", { name: /^verify$/i }),
+    );
     expect(await within(inspector).findByText("Mismatch")).toBeInTheDocument();
+  });
+
+  it("creates a named queue, switches sidebar queue views, and runs start/pause queue actions", async () => {
+    const user = userEvent.setup();
+    const overnightQueue: QueueRecord = {
+      id: "q-overnight",
+      name: "Overnight",
+      maxConcurrent: 2,
+      scheduleEnabled: true,
+      scheduleStartTime: "02:00",
+      scheduleStopTime: "06:00",
+      scheduleDaysMask: 0,
+      isDefault: false,
+      createdAt: "2026-11-26T00:00:00Z",
+    };
+    mocks.createQueue.mockResolvedValue(overnightQueue);
+    const dlInOvernight = makeRecord({
+      id: "dl-night",
+      filename: "backup.tar.gz",
+      queueId: "q-overnight",
+    });
+    mocks.listDownloads.mockResolvedValue([dlInOvernight]);
+    mocks.queryDownloads.mockResolvedValue([dlInOvernight]);
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /new queue/i }));
+    await user.type(screen.getByLabelText(/queue name/i), "Overnight");
+    const concInput = screen.getByLabelText(/max concurrent/i);
+    await user.clear(concInput);
+    await user.type(concInput, "2");
+    await user.click(screen.getByLabelText(/enable recurring schedule/i));
+    await user.click(screen.getByRole("button", { name: /create queue/i }));
+
+    await waitFor(() => {
+      expect(mocks.createQueue).toHaveBeenCalledWith({
+        name: "Overnight",
+        maxConcurrent: 2,
+        scheduleEnabled: true,
+        scheduleStartTime: "02:00",
+        scheduleStopTime: "06:00",
+        scheduleDaysMask: 0,
+      });
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /overnight queue/i }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /start queue overnight/i }),
+    );
+    expect(mocks.startQueue).toHaveBeenCalledWith("q-overnight");
+
+    await user.click(
+      screen.getByRole("button", { name: /pause queue overnight/i }),
+    );
+    expect(mocks.pauseQueue).toHaveBeenCalledWith("q-overnight");
+
+    // Switch sidebar queue view to Default and back to Overnight.
+    await user.click(screen.getByRole("button", { name: /^default/i }));
+    expect(
+      await screen.findByRole("heading", { name: /default queue/i }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^overnight/i }));
+    expect(
+      await screen.findByRole("heading", { name: /overnight queue/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("switches themes, validates custom accent contrast >= 4.5:1, and persists settings via IPC", async () => {
+    const user = userEvent.setup();
+    mocks.pickFolder.mockResolvedValue("D:/PhierDownloads");
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+    expect(
+      await screen.findByRole("heading", { name: /^settings$/i }),
+    ).toBeInTheDocument();
+
+    // Switch to Dark mode and verify root data-theme attribute updates.
+    await user.click(screen.getByRole("radio", { name: /^dark$/i }));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ themeMode: "dark" }),
+      );
+    });
+
+    // Reject low-contrast custom hex in dark mode (#1a1a1a on #141414 fails 4.5:1).
+    const hexInput = screen.getByLabelText(/custom hex/i);
+    await user.type(hexInput, "#1a1a1a");
+    await user.click(screen.getByRole("button", { name: /apply accent/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/4\.5:1/i);
+
+    // Apply a valid high-contrast custom hex in dark mode (#60a5fa passes 4.5:1 on #141414).
+    await user.clear(hexInput);
+    await user.type(hexInput, "#60a5fa");
+    await user.click(screen.getByRole("button", { name: /apply accent/i }));
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ accentColor: "#60a5fa" }),
+      );
+    });
+
+    // Apply Vercel Blue preset.
+    await user.click(screen.getByRole("button", { name: /vercel blue/i }));
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ accentColor: "#0070f3" }),
+      );
+    });
+
+    // Pick folder via native folder dialog and persist.
+    const browseButtons = screen.getAllByRole("button", { name: /^browse$/i });
+    await user.click(browseButtons[0]!);
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ defaultDownloadDir: "D:/PhierDownloads" }),
+      );
+    });
+  });
+
+  it("supports keyboard shortcuts (Ctrl+N, Escape, ArrowDown, Space, Ctrl+F, Delete)", async () => {
+    const user = userEvent.setup();
+    const item = makeRecord({
+      id: "dl-kbd",
+      filename: "keyboard.zip",
+      status: "downloading",
+    });
+    mocks.listDownloads.mockResolvedValue([item]);
+    mocks.pauseDownload.mockResolvedValue({ ...item, status: "paused" });
+
+    render(<App />);
+    expect(await screen.findByText("keyboard.zip")).toBeInTheDocument();
+
+    // Ctrl+N opens New Download modal, Escape closes it.
+    await user.keyboard("{Control>}n{/Control}");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // ArrowDown selects the first item, Space pauses it.
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByLabelText("Download inspector")).toBeInTheDocument();
+    await user.keyboard(" ");
+    await waitFor(() => {
+      expect(mocks.pauseDownload).toHaveBeenCalledWith("dl-kbd");
+    });
+
+    // Delete opens Remove confirmation dialog.
+    await user.keyboard("{Delete}");
+    expect(
+      screen.getByRole("heading", { name: /remove download/i }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // Space on a focused button must NOT hijack pause/resume of the selected download.
+    mocks.pauseDownload.mockClear();
+    const newDlBtn = screen.getByRole("button", { name: /new download/i });
+    newDlBtn.focus();
+    await user.keyboard(" ");
+    expect(mocks.pauseDownload).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+
+    // Ctrl+F focuses the search input.
+    await user.keyboard("{Control>}f{/Control}");
+    expect(screen.getByLabelText(/search downloads/i)).toHaveFocus();
+  });
+
+  it("filters by search and category, handles duplicate prompt, and triggers completed-item actions", async () => {
+    const user = userEvent.setup();
+    const docDone = makeRecord({
+      id: "dl-doc",
+      filename: "manual.pdf",
+      url: "https://docs.example.com/manual.pdf",
+      categoryId: "documents",
+      status: "completed",
+      finalPath: "C:/Downloads/Documents/manual.pdf",
+      fileMissing: false,
+    });
+    const missingVid = makeRecord({
+      id: "dl-vid",
+      filename: "deleted.mp4",
+      url: "https://media.example.com/deleted.mp4",
+      categoryId: "video",
+      status: "completed",
+      finalPath: "C:/Downloads/Video/deleted.mp4",
+      fileMissing: true,
+    });
+
+    mocks.listDownloads.mockResolvedValue([docDone, missingVid]);
+    mocks.queryDownloads.mockImplementation(async (filter) => {
+      return [docDone, missingVid].filter((d) => {
+        if (filter.categoryId && d.categoryId !== filter.categoryId)
+          return false;
+        if (filter.search) {
+          const q = filter.search.toLowerCase();
+          if (
+            !d.filename.toLowerCase().includes(q) &&
+            !d.url.toLowerCase().includes(q)
+          )
+            return false;
+        }
+        return true;
+      });
+    });
+
+    render(<App />);
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("manual.pdf")).toBeInTheDocument();
+    expect(within(main).getByText("Missing file")).toBeInTheDocument();
+
+    // Missing file hides Open/Reveal buttons.
+    expect(
+      screen.queryByRole("button", { name: /open deleted\.mp4/i }),
+    ).not.toBeInTheDocument();
+
+    // Completed existing file triggers Open, Reveal, and Remove with delete-from-disk toggle.
+    await user.click(
+      screen.getByRole("button", { name: /open manual\.pdf/i }),
+    );
+    expect(mocks.openFile).toHaveBeenCalledWith(
+      "C:/Downloads/Documents/manual.pdf",
+    );
+    await user.click(
+      screen.getByRole("button", { name: /reveal manual\.pdf/i }),
+    );
+    expect(mocks.revealInFileManager).toHaveBeenCalledWith(
+      "C:/Downloads/Documents/manual.pdf",
+    );
+
+    // Category filter in sidebar.
+    await user.click(screen.getByRole("button", { name: /documents/i }));
+    await waitFor(() => {
+      expect(within(main).queryByText("deleted.mp4")).not.toBeInTheDocument();
+      expect(within(main).getByText("manual.pdf")).toBeInTheDocument();
+    });
+
+    // Search input matches URL/filename.
+    await user.click(screen.getByRole("button", { name: /^all/i }));
+    await user.type(screen.getByLabelText(/search downloads/i), "deleted");
+    await waitFor(() => {
+      expect(within(main).queryByText("manual.pdf")).not.toBeInTheDocument();
+      expect(within(main).getByText("deleted.mp4")).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("button", { name: /clear search/i }));
+
+    // Duplicate prompt handling in AddDownloadDialog.
+    mocks.addDownload
+      .mockRejectedValueOnce(
+        new Error("duplicate_file:manual.pdf:C:/Downloads/Documents/manual.pdf"),
+      )
+      .mockResolvedValueOnce(
+        makeRecord({ id: "dl-renamed", filename: "manual (1).pdf" }),
+      );
+
+    await user.click(screen.getByRole("button", { name: /new download/i }));
+    const addDialog = screen.getByRole("dialog");
+    await user.type(
+      within(addDialog).getByLabelText(/^url$/i),
+      "https://docs.example.com/manual.pdf",
+    );
+    await user.click(
+      within(addDialog).getByRole("button", { name: /^download$/i }),
+    );
+
+    expect(await screen.findByText(/file already exists/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /auto-rename/i }));
+    await waitFor(() => {
+      expect(mocks.addDownload).toHaveBeenLastCalledWith(
+        expect.objectContaining({ duplicatePolicy: "auto_rename" }),
+      );
+    });
+
+    // Remove with delete-from-disk checked.
+    await user.click(
+      screen.getByRole("button", { name: /remove manual\.pdf/i }),
+    );
+    const removeDialog = screen.getByRole("dialog");
+    await user.click(
+      within(removeDialog).getByLabelText(/also delete file from disk/i),
+    );
+    await user.click(
+      within(removeDialog).getByRole("button", { name: /^remove$/i }),
+    );
+    await waitFor(() => {
+      expect(mocks.removeDownload).toHaveBeenCalledWith("dl-doc", true);
+    });
   });
 });

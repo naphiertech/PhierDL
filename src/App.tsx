@@ -1,56 +1,116 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AddDownloadDialog } from "./components/AddDownloadDialog";
 import { DownloadList } from "./components/DownloadList";
 import { InspectorDrawer } from "./components/InspectorDrawer";
-import { Sidebar, type StatusFilter } from "./components/Sidebar";
+import { QueueDialog } from "./components/QueueDialog";
+import { RemoveDialog } from "./components/RemoveDialog";
+import { SettingsView } from "./components/SettingsView";
+import {
+  Sidebar,
+  type ActiveNav,
+  type StatusFilter,
+} from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import {
   addDownload,
   cancelDownload,
+  createQueue,
+  deleteQueue,
   getDefaultDownloadDir,
   getGlobalSpeedLimit,
+  getSettings,
+  listCategories,
   listDownloads,
+  listQueues,
+  moveDownloadToQueue,
+  openFile,
   pauseAll,
   pauseDownload,
+  pauseQueue,
+  pickFolder,
+  queryDownloads,
   refreshDownloadLink,
+  removeDownload,
+  reorderQueue,
   restartDownload,
   resumeAll,
   resumeDownload,
   retryDownload,
+  revealInFileManager,
   setDownloadSpeedLimit,
   setGlobalSpeedLimit,
+  startQueue,
   subscribeEngineEvents,
+  updateCategory,
+  updateQueue,
+  updateSettings,
   verifyDownloadChecksum,
 } from "./lib/ipc";
+import { applyThemeAndAccent } from "./lib/theme";
 import type {
   AddDownloadRequest,
+  AppSettings,
+  CategoryRecord,
   ChecksumAlgorithm,
+  CreateQueueRequest,
   DownloadRecord,
   EngineEvent,
   GlobalSpeedLimit,
+  QueueRecord,
   RefreshLinkRequest,
+  UpdateCategoryRequest,
+  UpdateQueueRequest,
 } from "./types/download";
 
-const FILTER_PREDICATES: Record<
+const DEFAULT_SETTINGS: AppSettings = {
+  defaultDownloadDir: "",
+  defaultMaxConnections: 8,
+  maxRetries: 4,
+  autoResumeOnStartup: false,
+  autoCategorize: true,
+  duplicatePolicy: "auto_rename",
+  themeMode: "light",
+  accentColor: "monochrome",
+};
+
+const DEFAULT_QUEUE: QueueRecord = {
+  id: "default",
+  name: "Default",
+  maxConcurrent: 3,
+  scheduleEnabled: false,
+  scheduleStartTime: null,
+  scheduleStopTime: null,
+  scheduleDaysMask: 0,
+  isDefault: true,
+  createdAt: "1970-01-01T00:00:00Z",
+};
+
+function isActiveStatus(status: DownloadRecord["status"]): boolean {
+  return (
+    status === "probing" || status === "downloading" || status === "verifying"
+  );
+}
+
+const STATUS_PREDICATES: Record<
   StatusFilter,
   (item: DownloadRecord) => boolean
 > = {
   all: () => true,
   active: (item) => isActiveStatus(item.status),
+  queued: (item) => item.status === "queued",
   completed: (item) => item.status === "completed",
   failed: (item) =>
     item.status === "failed" || item.status === "needs_refresh",
 };
 
-function isActiveStatus(status: DownloadRecord["status"]): boolean {
-  return (
-    status === "queued" ||
-    status === "probing" ||
-    status === "downloading" ||
-    status === "verifying"
-  );
-}
+const STATUS_TITLES: Record<StatusFilter, string> = {
+  all: "All downloads",
+  active: "Active downloads",
+  queued: "Queued downloads",
+  completed: "Completed downloads",
+  failed: "Failed downloads",
+};
 
 function upsertDownload(
   prev: DownloadRecord[],
@@ -63,7 +123,15 @@ function upsertDownload(
   return prev.map((d) => (d.id === record.id ? record : d));
 }
 
-function applyEngineEvent(
+function upsertQueue(prev: QueueRecord[], queue: QueueRecord): QueueRecord[] {
+  const exists = prev.some((q) => q.id === queue.id);
+  if (!exists) {
+    return [...prev, queue];
+  }
+  return prev.map((q) => (q.id === queue.id ? queue : q));
+}
+
+function applyDownloadEvent(
   prev: DownloadRecord[],
   event: EngineEvent,
 ): DownloadRecord[] {
@@ -71,9 +139,10 @@ function applyEngineEvent(
     case "added":
     case "completed":
     case "updated":
-      return upsertDownload(prev, event.download);
     case "status_changed":
       return upsertDownload(prev, event.download);
+    case "removed":
+      return prev.filter((d) => d.id !== event.id);
     case "progress":
       return prev.map((d) =>
         d.id === event.id
@@ -87,37 +156,60 @@ function applyEngineEvent(
             }
           : d,
       );
-    case "global_speed_limit_changed":
+    default:
       return prev;
   }
 }
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    tag === "BUTTON" ||
+    tag === "A" ||
+    target.isContentEditable
+  ) {
+    return true;
+  }
+  const role = target.getAttribute("role");
+  return role === "button" || role === "radio" || role === "checkbox";
+}
+
 export default function App() {
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
-  const [defaultDir, setDefaultDir] = useState("");
+  const [queriedIds, setQueriedIds] = useState<string[] | null>(null);
+  const [queues, setQueues] = useState<QueueRecord[]>([DEFAULT_QUEUE]);
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [globalLimit, setGlobalLimit] = useState<GlobalSpeedLimit>({
     enabled: false,
     limitBps: 0,
   });
-  const [activeFilter, setActiveFilter] = useState<StatusFilter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
 
+  const [activeNav, setActiveNav] = useState<ActiveNav>({
+    kind: "status",
+    status: "all",
+  });
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusSelectedSeq, setFocusSelectedSeq] = useState(0);
+  const [addOpen, setAddOpen] = useState(false);
+  const [queueDialogState, setQueueDialogState] = useState<{
+    open: boolean;
+    queue: QueueRecord | null;
+  }>({ open: false, queue: null });
+  const [removeTarget, setRemoveTarget] = useState<DownloadRecord | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Initial load and engine event subscription.
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | null = null;
-
-    void listDownloads().then((items) => {
-      if (active) setDownloads(items);
-    });
-
-    void getDefaultDownloadDir().then((dir) => {
-      if (active) setDefaultDir(dir);
-    });
-
-    void getGlobalSpeedLimit().then((limit) => {
-      if (active) setGlobalLimit(limit);
-    });
 
     void subscribeEngineEvents((event) => {
       if (!active) return;
@@ -125,14 +217,96 @@ export default function App() {
         setGlobalLimit({ enabled: event.enabled, limitBps: event.limitBps });
         return;
       }
-      setDownloads((prev) => applyEngineEvent(prev, event));
-    }).then((fn) => {
-      if (active) {
-        unlisten = fn;
-      } else {
-        fn();
+      if (event.type === "queue_updated") {
+        setQueues((prev) => upsertQueue(prev, event.queue));
+        return;
       }
-    });
+      if (event.type === "queue_deleted") {
+        setQueues((prev) => prev.filter((q) => q.id !== event.id));
+        setDownloads((prev) =>
+          prev.map((d) =>
+            d.queueId === event.id ? { ...d, queueId: "default" } : d,
+          ),
+        );
+        setActiveNav((prev) =>
+          prev.kind === "queue" && prev.queueId === event.id
+            ? { kind: "status", status: "all" }
+            : prev,
+        );
+        return;
+      }
+      if (event.type === "settings_updated") {
+        setSettings(event.settings);
+        return;
+      }
+      if (event.type === "categories_updated") {
+        setCategories(event.categories);
+        return;
+      }
+      if (event.type === "removed") {
+        setSelectedId((curr) => (curr === event.id ? null : curr));
+      }
+      setDownloads((prev) => applyDownloadEvent(prev, event));
+    })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+
+    void listDownloads()
+      .then((items) => {
+        if (!active) return;
+        setDownloads((prev) => {
+          if (prev.length === 0) return items;
+          const liveById = new Map(prev.map((d) => [d.id, d]));
+          const merged = items.map((d) => liveById.get(d.id) ?? d);
+          for (const live of prev) {
+            if (!items.some((d) => d.id === live.id)) {
+              merged.unshift(live);
+            }
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+
+    void listQueues()
+      .then((items) => {
+        if (active && items && items.length > 0) setQueues(items);
+      })
+      .catch(() => {});
+
+    void listCategories()
+      .then((items) => {
+        if (active && items) setCategories(items);
+      })
+      .catch(() => {});
+
+    void getSettings()
+      .then((loaded) => {
+        if (active && loaded) {
+          setSettings(loaded);
+        } else {
+          void getDefaultDownloadDir()
+            .then((dir) => {
+              if (active) {
+                setSettings((prev) => ({ ...prev, defaultDownloadDir: dir }));
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    void getGlobalSpeedLimit()
+      .then((limit) => {
+        if (active) setGlobalLimit(limit);
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -140,15 +314,117 @@ export default function App() {
     };
   }, []);
 
-  const counts = useMemo<Record<StatusFilter, number>>(
+  // Apply theme & accent live + listen to OS color scheme when themeMode === "system".
+  useEffect(() => {
+    applyThemeAndAccent(settings.themeMode, settings.accentColor);
+    if (
+      settings.themeMode !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => {
+      applyThemeAndAccent("system", settings.accentColor);
+    };
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, [settings.themeMode, settings.accentColor]);
+
+  // Tracks filter-relevant mutations (status, queue, category, filename) without firing on byte-progress ticks.
+  const filterRevision = useMemo(
+    () =>
+      downloads
+        .map(
+          (d) =>
+            `${d.id}:${d.status}:${d.queueId}:${d.categoryId ?? ""}:${d.filename}`,
+        )
+        .join("|"),
+    [downloads],
+  );
+
+  // Query SQLite history whenever non-default filters or search are active.
+  useEffect(() => {
+    if (activeNav.kind === "settings") return;
+    const trimmedSearch = searchQuery.trim();
+    const isFiltered =
+      trimmedSearch.length > 0 ||
+      activeNav.kind === "queue" ||
+      activeNav.kind === "category" ||
+      (activeNav.kind === "status" && activeNav.status !== "all");
+
+    setQueriedIds(null);
+    if (!isFiltered) {
+      return;
+    }
+
+    let cancelled = false;
+    void queryDownloads({
+      status: activeNav.kind === "status" ? activeNav.status : null,
+      queueId: activeNav.kind === "queue" ? activeNav.queueId : null,
+      categoryId: activeNav.kind === "category" ? activeNav.categoryId : null,
+      search: trimmedSearch ? trimmedSearch : null,
+    })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res)) return;
+        setQueriedIds(res.map((d) => d.id));
+        const missingMap = new Map(res.map((d) => [d.id, d.fileMissing]));
+        setDownloads((prev) => {
+          let changed = false;
+          const next = prev.map((d) => {
+            const refreshedMissing = missingMap.get(d.id);
+            if (
+              refreshedMissing !== undefined &&
+              refreshedMissing !== d.fileMissing
+            ) {
+              changed = true;
+              return { ...d, fileMissing: refreshedMissing };
+            }
+            return d;
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setQueriedIds(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNav, searchQuery, filterRevision]);
+
+  const statusCounts = useMemo<Record<StatusFilter, number>>(
     () => ({
       all: downloads.length,
-      active: downloads.filter(FILTER_PREDICATES.active).length,
-      completed: downloads.filter(FILTER_PREDICATES.completed).length,
-      failed: downloads.filter(FILTER_PREDICATES.failed).length,
+      active: downloads.filter(STATUS_PREDICATES.active).length,
+      queued: downloads.filter(STATUS_PREDICATES.queued).length,
+      completed: downloads.filter(STATUS_PREDICATES.completed).length,
+      failed: downloads.filter(STATUS_PREDICATES.failed).length,
     }),
     [downloads],
   );
+
+  const queueCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const q of queues) map[q.id] = 0;
+    for (const d of downloads) {
+      map[d.queueId] = (map[d.queueId] ?? 0) + 1;
+    }
+    return map;
+  }, [downloads, queues]);
+
+  const categoryCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const c of categories) map[c.id] = 0;
+    for (const d of downloads) {
+      if (d.categoryId) {
+        map[d.categoryId] = (map[d.categoryId] ?? 0) + 1;
+      }
+    }
+    return map;
+  }, [downloads, categories]);
 
   const aggregateSpeedBps = useMemo(() => {
     let total = 0;
@@ -160,15 +436,190 @@ export default function App() {
     return total;
   }, [downloads]);
 
-  const filteredDownloads = useMemo(
-    () => downloads.filter(FILTER_PREDICATES[activeFilter]),
-    [downloads, activeFilter],
-  );
+  const filteredDownloads = useMemo(() => {
+    const trimmed = searchQuery.trim().toLowerCase();
+    const byLocalFilter = downloads.filter((item) => {
+      if (activeNav.kind === "status") {
+        if (!STATUS_PREDICATES[activeNav.status](item)) return false;
+      } else if (activeNav.kind === "queue") {
+        if (item.queueId !== activeNav.queueId) return false;
+      } else if (activeNav.kind === "category") {
+        if (item.categoryId !== activeNav.categoryId) return false;
+      }
+      if (trimmed) {
+        const hay =
+          `${item.filename} ${item.url} ${item.finalUrl ?? ""}`.toLowerCase();
+        if (!hay.includes(trimmed)) return false;
+      }
+      return true;
+    });
+
+    const result =
+      queriedIds !== null
+        ? byLocalFilter.filter((d) => queriedIds.includes(d.id))
+        : byLocalFilter;
+
+    if (activeNav.kind === "queue") {
+      return [...result].sort((a, b) => a.queuePosition - b.queuePosition);
+    }
+    return result;
+  }, [downloads, activeNav, searchQuery, queriedIds]);
 
   const selectedDownload = useMemo(
     () => downloads.find((d) => d.id === selectedId) ?? null,
     [downloads, selectedId],
   );
+
+  const activeQueue = useMemo(
+    () =>
+      activeNav.kind === "queue"
+        ? (queues.find((q) => q.id === activeNav.queueId) ?? null)
+        : null,
+    [activeNav, queues],
+  );
+
+  const viewTitle = useMemo(() => {
+    if (activeNav.kind === "settings") return "Settings";
+    if (activeNav.kind === "queue") {
+      return activeQueue ? `${activeQueue.name} queue` : "Queue";
+    }
+    if (activeNav.kind === "category") {
+      const cat = categories.find((c) => c.id === activeNav.categoryId);
+      return cat ? cat.name : "Category";
+    }
+    return STATUS_TITLES[activeNav.status];
+  }, [activeNav, activeQueue, categories]);
+
+  const handlePause = useCallback(async (id: string) => {
+    try {
+      const updated = await pauseDownload(id);
+      setDownloads((prev) => upsertDownload(prev, updated));
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleResume = useCallback(async (id: string) => {
+    try {
+      const updated = await resumeDownload(id);
+      setDownloads((prev) => upsertDownload(prev, updated));
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  // Global keyboard shortcuts (Ticket 06).
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      const modalOpen = addOpen || queueDialogState.open || removeTarget !== null;
+
+      if (event.key === "Escape") {
+        if (removeTarget) {
+          setRemoveTarget(null);
+          return;
+        }
+        if (queueDialogState.open) {
+          setQueueDialogState({ open: false, queue: null });
+          return;
+        }
+        if (addOpen) {
+          setAddOpen(false);
+          return;
+        }
+        if (selectedId) {
+          setSelectedId(null);
+          return;
+        }
+        if (activeNav.kind === "settings") {
+          setActiveNav({ kind: "status", status: "all" });
+        }
+        return;
+      }
+
+      if (modalOpen) {
+        return;
+      }
+
+      if (mod && key === "n") {
+        event.preventDefault();
+        setAddOpen(true);
+        return;
+      }
+
+      if (mod && key === "f") {
+        event.preventDefault();
+        if (activeNav.kind === "settings") {
+          setActiveNav({ kind: "status", status: "all" });
+        }
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
+
+      if (activeNav.kind === "settings" || isInteractiveTarget(event.target)) {
+        return;
+      }
+
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        if (filteredDownloads.length === 0) return;
+        event.preventDefault();
+        const currIdx = filteredDownloads.findIndex((d) => d.id === selectedId);
+        let nextIdx: number;
+        if (event.key === "ArrowDown") {
+          nextIdx =
+            currIdx < 0
+              ? 0
+              : Math.min(filteredDownloads.length - 1, currIdx + 1);
+        } else {
+          nextIdx =
+            currIdx < 0
+              ? filteredDownloads.length - 1
+              : Math.max(0, currIdx - 1);
+        }
+        const nextItem = filteredDownloads[nextIdx];
+        if (nextItem) {
+          setSelectedId(nextItem.id);
+          setFocusSelectedSeq((n) => n + 1);
+        }
+        return;
+      }
+
+      if (event.key === " " && selectedDownload) {
+        event.preventDefault();
+        if (
+          selectedDownload.status === "downloading" ||
+          selectedDownload.status === "probing" ||
+          selectedDownload.status === "queued"
+        ) {
+          void handlePause(selectedDownload.id);
+        } else if (selectedDownload.status === "paused") {
+          void handleResume(selectedDownload.id);
+        }
+        return;
+      }
+
+      if (event.key === "Delete" && selectedDownload) {
+        event.preventDefault();
+        setRemoveTarget(selectedDownload);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    activeNav,
+    addOpen,
+    filteredDownloads,
+    handlePause,
+    handleResume,
+    queueDialogState.open,
+    removeTarget,
+    selectedDownload,
+    selectedId,
+  ]);
 
   async function handleAddDownload(request: AddDownloadRequest) {
     const created = await addDownload(request);
@@ -176,29 +627,40 @@ export default function App() {
     setSelectedId(created.id);
   }
 
-  async function handlePause(id: string) {
-    const updated = await pauseDownload(id);
-    setDownloads((prev) => upsertDownload(prev, updated));
-  }
-
-  async function handleResume(id: string) {
-    const updated = await resumeDownload(id);
-    setDownloads((prev) => upsertDownload(prev, updated));
-  }
-
   async function handleCancel(id: string, deletePart: boolean) {
-    const updated = await cancelDownload(id, deletePart);
-    setDownloads((prev) => upsertDownload(prev, updated));
+    try {
+      const updated = await cancelDownload(id, deletePart);
+      setDownloads((prev) => upsertDownload(prev, updated));
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRemove(id: string, deleteFile: boolean) {
+    await removeDownload(id, deleteFile);
+    setDownloads((prev) => prev.filter((d) => d.id !== id));
+    setSelectedId((curr) => (curr === id ? null : curr));
   }
 
   async function handleRetry(id: string) {
-    const updated = await retryDownload(id);
-    setDownloads((prev) => upsertDownload(prev, updated));
+    try {
+      const updated = await retryDownload(id);
+      setDownloads((prev) => upsertDownload(prev, updated));
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function handleRestart(id: string) {
-    const updated = await restartDownload(id);
-    setDownloads((prev) => upsertDownload(prev, updated));
+    try {
+      const updated = await restartDownload(id);
+      setDownloads((prev) => upsertDownload(prev, updated));
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function handleRefreshLink(id: string, req: RefreshLinkRequest) {
@@ -212,6 +674,42 @@ export default function App() {
   ) {
     const updated = await setDownloadSpeedLimit(id, limitBps);
     setDownloads((prev) => upsertDownload(prev, updated));
+  }
+
+  async function handleMoveToQueue(id: string, queueId: string) {
+    const updated = await moveDownloadToQueue(id, queueId);
+    setDownloads((prev) => upsertDownload(prev, updated));
+  }
+
+  async function handleMovePriority(id: string, direction: "up" | "down") {
+    if (activeNav.kind !== "queue") return;
+    const queueId = activeNav.queueId;
+    // Operate on the full queue ordering so active search filters never collide positions.
+    const fullQueueIds = downloads
+      .filter((d) => d.queueId === queueId)
+      .sort((a, b) => a.queuePosition - b.queuePosition)
+      .map((d) => d.id);
+    const visibleIds = filteredDownloads.map((d) => d.id);
+    const visIdx = visibleIds.indexOf(id);
+    if (visIdx < 0) return;
+    const neighborId = visibleIds[direction === "up" ? visIdx - 1 : visIdx + 1];
+    if (!neighborId) return;
+
+    const fullIdx = fullQueueIds.indexOf(id);
+    const neighborFullIdx = fullQueueIds.indexOf(neighborId);
+    if (fullIdx < 0 || neighborFullIdx < 0) return;
+
+    const nextOrder = [...fullQueueIds];
+    nextOrder[fullIdx] = neighborId;
+    nextOrder[neighborFullIdx] = id;
+
+    await reorderQueue(queueId, nextOrder);
+    setDownloads((prev) =>
+      prev.map((d) => {
+        const pos = nextOrder.indexOf(d.id);
+        return pos >= 0 ? { ...d, queuePosition: pos } : d;
+      }),
+    );
   }
 
   async function handleVerifyChecksum(
@@ -228,42 +726,164 @@ export default function App() {
     setGlobalLimit(updated);
   }
 
+  async function handleSaveSettings(next: AppSettings) {
+    const saved = await updateSettings(next);
+    setSettings(saved);
+  }
+
+  async function handleSaveCategory(id: string, req: UpdateCategoryRequest) {
+    const updated = await updateCategory(id, req);
+    setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
+  }
+
+  async function handleCreateQueue(req: CreateQueueRequest) {
+    const created = await createQueue(req);
+    setQueues((prev) => upsertQueue(prev, created));
+    setActiveNav({ kind: "queue", queueId: created.id });
+  }
+
+  async function handleUpdateQueue(id: string, req: UpdateQueueRequest) {
+    const updated = await updateQueue(id, req);
+    setQueues((prev) => upsertQueue(prev, updated));
+  }
+
+  async function handleDeleteQueue(id: string) {
+    await deleteQueue(id);
+    setQueues((prev) => prev.filter((q) => q.id !== id));
+    setDownloads((prev) =>
+      prev.map((d) => (d.queueId === id ? { ...d, queueId: "default" } : d)),
+    );
+    if (activeNav.kind === "queue" && activeNav.queueId === id) {
+      setActiveNav({ kind: "status", status: "all" });
+    }
+  }
+
+  async function handleOpenFile(path: string) {
+    try {
+      await openFile(path);
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      void listDownloads()
+        .then(setDownloads)
+        .catch(() => {});
+    }
+  }
+
+  async function handleRevealFile(path: string) {
+    try {
+      await revealInFileManager(path);
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      void listDownloads()
+        .then(setDownloads)
+        .catch(() => {});
+    }
+  }
+
+  async function handleCopyUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // Clipboard API unavailable in headless test env.
+    }
+  }
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-[var(--color-canvas)] text-[var(--color-ink)]">
       <Sidebar
-        activeFilter={activeFilter}
-        onSelectFilter={setActiveFilter}
-        counts={counts}
+        activeNav={activeNav}
+        onSelectNav={setActiveNav}
+        statusCounts={statusCounts}
+        queues={queues}
+        queueCounts={queueCounts}
+        categories={categories}
+        categoryCounts={categoryCounts}
         aggregateSpeedBps={aggregateSpeedBps}
-        activeCount={counts.active}
+        activeCount={statusCounts.active}
+        onOpenCreateQueue={() =>
+          setQueueDialogState({ open: true, queue: null })
+        }
+        onOpenEditQueue={(queue) => setQueueDialogState({ open: true, queue })}
+        onStartQueue={startQueue}
+        onPauseQueue={pauseQueue}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
-        <Toolbar
-          activeFilter={activeFilter}
-          globalLimit={globalLimit}
-          onUpdateGlobalLimit={handleUpdateGlobalLimit}
-          onPauseAll={pauseAll}
-          onResumeAll={resumeAll}
-          onOpenAddDialog={() => setAddOpen(true)}
-        />
-        <DownloadList
-          downloads={filteredDownloads}
-          selectedId={selectedId}
-          onSelect={(id) =>
-            setSelectedId((prev) => (prev === id ? null : id))
-          }
-          onPause={handlePause}
-          onResume={handleResume}
-          onRetry={handleRetry}
-          onCancel={handleCancel}
-          onOpenAddDialog={() => setAddOpen(true)}
-        />
+        {activeNav.kind === "settings" ? (
+          <>
+            <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-6">
+              <h1 className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
+                Settings
+              </h1>
+            </header>
+            <SettingsView
+              settings={settings}
+              categories={categories}
+              onSaveSettings={handleSaveSettings}
+              onSaveCategory={handleSaveCategory}
+              onPickFolder={pickFolder}
+            />
+          </>
+        ) : (
+          <>
+            <Toolbar
+              title={viewTitle}
+              activeQueue={activeQueue}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              searchInputRef={searchInputRef}
+              globalLimit={globalLimit}
+              onUpdateGlobalLimit={handleUpdateGlobalLimit}
+              onPauseAll={pauseAll}
+              onResumeAll={resumeAll}
+              onStartQueue={startQueue}
+              onPauseQueue={pauseQueue}
+              onOpenAddDialog={() => setAddOpen(true)}
+            />
+            {actionError ? (
+              <div
+                role="alert"
+                className="flex items-center justify-between border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2 text-[12px] text-[var(--color-error)]"
+              >
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="text-[var(--color-mute)] hover:text-[var(--color-ink)]"
+                >
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+            <DownloadList
+              downloads={filteredDownloads}
+              selectedId={selectedId}
+              focusSelectedSeq={focusSelectedSeq}
+              canReorderQueue={activeNav.kind === "queue"}
+              onSelect={(id) =>
+                setSelectedId((prev) => (prev === id ? null : id))
+              }
+              onPause={handlePause}
+              onResume={handleResume}
+              onRetry={handleRetry}
+              onCancel={handleCancel}
+              onRequestRemove={setRemoveTarget}
+              onOpenFile={handleOpenFile}
+              onRevealFile={handleRevealFile}
+              onCopyUrl={handleCopyUrl}
+              onMovePriority={handleMovePriority}
+              onOpenAddDialog={() => setAddOpen(true)}
+            />
+          </>
+        )}
       </main>
 
-      {selectedDownload ? (
+      {selectedDownload && activeNav.kind !== "settings" ? (
         <InspectorDrawer
           download={selectedDownload}
+          queues={queues}
           onClose={() => setSelectedId(null)}
           onPause={handlePause}
           onResume={handleResume}
@@ -272,15 +892,45 @@ export default function App() {
           onRestart={handleRestart}
           onRefreshLink={handleRefreshLink}
           onSetSpeedLimit={handleSetDownloadSpeedLimit}
+          onMoveToQueue={handleMoveToQueue}
           onVerifyChecksum={handleVerifyChecksum}
+          onOpenFile={handleOpenFile}
+          onRevealFile={handleRevealFile}
+          onCopyUrl={handleCopyUrl}
+          onRequestRemove={setRemoveTarget}
         />
       ) : null}
 
       {addOpen ? (
         <AddDownloadDialog
-          defaultDir={defaultDir}
+          defaultDir={settings.defaultDownloadDir}
+          defaultMaxConnections={settings.defaultMaxConnections}
+          autoCategorize={settings.autoCategorize}
+          queues={queues}
+          initialQueueId={
+            activeNav.kind === "queue" ? activeNav.queueId : "default"
+          }
           onClose={() => setAddOpen(false)}
+          onPickFolder={pickFolder}
           onSubmit={handleAddDownload}
+        />
+      ) : null}
+
+      {queueDialogState.open ? (
+        <QueueDialog
+          queue={queueDialogState.queue}
+          onClose={() => setQueueDialogState({ open: false, queue: null })}
+          onCreate={handleCreateQueue}
+          onUpdate={handleUpdateQueue}
+          onDelete={handleDeleteQueue}
+        />
+      ) : null}
+
+      {removeTarget ? (
+        <RemoveDialog
+          download={removeTarget}
+          onClose={() => setRemoveTarget(null)}
+          onConfirm={handleRemove}
         />
       ) : null}
     </div>

@@ -214,6 +214,166 @@ impl ChecksumStatus {
     }
 }
 
+/// Policy applied when a target download destination path already exists on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicatePolicy {
+    #[default]
+    AutoRename,
+    Overwrite,
+    Prompt,
+}
+
+impl DuplicatePolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoRename => "auto_rename",
+            Self::Overwrite => "overwrite",
+            Self::Prompt => "prompt",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "auto_rename" => Some(Self::AutoRename),
+            "overwrite" => Some(Self::Overwrite),
+            "prompt" => Some(Self::Prompt),
+            _ => None,
+        }
+    }
+}
+
+/// UI theme preference persisted in SQLite settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemeMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
+/// Application preferences persisted in the SQLite `settings` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub default_download_dir: String,
+    pub default_max_connections: u32,
+    pub max_retries: u32,
+    pub auto_resume_on_startup: bool,
+    pub auto_categorize: bool,
+    pub duplicate_policy: DuplicatePolicy,
+    pub theme_mode: ThemeMode,
+    /// Either `"monochrome"` or a `#RRGGBB` hex color string.
+    pub accent_color: String,
+}
+
+impl AppSettings {
+    pub fn default_with_dir(dir: &std::path::Path) -> Self {
+        Self {
+            default_download_dir: dir.to_string_lossy().into_owned(),
+            default_max_connections: 8,
+            max_retries: 4,
+            auto_resume_on_startup: false,
+            auto_categorize: true,
+            duplicate_policy: DuplicatePolicy::AutoRename,
+            theme_mode: ThemeMode::Light,
+            accent_color: "monochrome".to_string(),
+        }
+    }
+}
+
+/// Named download queue with concurrency limit and optional recurring schedule window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueRecord {
+    pub id: String,
+    pub name: String,
+    pub max_concurrent: u32,
+    pub schedule_enabled: bool,
+    pub schedule_start_time: Option<String>,
+    pub schedule_stop_time: Option<String>,
+    /// Bitmask: bit 0 = Monday .. bit 6 = Sunday. 0 means every day.
+    pub schedule_days_mask: u8,
+    pub is_default: bool,
+    pub created_at: String,
+}
+
+/// Parameters for creating a custom named queue.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateQueueRequest {
+    pub name: String,
+    pub max_concurrent: Option<u32>,
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    pub schedule_start_time: Option<String>,
+    pub schedule_stop_time: Option<String>,
+    #[serde(default)]
+    pub schedule_days_mask: u8,
+}
+
+/// Parameters for updating an existing queue's name, concurrency, or schedule.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateQueueRequest {
+    pub name: Option<String>,
+    pub max_concurrent: Option<u32>,
+    pub schedule_enabled: Option<bool>,
+    pub schedule_start_time: Option<String>,
+    pub schedule_stop_time: Option<String>,
+    pub schedule_days_mask: Option<u8>,
+}
+
+/// Extension-based file category persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryRecord {
+    pub id: String,
+    pub name: String,
+    pub extensions: Vec<String>,
+    pub destination_dir: Option<String>,
+    pub is_builtin: bool,
+    pub sort_order: i32,
+}
+
+/// Parameters for editing a category's extension rules and destination folder.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCategoryRequest {
+    pub extensions: Vec<String>,
+    pub destination_dir: Option<String>,
+}
+
+/// Filter parameters for querying persisted download history.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadFilter {
+    pub status: Option<String>,
+    pub queue_id: Option<String>,
+    pub category_id: Option<String>,
+    pub search: Option<String>,
+}
+
 /// Configuration used to initialize a [`crate::DownloadEngine`].
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -234,6 +394,9 @@ pub struct AddDownloadRequest {
     pub speed_limit_bps: Option<u64>,
     pub expected_checksum: Option<String>,
     pub expected_checksum_algo: Option<ChecksumAlgorithm>,
+    pub queue_id: Option<String>,
+    pub category_id: Option<String>,
+    pub duplicate_policy: Option<DuplicatePolicy>,
 }
 
 /// Updated URL and/or request headers used to resume a `NeedsRefresh` download.
@@ -286,6 +449,8 @@ pub struct DownloadRecord {
     pub last_modified: Option<String>,
     pub accepts_ranges: bool,
     pub queue_id: String,
+    pub queue_position: i64,
+    pub category_id: Option<String>,
     pub max_connections: u32,
     pub speed_limit_bps: Option<u64>,
     pub headers: BTreeMap<String, String>,
@@ -296,6 +461,7 @@ pub struct DownloadRecord {
     pub checksum_status: ChecksumStatus,
     pub retry_count: u32,
     pub segments: Vec<SegmentRecord>,
+    pub file_missing: bool,
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
@@ -333,9 +499,24 @@ pub enum EngineEvent {
     Updated {
         download: DownloadRecord,
     },
+    Removed {
+        id: String,
+    },
     GlobalSpeedLimitChanged {
         enabled: bool,
         #[serde(rename = "limitBps")]
         limit_bps: u64,
+    },
+    QueueUpdated {
+        queue: QueueRecord,
+    },
+    QueueDeleted {
+        id: String,
+    },
+    SettingsUpdated {
+        settings: AppSettings,
+    },
+    CategoriesUpdated {
+        categories: Vec<CategoryRecord>,
     },
 }

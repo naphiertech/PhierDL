@@ -1,31 +1,33 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::Client;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use url::Url;
 use uuid::Uuid;
 
+use crate::category::{classify_filename, normalize_extensions, resolve_category_dir};
 use crate::checksum::{compute_file_checksum, normalize_expected_checksum};
 use crate::db::{DEFAULT_QUEUE_ID, DbHandle};
 use crate::error::EngineError;
 use crate::model::{
-    AddDownloadRequest, ChecksumAlgorithm, ChecksumStatus, DownloadRecord, DownloadStatus,
-    EngineConfig, EngineEvent, GlobalSpeedLimit, ProbeMetadata, RefreshLinkRequest,
+    AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus,
+    CreateQueueRequest, DownloadFilter, DownloadRecord, DownloadStatus, DuplicatePolicy,
+    EngineConfig, EngineEvent, GlobalSpeedLimit, ProbeMetadata, QueueRecord, RefreshLinkRequest,
+    UpdateCategoryRequest, UpdateQueueRequest,
 };
 use crate::probe::{build_header_map, probe_url, resolve_filename, sanitize_filename};
 use crate::rate_limit::RateLimiter;
+use crate::scheduler::{Clock, SystemClock, is_within_schedule, validate_schedule};
 use crate::transfer::{
     MIN_SPLIT_SIZE_BYTES, TransferContext, TransferStop, run_multi_segment, run_single_stream,
 };
-
-const DEFAULT_MAX_CONNECTIONS: u32 = 8;
-const DEFAULT_MAX_RETRIES: u32 = 4;
 
 #[derive(Debug, Clone, Copy)]
 enum StopReason {
@@ -35,39 +37,139 @@ enum StopReason {
 }
 
 struct ActiveHandle {
+    queue_id: String,
     cancel: CancellationToken,
     stop_reason: Arc<Mutex<Option<StopReason>>>,
     limiter: Arc<RateLimiter>,
     done_rx: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-/// Core asynchronous HTTP/HTTPS download engine backed by SQLite persistence.
-pub struct DownloadEngine {
+#[derive(Debug, Clone)]
+struct PendingLaunch {
+    explicit_filename: Option<String>,
+    explicit_category: bool,
+    auto_route: bool,
+    resume: bool,
+    duplicate_policy: DuplicatePolicy,
+}
+
+struct QueueRuntime {
+    semaphore: Arc<Semaphore>,
+    max_concurrent: u32,
+    shrink_debt: Arc<AtomicUsize>,
+    manual_paused: bool,
+    manual_override_open: bool,
+    last_window_open: Option<bool>,
+    paused_by_schedule: HashSet<String>,
+}
+
+impl QueueRuntime {
+    fn new(max_concurrent: u32) -> Self {
+        let cap = max_concurrent.clamp(1, 16);
+        Self {
+            semaphore: Arc::new(Semaphore::new(cap as usize)),
+            max_concurrent: cap,
+            shrink_debt: Arc::new(AtomicUsize::new(0)),
+            manual_paused: false,
+            manual_override_open: false,
+            last_window_open: None,
+            paused_by_schedule: HashSet::new(),
+        }
+    }
+
+    fn resize(&mut self, new_max: u32) {
+        let target = new_max.clamp(1, 16);
+        if target > self.max_concurrent {
+            let mut delta = (target - self.max_concurrent) as usize;
+            let mut absorbed = 0usize;
+            let _ = self.shrink_debt.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+                if v == 0 {
+                    absorbed = 0;
+                    None
+                } else {
+                    absorbed = v.min(delta);
+                    Some(v - absorbed)
+                }
+            });
+            delta -= absorbed;
+            if delta > 0 {
+                self.semaphore.add_permits(delta);
+            }
+        } else if target < self.max_concurrent {
+            let mut to_remove = (self.max_concurrent - target) as usize;
+            while to_remove > 0 {
+                match self.semaphore.try_acquire() {
+                    Ok(permit) => {
+                        permit.forget();
+                        to_remove -= 1;
+                    }
+                    Err(_) => {
+                        self.shrink_debt.fetch_add(to_remove, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+        }
+        self.max_concurrent = target;
+    }
+}
+
+struct EngineInner {
     db: DbHandle,
-    config: EngineConfig,
     client: Client,
     events: broadcast::Sender<EngineEvent>,
+    clock: Arc<dyn Clock>,
     global_limiter: Arc<RateLimiter>,
-    global_limit_state: Arc<Mutex<GlobalSpeedLimit>>,
-    active: Arc<Mutex<HashMap<String, ActiveHandle>>>,
+    global_limit_state: Mutex<GlobalSpeedLimit>,
+    settings: Mutex<AppSettings>,
+    queues: Mutex<HashMap<String, QueueRuntime>>,
+    pending_launches: Mutex<HashMap<String, PendingLaunch>>,
+    active: Mutex<HashMap<String, ActiveHandle>>,
+    shutdown_token: CancellationToken,
+}
+
+/// Core asynchronous HTTP/HTTPS download engine backed by SQLite persistence.
+pub struct DownloadEngine {
+    inner: Arc<EngineInner>,
 }
 
 impl DownloadEngine {
-    /// Opens SQLite (running migrations), recovers any interrupted transfers, and initializes HTTP + rate limiting.
+    /// Opens SQLite (running migrations), recovers any interrupted transfers, and initializes HTTP, queues, and settings.
     pub async fn open(config: EngineConfig) -> Result<Self, EngineError> {
+        Self::open_with_clock(config, Arc::new(SystemClock)).await
+    }
+
+    /// Opens the engine with a custom [`Clock`] for deterministic schedule-window testing.
+    pub async fn open_with_clock(
+        config: EngineConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, EngineError> {
         tokio::fs::create_dir_all(&config.default_download_dir).await?;
         let db = DbHandle::open(config.db_path.clone()).await?;
-        let recovered = db.recover_interrupted().await?;
-        if recovered > 0 {
-            info!(recovered, "restored interrupted downloads to paused state");
+        let recovered_ids = db.recover_interrupted().await?;
+        if !recovered_ids.is_empty() {
+            info!(
+                recovered = recovered_ids.len(),
+                "restored interrupted downloads to paused state"
+            );
         }
 
+        let settings = db.get_settings(config.default_download_dir.clone()).await?;
         let persisted_limit = db.get_global_speed_limit().await?;
         let effective_bps = if persisted_limit.enabled && persisted_limit.limit_bps > 0 {
             Some(persisted_limit.limit_bps)
         } else {
             None
         };
+
+        let existing_queues = db.list_queues().await?;
+        let mut queue_map = HashMap::new();
+        for q in existing_queues {
+            queue_map.insert(q.id.clone(), QueueRuntime::new(q.max_concurrent));
+        }
+        queue_map
+            .entry(DEFAULT_QUEUE_ID.to_string())
+            .or_insert_with(|| QueueRuntime::new(3));
 
         let client = Client::builder()
             .user_agent("PhierDL/0.1")
@@ -76,31 +178,81 @@ impl DownloadEngine {
             .build()?;
 
         let (events, _) = broadcast::channel(1024);
-        Ok(Self {
+        let shutdown_token = CancellationToken::new();
+        let auto_resume = settings.auto_resume_on_startup;
+
+        let inner = Arc::new(EngineInner {
             db,
-            config,
             client,
             events,
+            clock,
             global_limiter: Arc::new(RateLimiter::new(effective_bps)),
-            global_limit_state: Arc::new(Mutex::new(persisted_limit)),
-            active: Arc::new(Mutex::new(HashMap::new())),
-        })
+            global_limit_state: Mutex::new(persisted_limit),
+            settings: Mutex::new(settings),
+            queues: Mutex::new(queue_map),
+            pending_launches: Mutex::new(HashMap::new()),
+            active: Mutex::new(HashMap::new()),
+            shutdown_token: shutdown_token.clone(),
+        });
+
+        let engine = Self {
+            inner: Arc::clone(&inner),
+        };
+
+        // Background schedule evaluator (15s cadence, cleanly cancelled on shutdown).
+        let weak_inner = Arc::downgrade(&inner);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(15));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = shutdown_token.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let Some(strong) = weak_inner.upgrade() else { break };
+                        let _ = evaluate_schedules_inner(&strong).await;
+                    }
+                }
+            }
+        });
+
+        if auto_resume && !recovered_ids.is_empty() {
+            for id in recovered_ids {
+                let _ = engine.resume_download(&id).await;
+            }
+        }
+
+        Ok(engine)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
-        self.events.subscribe()
+        self.inner.events.subscribe()
     }
 
     pub async fn list_downloads(&self) -> Result<Vec<DownloadRecord>, EngineError> {
-        self.db.list_downloads().await
+        let mut records = self.inner.db.list_downloads().await?;
+        populate_file_missing_batch(&mut records).await;
+        Ok(records)
+    }
+
+    pub async fn query_downloads(
+        &self,
+        filter: DownloadFilter,
+    ) -> Result<Vec<DownloadRecord>, EngineError> {
+        let mut records = self.inner.db.query_downloads(filter).await?;
+        populate_file_missing_batch(&mut records).await;
+        Ok(records)
     }
 
     pub async fn get_download(&self, id: &str) -> Result<DownloadRecord, EngineError> {
-        self.db.get_download(id.to_string()).await
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
+        populate_file_missing(&mut record).await;
+        Ok(record)
     }
 
     pub fn get_global_speed_limit(&self) -> GlobalSpeedLimit {
         *self
+            .inner
             .global_limit_state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -113,9 +265,10 @@ impl DownloadEngine {
         limit_bps: u64,
     ) -> Result<GlobalSpeedLimit, EngineError> {
         let state = GlobalSpeedLimit { enabled, limit_bps };
-        self.db.set_global_speed_limit(state).await?;
+        self.inner.db.set_global_speed_limit(state).await?;
         {
             let mut guard = self
+                .inner
                 .global_limit_state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -126,8 +279,9 @@ impl DownloadEngine {
         } else {
             None
         };
-        self.global_limiter.set_limit(effective);
+        self.inner.global_limiter.set_limit(effective);
         let _ = self
+            .inner
             .events
             .send(EngineEvent::GlobalSpeedLimitChanged { enabled, limit_bps });
         Ok(state)
@@ -140,12 +294,13 @@ impl DownloadEngine {
         limit_bps: Option<u64>,
     ) -> Result<DownloadRecord, EngineError> {
         let normalized = limit_bps.filter(|&v| v > 0);
-        let mut record = self.db.get_download(id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
         record.speed_limit_bps = normalized;
         record.updated_at = Utc::now().to_rfc3339();
-        self.db.update_download(record.clone()).await?;
+        self.inner.db.update_download(record.clone()).await?;
 
         if let Some(handle) = self
+            .inner
             .active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -154,13 +309,379 @@ impl DownloadEngine {
             handle.limiter.set_limit(normalized);
         }
 
-        let _ = self.events.send(EngineEvent::Updated {
+        let _ = self.inner.events.send(EngineEvent::Updated {
             download: record.clone(),
         });
         Ok(record)
     }
 
-    /// Validates, persists, and starts a new HTTP/HTTPS download.
+    /// Returns the current persisted application settings.
+    pub fn get_settings(&self) -> AppSettings {
+        self.inner
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Validates and persists application settings to SQLite.
+    pub async fn update_settings(&self, mut next: AppSettings) -> Result<AppSettings, EngineError> {
+        let dir_trimmed = next.default_download_dir.trim();
+        if dir_trimmed.is_empty() {
+            return Err(EngineError::InvalidSettings(
+                "default download directory cannot be empty".to_string(),
+            ));
+        }
+        next.default_download_dir = dir_trimmed.to_string();
+        next.default_max_connections = next.default_max_connections.clamp(1, 16);
+        next.max_retries = next.max_retries.min(20);
+        next.accent_color = validate_accent_color(&next.accent_color)?;
+
+        tokio::fs::create_dir_all(&next.default_download_dir).await?;
+        self.inner.db.save_settings(next.clone()).await?;
+        {
+            let mut guard = self
+                .inner
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = next.clone();
+        }
+        let _ = self.inner.events.send(EngineEvent::SettingsUpdated {
+            settings: next.clone(),
+        });
+        Ok(next)
+    }
+
+    pub async fn list_queues(&self) -> Result<Vec<QueueRecord>, EngineError> {
+        self.inner.db.list_queues().await
+    }
+
+    pub async fn create_queue(&self, req: CreateQueueRequest) -> Result<QueueRecord, EngineError> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(EngineError::InvalidQueue(
+                "queue name cannot be empty".to_string(),
+            ));
+        }
+        validate_schedule(
+            req.schedule_enabled,
+            req.schedule_start_time.as_deref(),
+            req.schedule_stop_time.as_deref(),
+            req.schedule_days_mask,
+        )?;
+
+        let queue = QueueRecord {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            max_concurrent: req.max_concurrent.unwrap_or(3).clamp(1, 16),
+            schedule_enabled: req.schedule_enabled,
+            schedule_start_time: req.schedule_start_time.map(|s| s.trim().to_string()),
+            schedule_stop_time: req.schedule_stop_time.map(|s| s.trim().to_string()),
+            schedule_days_mask: req.schedule_days_mask & 0b0111_1111,
+            is_default: false,
+            created_at: Utc::now().to_rfc3339(),
+        };
+
+        self.inner.db.insert_queue(queue.clone()).await?;
+        self.inner
+            .queues
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(queue.id.clone(), QueueRuntime::new(queue.max_concurrent));
+
+        let _ = self.inner.events.send(EngineEvent::QueueUpdated {
+            queue: queue.clone(),
+        });
+        Ok(queue)
+    }
+
+    pub async fn update_queue(
+        &self,
+        id: &str,
+        req: UpdateQueueRequest,
+    ) -> Result<QueueRecord, EngineError> {
+        let mut queue = self.inner.db.get_queue(id.to_string()).await?;
+        if let Some(name) = req.name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(EngineError::InvalidQueue(
+                    "queue name cannot be empty".to_string(),
+                ));
+            }
+            queue.name = trimmed.to_string();
+        }
+        if let Some(max_c) = req.max_concurrent {
+            queue.max_concurrent = max_c.clamp(1, 16);
+        }
+        if let Some(enabled) = req.schedule_enabled {
+            queue.schedule_enabled = enabled;
+            if !enabled {
+                queue.schedule_start_time = None;
+                queue.schedule_stop_time = None;
+                queue.schedule_days_mask = 0;
+            }
+        }
+        if let Some(start) = req.schedule_start_time {
+            let trimmed = start.trim();
+            queue.schedule_start_time = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Some(stop) = req.schedule_stop_time {
+            let trimmed = stop.trim();
+            queue.schedule_stop_time = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Some(mask) = req.schedule_days_mask {
+            queue.schedule_days_mask = mask & 0b0111_1111;
+        }
+
+        validate_schedule(
+            queue.schedule_enabled,
+            queue.schedule_start_time.as_deref(),
+            queue.schedule_stop_time.as_deref(),
+            queue.schedule_days_mask,
+        )?;
+
+        self.inner.db.update_queue(queue.clone()).await?;
+        let open_now = is_within_schedule(&queue, self.inner.clock.now_local());
+        {
+            let mut guard = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+            let rt = guard
+                .entry(queue.id.clone())
+                .or_insert_with(|| QueueRuntime::new(queue.max_concurrent));
+            rt.resize(queue.max_concurrent);
+            rt.last_window_open = Some(open_now);
+        }
+
+        let _ = self.inner.events.send(EngineEvent::QueueUpdated {
+            queue: queue.clone(),
+        });
+        dispatch_queue(&self.inner, &queue.id).await;
+        Ok(queue)
+    }
+
+    pub async fn delete_queue(&self, id: &str) -> Result<(), EngineError> {
+        if id == DEFAULT_QUEUE_ID {
+            return Err(EngineError::InvalidQueue(
+                "the built-in Default queue cannot be deleted".to_string(),
+            ));
+        }
+        // Pause all active transfers in this queue first so no in-flight task holds a stale FK queue_id.
+        let previously_active: Vec<String> = {
+            let guard = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .filter(|(_, h)| h.queue_id == id)
+                .map(|(dl_id, _)| dl_id.clone())
+                .collect()
+        };
+        if !previously_active.is_empty() {
+            pause_active_in_queue(&self.inner, id, false).await;
+        }
+        let migrated_ids: Vec<String> = self
+            .inner
+            .db
+            .list_downloads_in_queue(id.to_string())
+            .await?
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+
+        self.inner.db.delete_queue(id.to_string()).await?;
+        self.inner
+            .queues
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        let _ = self
+            .inner
+            .events
+            .send(EngineEvent::QueueDeleted { id: id.to_string() });
+
+        let active_set: HashSet<&str> = previously_active.iter().map(String::as_str).collect();
+        for dl_id in migrated_ids {
+            if let Ok(mut rec) = self.inner.db.get_download(dl_id).await {
+                if active_set.contains(rec.id.as_str()) && rec.status == DownloadStatus::Paused {
+                    let _ = transition_status(
+                        &self.inner.db,
+                        &self.inner.events,
+                        &mut rec,
+                        DownloadStatus::Queued,
+                        None,
+                    )
+                    .await;
+                } else {
+                    let _ = self.inner.events.send(EngineEvent::Updated { download: rec });
+                }
+            }
+        }
+        dispatch_queue(&self.inner, DEFAULT_QUEUE_ID).await;
+        Ok(())
+    }
+
+    /// Moves a download into a different queue and triggers queue dispatch if queued.
+    pub async fn move_download_to_queue(
+        &self,
+        id: &str,
+        target_queue_id: &str,
+    ) -> Result<DownloadRecord, EngineError> {
+        let _ = self.inner.db.get_queue(target_queue_id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
+        if record.queue_id == target_queue_id {
+            return Ok(record);
+        }
+
+        let was_active = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id);
+        if was_active {
+            let _ = self.pause_download(id).await;
+            record = self.inner.db.get_download(id.to_string()).await?;
+        }
+
+        let old_queue = record.queue_id.clone();
+        record.queue_id = target_queue_id.to_string();
+        record.queue_position = self
+            .inner
+            .db
+            .next_queue_position(target_queue_id.to_string())
+            .await?;
+        record.updated_at = Utc::now().to_rfc3339();
+        self.inner.db.update_download(record.clone()).await?;
+
+        if was_active {
+            transition_status(
+                &self.inner.db,
+                &self.inner.events,
+                &mut record,
+                DownloadStatus::Queued,
+                None,
+            )
+            .await?;
+        } else {
+            let _ = self.inner.events.send(EngineEvent::Updated {
+                download: record.clone(),
+            });
+        }
+
+        dispatch_queue(&self.inner, &old_queue).await;
+        dispatch_queue(&self.inner, target_queue_id).await;
+        Ok(record)
+    }
+
+    /// Reorders items within a queue according to the supplied download ID order.
+    pub async fn reorder_queue(
+        &self,
+        queue_id: &str,
+        ordered_ids: Vec<String>,
+    ) -> Result<(), EngineError> {
+        self.inner
+            .db
+            .reorder_queue(queue_id.to_string(), ordered_ids)
+            .await?;
+        let items = self
+            .inner
+            .db
+            .list_downloads_in_queue(queue_id.to_string())
+            .await?;
+        for dl in items {
+            let _ = self.inner.events.send(EngineEvent::Updated { download: dl });
+        }
+        Ok(())
+    }
+
+    /// Manually starts a queue (overriding any closed schedule window until the next boundary).
+    pub async fn start_queue(&self, queue_id: &str) -> Result<(), EngineError> {
+        let queue = self.inner.db.get_queue(queue_id.to_string()).await?;
+        let open_now = is_within_schedule(&queue, self.inner.clock.now_local());
+        {
+            let mut guard = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+            let rt = guard
+                .entry(queue.id.clone())
+                .or_insert_with(|| QueueRuntime::new(queue.max_concurrent));
+            rt.manual_paused = false;
+            rt.manual_override_open = true;
+            rt.last_window_open = Some(open_now);
+            rt.paused_by_schedule.clear();
+        }
+
+        let items = self
+            .inner
+            .db
+            .list_downloads_in_queue(queue_id.to_string())
+            .await?;
+        for mut dl in items {
+            if dl.status == DownloadStatus::Paused {
+                let _ = transition_status(
+                    &self.inner.db,
+                    &self.inner.events,
+                    &mut dl,
+                    DownloadStatus::Queued,
+                    None,
+                )
+                .await;
+            }
+        }
+        dispatch_queue(&self.inner, queue_id).await;
+        Ok(())
+    }
+
+    /// Manually pauses all active transfers in a queue and halts further dispatches until started.
+    pub async fn pause_queue(&self, queue_id: &str) -> Result<(), EngineError> {
+        let queue = self.inner.db.get_queue(queue_id.to_string()).await?;
+        let open_now = is_within_schedule(&queue, self.inner.clock.now_local());
+        {
+            let mut guard = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+            let rt = guard
+                .entry(queue.id.clone())
+                .or_insert_with(|| QueueRuntime::new(queue.max_concurrent));
+            rt.manual_paused = true;
+            rt.manual_override_open = false;
+            rt.last_window_open = Some(open_now);
+        }
+        pause_active_in_queue(&self.inner, queue_id, false).await;
+        Ok(())
+    }
+
+    /// Evaluates all queue schedules against the current engine clock and applies start/pause transitions.
+    pub async fn evaluate_schedules(&self) -> Result<(), EngineError> {
+        evaluate_schedules_inner(&self.inner).await
+    }
+
+    pub async fn list_categories(&self) -> Result<Vec<CategoryRecord>, EngineError> {
+        self.inner.db.list_categories().await
+    }
+
+    pub async fn update_category(
+        &self,
+        id: &str,
+        req: UpdateCategoryRequest,
+    ) -> Result<CategoryRecord, EngineError> {
+        let extensions = normalize_extensions(&req.extensions);
+        let updated = self
+            .inner
+            .db
+            .update_category(id.to_string(), extensions, req.destination_dir)
+            .await?;
+        let all = self.inner.db.list_categories().await?;
+        let _ = self
+            .inner
+            .events
+            .send(EngineEvent::CategoriesUpdated { categories: all });
+        Ok(updated)
+    }
+
+    /// Validates, categorizes, enforces duplicate policy, persists, and enqueues a new HTTP/HTTPS download.
     pub async fn add_download(
         &self,
         req: AddDownloadRequest,
@@ -175,16 +696,17 @@ impl DownloadEngine {
             _ => None,
         };
 
-        let dest_dir = req
-            .destination_dir
-            .clone()
-            .unwrap_or_else(|| self.config.default_download_dir.clone());
-        if dest_dir.as_os_str().is_empty() {
-            return Err(EngineError::InvalidDestination(
-                "destination directory cannot be empty".to_string(),
-            ));
-        }
-        tokio::fs::create_dir_all(&dest_dir).await?;
+        let queue_id = req
+            .queue_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_QUEUE_ID)
+            .to_string();
+        let _ = self.inner.db.get_queue(queue_id.clone()).await?;
+
+        let settings = self.get_settings();
+        let categories = self.inner.db.list_categories().await?;
 
         let explicit_filename = req
             .filename
@@ -196,11 +718,62 @@ impl DownloadEngine {
         let initial_filename =
             resolve_filename(explicit_filename.as_deref(), None, parsed.as_str());
 
+        let matched_category = req
+            .category_id
+            .as_deref()
+            .and_then(|cid| categories.iter().find(|c| c.id == cid))
+            .or_else(|| classify_filename(&initial_filename, &categories));
+        let category_id = matched_category.map(|c| c.id.clone());
+
+        let explicit_dir = req
+            .destination_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty());
+
+        let (dest_dir, auto_route) = match explicit_dir {
+            Some(dir) => (dir, false),
+            None => {
+                let base_dir = PathBuf::from(&settings.default_download_dir);
+                if settings.auto_categorize {
+                    if let Some(cat) = matched_category {
+                        (resolve_category_dir(&base_dir, cat), true)
+                    } else {
+                        (base_dir, true)
+                    }
+                } else {
+                    (base_dir, false)
+                }
+            }
+        };
+
+        if dest_dir.as_os_str().is_empty() {
+            return Err(EngineError::InvalidDestination(
+                "destination directory cannot be empty".to_string(),
+            ));
+        }
+
+        let effective_policy = req.duplicate_policy.unwrap_or(settings.duplicate_policy);
+        if effective_policy == DuplicatePolicy::Prompt {
+            let candidate = dest_dir.join(&initial_filename);
+            if path_is_occupied(&candidate).await? {
+                return Err(EngineError::DuplicateFile {
+                    filename: initial_filename,
+                    path: candidate.to_string_lossy().into_owned(),
+                });
+            }
+        }
+
+        if !auto_route {
+            tokio::fs::create_dir_all(&dest_dir).await?;
+        }
+
         let max_connections = req
             .max_connections
-            .unwrap_or(DEFAULT_MAX_CONNECTIONS)
+            .unwrap_or(settings.default_max_connections)
             .clamp(1, 16);
         let speed_limit_bps = req.speed_limit_bps.filter(|&v| v > 0);
+        let queue_position = self.inner.db.next_queue_position(queue_id.clone()).await?;
+        let explicit_category = req.category_id.is_some();
 
         let now = Utc::now().to_rfc3339();
         let record = DownloadRecord {
@@ -220,7 +793,9 @@ impl DownloadEngine {
             etag: None,
             last_modified: None,
             accepts_ranges: false,
-            queue_id: DEFAULT_QUEUE_ID.to_string(),
+            queue_id: queue_id.clone(),
+            queue_position,
+            category_id,
             max_connections,
             speed_limit_bps,
             headers: req.headers,
@@ -231,63 +806,93 @@ impl DownloadEngine {
             checksum_status: ChecksumStatus::Unverified,
             retry_count: 0,
             segments: Vec::new(),
+            file_missing: false,
             created_at: now.clone(),
             updated_at: now,
             completed_at: None,
         };
 
-        self.db.insert_download(record.clone()).await?;
-        let _ = self.events.send(EngineEvent::Added {
+        self.inner.db.insert_download(record.clone()).await?;
+        self.inner
+            .pending_launches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                record.id.clone(),
+                PendingLaunch {
+                    explicit_filename,
+                    explicit_category,
+                    auto_route,
+                    resume: false,
+                    duplicate_policy: effective_policy,
+                },
+            );
+
+        let _ = self.inner.events.send(EngineEvent::Added {
             download: record.clone(),
         });
 
-        self.spawn_transfer(record.clone(), explicit_filename, false);
+        dispatch_queue(&self.inner, &queue_id).await;
         Ok(record)
     }
 
-    fn signal_active_stop(&self, id: &str, reason: StopReason) -> Option<oneshot::Receiver<()>> {
-        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        let handle = guard.get(id)?;
-        *handle
-            .stop_reason
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(reason);
-        handle.cancel.cancel();
-        handle
-            .done_rx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-    }
-
-    /// Cleanly pauses an active download and flushes segment checkpoints to SQLite.
+    /// Cleanly pauses an active or queued download and flushes segment checkpoints to SQLite.
     pub async fn pause_download(&self, id: &str) -> Result<DownloadRecord, EngineError> {
-        if let Some(rx) = self.signal_active_stop(id, StopReason::Pause) {
+        if let Some(rx) = signal_active_stop(&self.inner, id, StopReason::Pause) {
             let _ = rx.await;
-            return self.db.get_download(id.to_string()).await;
+            return self.get_download(id).await;
         }
 
-        let mut record = self.db.get_download(id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
         if record.status == DownloadStatus::Paused {
             return Ok(record);
         }
-        transition_status(&self.db, &self.events, &mut record, DownloadStatus::Paused, None)
-            .await?;
+        transition_status(
+            &self.inner.db,
+            &self.inner.events,
+            &mut record,
+            DownloadStatus::Paused,
+            None,
+        )
+        .await?;
         Ok(record)
     }
 
-    /// Resumes a paused download from its checkpointed offsets after verifying remote file identity.
+    /// Resumes a paused or failed download by re-queuing it in its queue.
     pub async fn resume_download(&self, id: &str) -> Result<DownloadRecord, EngineError> {
-        let mut record = self.db.get_download(id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
         if !matches!(record.status, DownloadStatus::Paused | DownloadStatus::Failed) {
             return Err(EngineError::InvalidTransition {
                 from: record.status,
                 to: DownloadStatus::Queued,
             });
         }
-        transition_status(&self.db, &self.events, &mut record, DownloadStatus::Queued, None)
-            .await?;
-        self.spawn_transfer(record.clone(), Some(record.filename.clone()), true);
+        transition_status(
+            &self.inner.db,
+            &self.inner.events,
+            &mut record,
+            DownloadStatus::Queued,
+            None,
+        )
+        .await?;
+
+        let settings = self.get_settings();
+        self.inner
+            .pending_launches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                record.id.clone(),
+                PendingLaunch {
+                    explicit_filename: Some(record.filename.clone()),
+                    explicit_category: true,
+                    auto_route: false,
+                    resume: true,
+                    duplicate_policy: settings.duplicate_policy,
+                },
+            );
+
+        dispatch_queue(&self.inner, &record.queue_id).await;
         Ok(record)
     }
 
@@ -297,12 +902,12 @@ impl DownloadEngine {
         id: &str,
         delete_part: bool,
     ) -> Result<DownloadRecord, EngineError> {
-        if let Some(rx) = self.signal_active_stop(id, StopReason::Cancel { delete_part }) {
+        if let Some(rx) = signal_active_stop(&self.inner, id, StopReason::Cancel { delete_part }) {
             let _ = rx.await;
-            return self.db.get_download(id.to_string()).await;
+            return self.get_download(id).await;
         }
 
-        let mut record = self.db.get_download(id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
         if delete_part
             && let Some(temp) = record.temp_path.take()
             && tokio::fs::try_exists(&temp).await.unwrap_or(false)
@@ -310,8 +915,8 @@ impl DownloadEngine {
             let _ = tokio::fs::remove_file(&temp).await;
         }
         transition_status(
-            &self.db,
-            &self.events,
+            &self.inner.db,
+            &self.inner.events,
             &mut record,
             DownloadStatus::Cancelled,
             None,
@@ -320,9 +925,44 @@ impl DownloadEngine {
         Ok(record)
     }
 
+    /// Removes a download from SQLite history, stopping it if active and optionally deleting the completed file on disk.
+    pub async fn remove_download(&self, id: &str, delete_file: bool) -> Result<(), EngineError> {
+        if let Some(rx) =
+            signal_active_stop(&self.inner, id, StopReason::Cancel { delete_part: true })
+        {
+            let _ = rx.await;
+        }
+        self.inner
+            .pending_launches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+
+        let record = self.inner.db.get_download(id.to_string()).await?;
+        if let Some(temp) = record.temp_path.as_deref()
+            && tokio::fs::try_exists(temp).await.unwrap_or(false)
+        {
+            let _ = tokio::fs::remove_file(temp).await;
+        }
+        if delete_file
+            && let Some(final_path) = record.final_path.as_deref()
+            && tokio::fs::try_exists(final_path).await.unwrap_or(false)
+        {
+            let _ = tokio::fs::remove_file(final_path).await;
+        }
+
+        self.inner.db.delete_download(id.to_string()).await?;
+        let _ = self
+            .inner
+            .events
+            .send(EngineEvent::Removed { id: id.to_string() });
+        dispatch_queue(&self.inner, &record.queue_id).await;
+        Ok(())
+    }
+
     /// Retries a failed download (resuming if a valid `.phierdl.part` exists, otherwise starting fresh).
     pub async fn retry_download(&self, id: &str) -> Result<DownloadRecord, EngineError> {
-        let record = self.db.get_download(id.to_string()).await?;
+        let record = self.inner.db.get_download(id.to_string()).await?;
         if record.status != DownloadStatus::Failed {
             return Err(EngineError::InvalidTransition {
                 from: record.status,
@@ -330,7 +970,9 @@ impl DownloadEngine {
             });
         }
         let has_part = match record.temp_path.as_deref() {
-            Some(p) => tokio::fs::try_exists(p).await.unwrap_or(false) && record.downloaded_bytes > 0,
+            Some(p) => {
+                tokio::fs::try_exists(p).await.unwrap_or(false) && record.downloaded_bytes > 0
+            }
             None => false,
         };
         if has_part {
@@ -343,7 +985,7 @@ impl DownloadEngine {
     /// Restarts any download from byte 0, clearing previous partial files and segments.
     pub async fn restart_download(&self, id: &str) -> Result<DownloadRecord, EngineError> {
         let _ = self.pause_download(id).await;
-        let mut record = self.db.get_download(id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
 
         if let Some(temp) = record.temp_path.take()
             && tokio::fs::try_exists(&temp).await.unwrap_or(false)
@@ -361,12 +1003,43 @@ impl DownloadEngine {
         record.computed_checksum_hex = None;
         record.checksum_status = ChecksumStatus::Unverified;
         record.completed_at = None;
+        record.file_missing = false;
         record.segments.clear();
-        self.db.replace_segments(record.id.clone(), Vec::new()).await?;
-
-        transition_status(&self.db, &self.events, &mut record, DownloadStatus::Queued, None)
+        self.inner
+            .db
+            .replace_segments(record.id.clone(), Vec::new())
             .await?;
-        self.spawn_transfer(record.clone(), Some(record.filename.clone()), false);
+
+        transition_status(
+            &self.inner.db,
+            &self.inner.events,
+            &mut record,
+            DownloadStatus::Queued,
+            None,
+        )
+        .await?;
+
+        let settings = self.get_settings();
+        let restart_policy = match settings.duplicate_policy {
+            DuplicatePolicy::Prompt => DuplicatePolicy::Overwrite,
+            other => other,
+        };
+        self.inner
+            .pending_launches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                record.id.clone(),
+                PendingLaunch {
+                    explicit_filename: Some(record.filename.clone()),
+                    explicit_category: true,
+                    auto_route: false,
+                    resume: false,
+                    duplicate_policy: restart_policy,
+                },
+            );
+
+        dispatch_queue(&self.inner, &record.queue_id).await;
         Ok(record)
     }
 
@@ -379,7 +1052,7 @@ impl DownloadEngine {
         let parsed = validate_http_url(&req.url)?;
         let _ = build_header_map(&req.headers)?;
 
-        let mut record = self.db.get_download(id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
         if record.status != DownloadStatus::NeedsRefresh {
             return Err(EngineError::InvalidTransition {
                 from: record.status,
@@ -394,16 +1067,40 @@ impl DownloadEngine {
         }
         record.error_message = None;
         record.updated_at = Utc::now().to_rfc3339();
-        self.db.update_download(record.clone()).await?;
+        self.inner.db.update_download(record.clone()).await?;
 
-        transition_status(&self.db, &self.events, &mut record, DownloadStatus::Queued, None)
-            .await?;
-        self.spawn_transfer(record.clone(), Some(record.filename.clone()), true);
+        transition_status(
+            &self.inner.db,
+            &self.inner.events,
+            &mut record,
+            DownloadStatus::Queued,
+            None,
+        )
+        .await?;
+
+        let settings = self.get_settings();
+        self.inner
+            .pending_launches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                record.id.clone(),
+                PendingLaunch {
+                    explicit_filename: Some(record.filename.clone()),
+                    explicit_category: true,
+                    auto_route: false,
+                    resume: true,
+                    duplicate_policy: settings.duplicate_policy,
+                },
+            );
+
+        dispatch_queue(&self.inner, &record.queue_id).await;
         Ok(record)
     }
 
     pub async fn pause_all(&self) -> Result<(), EngineError> {
         let ids: Vec<String> = self
+            .inner
             .active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -417,7 +1114,7 @@ impl DownloadEngine {
     }
 
     pub async fn resume_all(&self) -> Result<(), EngineError> {
-        let downloads = self.db.list_downloads().await?;
+        let downloads = self.inner.db.list_downloads().await?;
         for dl in downloads {
             if dl.status == DownloadStatus::Paused {
                 let _ = self.resume_download(&dl.id).await;
@@ -433,12 +1130,14 @@ impl DownloadEngine {
         algo: Option<ChecksumAlgorithm>,
         expected_hex: Option<String>,
     ) -> Result<DownloadRecord, EngineError> {
-        let mut record = self.db.get_download(id.to_string()).await?;
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
         let target_path = record
             .final_path
             .as_deref()
             .map(PathBuf::from)
-            .ok_or_else(|| EngineError::FileMissing("download has no completed file path".to_string()))?;
+            .ok_or_else(|| {
+                EngineError::FileMissing("download has no completed file path".to_string())
+            })?;
 
         let (resolved_algo, expected_norm) = match expected_hex.as_deref().map(str::trim) {
             Some(raw) if !raw.is_empty() => {
@@ -464,12 +1163,23 @@ impl DownloadEngine {
             record.expected_checksum_hex = Some(exp.clone());
         }
         record.updated_at = Utc::now().to_rfc3339();
-        self.db.update_download(record.clone()).await?;
-        let _ = self.events.send(EngineEvent::Updated {
+        self.inner.db.update_download(record.clone()).await?;
+        let _ = self.inner.events.send(EngineEvent::Updated {
             download: record.clone(),
         });
 
-        let computed = compute_file_checksum(&target_path, resolved_algo).await?;
+        let computed = match compute_file_checksum(&target_path, resolved_algo).await {
+            Ok(hex) => hex,
+            Err(err) => {
+                record.checksum_status = ChecksumStatus::Unverified;
+                record.updated_at = Utc::now().to_rfc3339();
+                let _ = self.inner.db.update_download(record.clone()).await;
+                let _ = self.inner.events.send(EngineEvent::Updated {
+                    download: record,
+                });
+                return Err(err);
+            }
+        };
         record.computed_checksum_algo = Some(resolved_algo);
         record.computed_checksum_hex = Some(computed.clone());
         record.checksum_status = match expected_norm {
@@ -478,18 +1188,19 @@ impl DownloadEngine {
             None => ChecksumStatus::Unverified,
         };
         record.updated_at = Utc::now().to_rfc3339();
-        self.db.update_download(record.clone()).await?;
-        let _ = self.events.send(EngineEvent::Updated {
+        self.inner.db.update_download(record.clone()).await?;
+        let _ = self.inner.events.send(EngineEvent::Updated {
             download: record.clone(),
         });
 
         Ok(record)
     }
 
-    /// Gracefully stops all active transfers and awaits final SQLite checkpoints.
+    /// Gracefully stops background scheduler + all active transfers and awaits final SQLite checkpoints.
     pub async fn shutdown(&self) {
+        self.inner.shutdown_token.cancel();
         let receivers: Vec<oneshot::Receiver<()>> = {
-            let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
             let mut rxs = Vec::new();
             for handle in guard.values() {
                 *handle
@@ -513,59 +1224,287 @@ impl DownloadEngine {
             let _ = rx.await;
         }
     }
+}
 
-    fn spawn_transfer(
-        &self,
-        record: DownloadRecord,
-        explicit_filename: Option<String>,
-        resume: bool,
-    ) {
-        let cancel = CancellationToken::new();
-        let stop_reason = Arc::new(Mutex::new(None));
-        let limiter = Arc::new(RateLimiter::new(record.speed_limit_bps));
-        let (done_tx, done_rx) = oneshot::channel();
+fn signal_active_stop(
+    inner: &EngineInner,
+    id: &str,
+    reason: StopReason,
+) -> Option<oneshot::Receiver<()>> {
+    let guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+    let handle = guard.get(id)?;
+    *handle
+        .stop_reason
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(reason);
+    handle.cancel.cancel();
+    handle
+        .done_rx
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
 
-        let id = record.id.clone();
-        self.active.lock().unwrap_or_else(|e| e.into_inner()).insert(
+async fn pause_active_in_queue(inner: &Arc<EngineInner>, queue_id: &str, record_for_schedule: bool) {
+    let active_ids: Vec<String> = {
+        let guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter(|(_, h)| h.queue_id == queue_id)
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+
+    let mut receivers = Vec::new();
+    for id in &active_ids {
+        if let Some(rx) = signal_active_stop(inner, id, StopReason::Pause) {
+            receivers.push(rx);
+        }
+    }
+    for rx in receivers {
+        let _ = rx.await;
+    }
+
+    if record_for_schedule && !active_ids.is_empty() {
+        let mut guard = inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rt) = guard.get_mut(queue_id) {
+            for id in active_ids {
+                rt.paused_by_schedule.insert(id);
+            }
+        }
+    }
+}
+
+async fn evaluate_schedules_inner(inner: &Arc<EngineInner>) -> Result<(), EngineError> {
+    let queues = inner.db.list_queues().await?;
+    let now = inner.clock.now_local();
+
+    for queue in queues {
+        if !queue.schedule_enabled {
+            continue;
+        }
+        let open_now = is_within_schedule(&queue, now);
+        let (transition, to_resume) = {
+            let mut guard = inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+            let rt = guard
+                .entry(queue.id.clone())
+                .or_insert_with(|| QueueRuntime::new(queue.max_concurrent));
+            let prev = rt.last_window_open;
+            rt.last_window_open = Some(open_now);
+
+            match (prev, open_now) {
+                (Some(false), true) => {
+                    rt.manual_paused = false;
+                    rt.manual_override_open = false;
+                    let resumed: Vec<String> = rt.paused_by_schedule.drain().collect();
+                    (Some(true), resumed)
+                }
+                (None, true) if !rt.manual_paused => {
+                    let resumed: Vec<String> = rt.paused_by_schedule.drain().collect();
+                    (Some(true), resumed)
+                }
+                (Some(true), false) => {
+                    rt.manual_override_open = false;
+                    (Some(false), Vec::new())
+                }
+                (None, false) if !rt.manual_override_open => (Some(false), Vec::new()),
+                _ => (None, Vec::new()),
+            }
+        };
+
+        match transition {
+            Some(true) => {
+                for dl_id in to_resume {
+                    if let Ok(mut rec) = inner.db.get_download(dl_id).await
+                        && rec.status == DownloadStatus::Paused
+                    {
+                        let _ = transition_status(
+                            &inner.db,
+                            &inner.events,
+                            &mut rec,
+                            DownloadStatus::Queued,
+                            None,
+                        )
+                        .await;
+                    }
+                }
+                dispatch_queue(inner, &queue.id).await;
+            }
+            Some(false) => {
+                pause_active_in_queue(inner, &queue.id, true).await;
+            }
+            None => {
+                if open_now {
+                    dispatch_queue(inner, &queue.id).await;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Promotes highest-priority `Queued` items in `queue_id` up to its `max_concurrent` Semaphore cap.
+async fn dispatch_queue(inner: &Arc<EngineInner>, queue_id: &str) {
+    if inner.shutdown_token.is_cancelled() {
+        return;
+    }
+
+    let Ok(queue) = inner.db.get_queue(queue_id.to_string()).await else {
+        return;
+    };
+
+    let now = inner.clock.now_local();
+    let schedule_open = is_within_schedule(&queue, now);
+
+    let (semaphore, shrink_debt, allowed) = {
+        let mut guard = inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = guard
+            .entry(queue.id.clone())
+            .or_insert_with(|| QueueRuntime::new(queue.max_concurrent));
+        let can_run = !rt.manual_paused && (schedule_open || rt.manual_override_open);
+        (
+            Arc::clone(&rt.semaphore),
+            Arc::clone(&rt.shrink_debt),
+            can_run,
+        )
+    };
+
+    if !allowed {
+        return;
+    }
+
+    let Ok(queued_items) = inner.db.list_queued_in_queue(queue_id.to_string()).await else {
+        return;
+    };
+
+    let settings = inner
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    for record in queued_items {
+        if inner.shutdown_token.is_cancelled() {
+            break;
+        }
+        {
+            let active_guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+            if active_guard.contains_key(&record.id) {
+                continue;
+            }
+        }
+
+        let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+            break;
+        };
+
+        let launch = inner
+            .pending_launches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&record.id)
+            .unwrap_or(PendingLaunch {
+                explicit_filename: None,
+                explicit_category: false,
+                auto_route: false,
+                resume: record.downloaded_bytes > 0 || !record.segments.is_empty(),
+                duplicate_policy: settings.duplicate_policy,
+            });
+
+        spawn_transfer_with_permit(
+            Arc::clone(inner),
+            record,
+            launch,
+            settings.max_retries,
+            permit,
+            Arc::clone(&shrink_debt),
+        );
+    }
+}
+
+fn spawn_transfer_with_permit(
+    inner: Arc<EngineInner>,
+    record: DownloadRecord,
+    launch: PendingLaunch,
+    max_retries: u32,
+    permit: OwnedSemaphorePermit,
+    shrink_debt: Arc<AtomicUsize>,
+) {
+    let cancel = CancellationToken::new();
+    let stop_reason = Arc::new(Mutex::new(None));
+    let limiter = Arc::new(RateLimiter::new(record.speed_limit_bps));
+    let (done_tx, done_rx) = oneshot::channel();
+
+    let id = record.id.clone();
+    let queue_id = record.queue_id.clone();
+
+    {
+        let mut active_guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active_guard.contains_key(&id) {
+            release_permit(permit, &shrink_debt);
+            return;
+        }
+        active_guard.insert(
             id.clone(),
             ActiveHandle {
+                queue_id: queue_id.clone(),
                 cancel: cancel.clone(),
                 stop_reason: Arc::clone(&stop_reason),
                 limiter: Arc::clone(&limiter),
                 done_rx: Mutex::new(Some(done_rx)),
             },
         );
+    }
 
-        let ctx = TransferContext {
-            db: self.db.clone(),
-            client: self.client.clone(),
-            events: self.events.clone(),
-            global_limiter: Arc::clone(&self.global_limiter),
-            download_limiter: limiter,
-            cancel,
-            max_retries: DEFAULT_MAX_RETRIES,
-        };
-        let active_map = Arc::clone(&self.active);
+    let ctx = TransferContext {
+        db: inner.db.clone(),
+        client: inner.client.clone(),
+        events: inner.events.clone(),
+        global_limiter: Arc::clone(&inner.global_limiter),
+        download_limiter: limiter,
+        cancel,
+        max_retries,
+    };
 
-        tokio::spawn(async move {
-            run_download_lifecycle(ctx, record, explicit_filename, resume, stop_reason).await;
-            active_map
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            let _ = done_tx.send(());
-        });
+    tokio::spawn(async move {
+        run_download_lifecycle(&inner, ctx, record, launch, stop_reason).await;
+
+        inner
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        release_permit(permit, &shrink_debt);
+        let _ = done_tx.send(());
+
+        if !inner.shutdown_token.is_cancelled() {
+            dispatch_queue(&inner, &queue_id).await;
+        }
+    });
+}
+
+fn release_permit(permit: OwnedSemaphorePermit, shrink_debt: &AtomicUsize) {
+    let consumed = shrink_debt
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+            if v > 0 { Some(v - 1) } else { None }
+        })
+        .is_ok();
+    if consumed {
+        permit.forget();
+    } else {
+        drop(permit);
     }
 }
 
 async fn run_download_lifecycle(
+    inner: &EngineInner,
     ctx: TransferContext,
     mut record: DownloadRecord,
-    explicit_filename: Option<String>,
-    resume: bool,
+    launch: PendingLaunch,
     stop_reason: Arc<Mutex<Option<StopReason>>>,
 ) {
-    let outcome = execute_download(&ctx, &mut record, explicit_filename, resume).await;
+    let outcome = execute_download(inner, &ctx, &mut record, &launch).await;
 
     match outcome {
         Ok(TransferStop::Completed) => {}
@@ -640,11 +1579,22 @@ async fn run_download_lifecycle(
 }
 
 async fn execute_download(
+    inner: &EngineInner,
     ctx: &TransferContext,
     record: &mut DownloadRecord,
-    explicit_filename: Option<String>,
-    resume: bool,
+    launch: &PendingLaunch,
 ) -> Result<TransferStop, EngineError> {
+    // Re-read latest persisted state so a stale dispatch snapshot never revives a paused/cancelled/deleted row.
+    match ctx.db.get_download(record.id.clone()).await {
+        Ok(latest) if latest.status == DownloadStatus::Queued => {
+            *record = latest;
+        }
+        Ok(_) | Err(EngineError::NotFound(_)) => {
+            return Ok(TransferStop::Cancelled);
+        }
+        Err(err) => return Err(err),
+    }
+
     transition_status(&ctx.db, &ctx.events, record, DownloadStatus::Probing, None).await?;
 
     if ctx.cancel.is_cancelled() {
@@ -655,7 +1605,8 @@ async fn execute_download(
         &ctx.client,
         &record.url,
         &record.headers,
-        explicit_filename.as_deref(),
+        launch.explicit_filename.as_deref(),
+        ctx.max_retries,
     );
 
     let probe = tokio::select! {
@@ -670,7 +1621,7 @@ async fn execute_download(
         None => false,
     };
     let can_resume_part =
-        resume && part_exists && (record.downloaded_bytes > 0 || !record.segments.is_empty());
+        launch.resume && part_exists && (record.downloaded_bytes > 0 || !record.segments.is_empty());
 
     if can_resume_part {
         validate_resume_identity(record, &meta)?;
@@ -678,7 +1629,27 @@ async fn execute_download(
 
     record.final_url = Some(meta.final_url.clone());
     if !can_resume_part {
+        let filename_changed = record.filename != meta.filename;
         record.filename = meta.filename;
+        if filename_changed && !launch.explicit_category {
+            let categories = inner.db.list_categories().await?;
+            if let Some(cat) = classify_filename(&record.filename, &categories) {
+                record.category_id = Some(cat.id.clone());
+                if launch.auto_route {
+                    let base_dir = PathBuf::from(
+                        inner
+                            .settings
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .default_download_dir
+                            .clone(),
+                    );
+                    record.destination_dir = resolve_category_dir(&base_dir, cat)
+                        .to_string_lossy()
+                        .into_owned();
+                }
+            }
+        }
     }
     record.total_bytes = meta.total_bytes;
     record.accepts_ranges = meta.accepts_ranges;
@@ -708,11 +1679,11 @@ async fn execute_download(
             .unwrap_or_else(|| part_path_for(&final_p));
         (final_p, temp_p)
     } else {
-        let final_p = resolve_destination_path(&dest_dir, &record.filename).await?;
+        let (final_p, temp_p) =
+            reserve_destination_paths(&dest_dir, &record.filename, launch.duplicate_policy).await?;
         if let Some(resolved_name) = final_p.file_name().and_then(|n| n.to_str()) {
             record.filename = resolved_name.to_string();
         }
-        let temp_p = part_path_for(&final_p);
         (final_p, temp_p)
     };
 
@@ -735,10 +1706,17 @@ async fn execute_download(
             .is_some_and(|total| total >= MIN_SPLIT_SIZE_BYTES);
 
     let stop = if use_multi {
-        // Drop any open GET stream from HEAD fallback since Range workers open per-segment streams.
         drop(probe.open_get_response);
         let total = record.total_bytes.unwrap_or(0);
-        run_multi_segment(ctx, &meta.final_url, &temp_path, total, can_resume_part, record).await
+        run_multi_segment(
+            ctx,
+            &meta.final_url,
+            &temp_path,
+            total,
+            can_resume_part,
+            record,
+        )
+        .await
     } else {
         run_single_stream(
             ctx,
@@ -761,7 +1739,14 @@ async fn execute_download(
     ) {
         record.checksum_status = ChecksumStatus::Verifying;
         transition_status(&ctx.db, &ctx.events, record, DownloadStatus::Verifying, None).await?;
-        let computed = compute_file_checksum(&temp_path, algo).await?;
+        let computed = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => {
+                record.checksum_status = ChecksumStatus::Unverified;
+                return Ok(TransferStop::Cancelled);
+            }
+            res = compute_file_checksum(&temp_path, algo) => res?,
+        };
         record.computed_checksum_algo = Some(algo);
         record.computed_checksum_hex = Some(computed.clone());
         record.checksum_status = if computed.eq_ignore_ascii_case(&expected) {
@@ -771,9 +1756,16 @@ async fn execute_download(
         };
     }
 
+    if launch.duplicate_policy == DuplicatePolicy::Overwrite
+        && tokio::fs::try_exists(&final_path).await.unwrap_or(false)
+    {
+        tokio::fs::remove_file(&final_path).await?;
+    }
+
     // Atomic rename once all bytes (and optional checksum verification) are finished.
     tokio::fs::rename(&temp_path, &final_path).await?;
     record.temp_path = None;
+    record.file_missing = false;
     if record.total_bytes.is_none() {
         record.total_bytes = Some(record.downloaded_bytes);
     }
@@ -781,6 +1773,38 @@ async fn execute_download(
     info!(download_id = %record.id, bytes = record.downloaded_bytes, "download completed");
     transition_status(&ctx.db, &ctx.events, record, DownloadStatus::Completed, None).await?;
     Ok(TransferStop::Completed)
+}
+
+async fn populate_file_missing(record: &mut DownloadRecord) {
+    if record.status == DownloadStatus::Completed {
+        record.file_missing = match record.final_path.as_deref() {
+            Some(path) => !tokio::fs::try_exists(path).await.unwrap_or(false),
+            None => true,
+        };
+    } else {
+        record.file_missing = false;
+    }
+}
+
+async fn populate_file_missing_batch(records: &mut [DownloadRecord]) {
+    for rec in records {
+        populate_file_missing(rec).await;
+    }
+}
+
+fn validate_accent_color(raw: &str) -> Result<String, EngineError> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("monochrome") {
+        return Ok("monochrome".to_string());
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or("");
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(format!("#{}", hex.to_ascii_lowercase()))
+    } else {
+        Err(EngineError::InvalidSettings(format!(
+            "accent color '{trimmed}' must be 'monochrome' or #RRGGBB"
+        )))
+    }
 }
 
 fn validate_resume_identity(
@@ -884,10 +1908,49 @@ async fn path_is_occupied(final_path: &Path) -> Result<bool, EngineError> {
         || tokio::fs::try_exists(part_path_for(final_path)).await?)
 }
 
-async fn resolve_destination_path(dest_dir: &Path, filename: &str) -> Result<PathBuf, EngineError> {
+async fn try_reserve_pair(final_path: &Path) -> Result<Option<(PathBuf, PathBuf)>, EngineError> {
+    if tokio::fs::try_exists(final_path).await? {
+        return Ok(None);
+    }
+    let temp = part_path_for(final_path);
+    match tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .await
+    {
+        Ok(_) => Ok(Some((final_path.to_path_buf(), temp))),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+        Err(e) => Err(EngineError::Io(e)),
+    }
+}
+
+async fn reserve_destination_paths(
+    dest_dir: &Path,
+    filename: &str,
+    policy: DuplicatePolicy,
+) -> Result<(PathBuf, PathBuf), EngineError> {
     let candidate = dest_dir.join(filename);
-    if !path_is_occupied(&candidate).await? {
-        return Ok(candidate);
+    match policy {
+        DuplicatePolicy::Overwrite => {
+            let temp = part_path_for(&candidate);
+            return Ok((candidate, temp));
+        }
+        DuplicatePolicy::Prompt => {
+            if let Some(pair) = try_reserve_pair(&candidate).await? {
+                return Ok(pair);
+            }
+            return Err(EngineError::InvalidDestination(format!(
+                "file '{}' already exists at {}",
+                filename,
+                candidate.display()
+            )));
+        }
+        DuplicatePolicy::AutoRename => {}
+    }
+
+    if let Some(pair) = try_reserve_pair(&candidate).await? {
+        return Ok(pair);
     }
 
     let path = Path::new(filename);
@@ -903,10 +1966,12 @@ async fn resolve_destination_path(dest_dir: &Path, filename: &str) -> Result<Pat
             None => format!("{stem} ({n})"),
         };
         let next = dest_dir.join(next_name);
-        if !path_is_occupied(&next).await? {
-            return Ok(next);
+        if let Some(pair) = try_reserve_pair(&next).await? {
+            return Ok(pair);
         }
     }
 
-    Ok(dest_dir.join(format!("{}-{filename}", Uuid::new_v4())))
+    let fallback = dest_dir.join(format!("{}-{filename}", Uuid::new_v4()));
+    let temp = part_path_for(&fallback);
+    Ok((fallback, temp))
 }

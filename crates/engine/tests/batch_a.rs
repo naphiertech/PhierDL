@@ -175,10 +175,10 @@ async fn multi_connection_work_stealing_produces_byte_exact_file() {
         "expected dynamic work-stealing to split slow segment, got {} segments",
         completed.segments.len()
     );
-    let written = std::fs::read(dl_dir.join("big.bin")).unwrap();
+    let written = std::fs::read(dl_dir.join("Other").join("big.bin")).unwrap();
     assert_eq!(written.len(), payload.len());
     assert_eq!(written, *payload);
-    assert!(!dl_dir.join("big.bin.phierdl.part").exists());
+    assert!(!dl_dir.join("Other").join("big.bin.phierdl.part").exists());
 }
 
 #[tokio::test]
@@ -264,7 +264,7 @@ async fn pause_resume_across_restart_and_detects_etag_change() {
     let paused = engine.pause_download(&added.id).await.unwrap();
     assert_eq!(paused.status, DownloadStatus::Paused);
     assert!(paused.downloaded_bytes > 0);
-    assert!(dl_dir.join("resumable.bin.phierdl.part").exists());
+    assert!(dl_dir.join("Other").join("resumable.bin.phierdl.part").exists());
 
     // Simulate full app restart.
     engine.shutdown().await;
@@ -308,7 +308,7 @@ async fn pause_resume_across_restart_and_detects_etag_change() {
     let done_ev = wait_for_status(&mut events, &added.id, &[DownloadStatus::Completed, DownloadStatus::Failed]).await;
     assert!(matches!(done_ev, EngineEvent::Completed { .. }));
 
-    let written = std::fs::read(dl_dir.join("resumable.bin")).unwrap();
+    let written = std::fs::read(dl_dir.join("Other").join("resumable.bin")).unwrap();
     assert_eq!(written, *payload);
 }
 
@@ -410,7 +410,7 @@ async fn scales_down_on_429_and_recovers_from_dropped_stream() {
 
     let ev = wait_for_status(&mut events, &added.id, &[DownloadStatus::Completed, DownloadStatus::Failed]).await;
     assert!(matches!(ev, EngineEvent::Completed { .. }), "got {ev:?}");
-    let written = std::fs::read(dl_dir.join("flaky.bin")).unwrap();
+    let written = std::fs::read(dl_dir.join("Other").join("flaky.bin")).unwrap();
     assert_eq!(written, *payload);
 }
 
@@ -535,7 +535,7 @@ async fn enters_needs_refresh_on_403_and_resumes_after_link_swap() {
     let done_ev = wait_for_status(&mut events, &added.id, &[DownloadStatus::Completed, DownloadStatus::Failed]).await;
     assert!(matches!(done_ev, EngineEvent::Completed { .. }), "got {done_ev:?}");
 
-    let written = std::fs::read(dl_dir.join("signed-v1.bin")).unwrap();
+    let written = std::fs::read(dl_dir.join("Other").join("signed-v1.bin")).unwrap();
     assert_eq!(written, *payload);
 }
 
@@ -579,7 +579,7 @@ async fn single_stream_fallback_when_accept_ranges_absent() {
     };
     assert!(!completed.accepts_ranges);
     assert_eq!(completed.segments.len(), 1);
-    assert_eq!(std::fs::read(dl_dir.join("no-range.bin")).unwrap(), *payload);
+    assert_eq!(std::fs::read(dl_dir.join("Other").join("no-range.bin")).unwrap(), *payload);
 }
 
 #[tokio::test]

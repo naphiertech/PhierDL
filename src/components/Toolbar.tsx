@@ -1,38 +1,44 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Gauge, Pause, Play, Plus } from "lucide-react";
+import { useEffect, useState, type FormEvent, type RefObject } from "react";
+import { Gauge, Pause, Play, Plus, Search, X } from "lucide-react";
 
-import type { GlobalSpeedLimit } from "../types/download";
-import type { StatusFilter } from "./Sidebar";
+import type { GlobalSpeedLimit, QueueRecord } from "../types/download";
 
 interface ToolbarProps {
-  activeFilter: StatusFilter;
+  title: string;
+  activeQueue: QueueRecord | null;
+  searchQuery: string;
+  onSearchChange: (value: string) => void;
+  searchInputRef: RefObject<HTMLInputElement | null>;
   globalLimit: GlobalSpeedLimit;
   onUpdateGlobalLimit: (enabled: boolean, limitBps: number) => Promise<void>;
   onPauseAll: () => Promise<void>;
   onResumeAll: () => Promise<void>;
+  onStartQueue: (queueId: string) => Promise<void>;
+  onPauseQueue: (queueId: string) => Promise<void>;
   onOpenAddDialog: () => void;
 }
-
-const TITLES: Record<StatusFilter, string> = {
-  all: "All downloads",
-  active: "Active downloads",
-  completed: "Completed downloads",
-  failed: "Failed downloads",
-};
 
 const GHOST_BTN =
   "inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
 
 export function Toolbar({
-  activeFilter,
+  title,
+  activeQueue,
+  searchQuery,
+  onSearchChange,
+  searchInputRef,
   globalLimit,
   onUpdateGlobalLimit,
   onPauseAll,
   onResumeAll,
+  onStartQueue,
+  onPauseQueue,
   onOpenAddDialog,
 }: ToolbarProps) {
   const [kbInput, setKbInput] = useState(() =>
-    globalLimit.limitBps > 0 ? String(Math.round(globalLimit.limitBps / 1024)) : "1024",
+    globalLimit.limitBps > 0
+      ? String(Math.round(globalLimit.limitBps / 1024))
+      : "1024",
   );
 
   useEffect(() => {
@@ -54,11 +60,69 @@ export function Toolbar({
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-6">
-      <h1 className="truncate text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
-        {TITLES[activeFilter]}
-      </h1>
+      <div className="flex min-w-0 items-center gap-3">
+        <h1 className="truncate text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
+          {title}
+        </h1>
+        {activeQueue ? (
+          <div className="flex items-center gap-2">
+            <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+              Max {activeQueue.maxConcurrent}
+              {activeQueue.scheduleEnabled &&
+              activeQueue.scheduleStartTime &&
+              activeQueue.scheduleStopTime
+                ? ` · ${activeQueue.scheduleStartTime}–${activeQueue.scheduleStopTime}`
+                : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => void onStartQueue(activeQueue.id)}
+              className={GHOST_BTN}
+            >
+              <Play size={16} strokeWidth={1.5} />
+              <span>Start queue</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void onPauseQueue(activeQueue.id)}
+              className={GHOST_BTN}
+            >
+              <Pause size={16} strokeWidth={1.5} />
+              <span>Pause queue</span>
+            </button>
+          </div>
+        ) : null}
+      </div>
 
       <div className="flex items-center gap-2">
+        <div className="relative flex items-center">
+          <Search
+            size={16}
+            strokeWidth={1.5}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2 text-[var(--color-mute)]"
+          />
+          <input
+            ref={searchInputRef}
+            type="search"
+            aria-label="Search downloads"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search filename or URL"
+            className="h-8 w-52 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] pl-8 pr-7 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => onSearchChange("")}
+              className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mute)] hover:text-[var(--color-ink)]"
+            >
+              <X size={16} strokeWidth={1.5} />
+            </button>
+          ) : null}
+        </div>
+
         <form
           onSubmit={handleLimitSubmit}
           className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-1"
