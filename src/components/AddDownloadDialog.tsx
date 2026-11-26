@@ -9,6 +9,11 @@ interface AddDownloadDialogProps {
   onSubmit: (request: AddDownloadRequest) => Promise<void>;
 }
 
+const LABEL_CLASS =
+  "mb-1 block text-[14px] font-medium text-[var(--color-ink)]";
+const INPUT_CLASS =
+  "w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+
 function parseHeaders(raw: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const line of raw.split(/\r?\n/)) {
@@ -18,13 +23,14 @@ function parseHeaders(raw: string): Record<string, string> {
     }
     const idx = trimmed.indexOf(":");
     if (idx <= 0) {
-      continue;
+      throw new Error(`Invalid header line "${trimmed}". Use Key: Value format`);
     }
     const key = trimmed.slice(0, idx).trim();
     const value = trimmed.slice(idx + 1).trim();
-    if (key && value) {
-      result[key] = value;
+    if (!key || !value) {
+      throw new Error(`Invalid header line "${trimmed}". Use Key: Value format`);
     }
+    result[key] = value;
   }
   return result;
 }
@@ -52,11 +58,12 @@ export function AddDownloadDialog({
     setSubmitting(true);
     setError(null);
     try {
+      const headers = parseHeaders(headersRaw);
       await onSubmit({
         url: trimmedUrl,
         filename: filename.trim() ? filename.trim() : null,
         destinationDir: destinationDir.trim() ? destinationDir.trim() : null,
-        headers: parseHeaders(headersRaw),
+        headers,
       });
       onClose();
     } catch (err) {
@@ -73,11 +80,11 @@ export function AddDownloadDialog({
       aria-labelledby="add-download-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4"
     >
-      <div className="w-full max-w-lg rounded-[12px] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
-        <div className="flex items-center justify-between border-b border-[var(--color-hairline)] px-5 py-4">
+      <div className="w-full max-w-lg rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
+        <div className="flex items-center justify-between border-b border-[var(--color-hairline)] px-6 py-4">
           <h2
             id="add-download-title"
-            className="text-[15px] font-semibold tracking-[-0.28px] text-[var(--color-ink)]"
+            className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
           >
             New download
           </h2>
@@ -85,18 +92,15 @@ export function AddDownloadDialog({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="flex h-7 w-7 items-center justify-center rounded-[6px] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
+            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
           >
             <X size={16} strokeWidth={1.5} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
+        <form onSubmit={handleSubmit} className="space-y-4 p-6">
           <div>
-            <label
-              htmlFor="dl-url"
-              className="mb-1.5 block text-[13px] font-medium text-[var(--color-ink)]"
-            >
+            <label htmlFor="dl-url" className={LABEL_CLASS}>
               URL
             </label>
             <input
@@ -107,16 +111,13 @@ export function AddDownloadDialog({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://example.com/archive.tar.gz"
-              className="w-full rounded-[6px] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
+              className={INPUT_CLASS}
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label
-                htmlFor="dl-filename"
-                className="mb-1.5 block text-[13px] font-medium text-[var(--color-ink)]"
-              >
+              <label htmlFor="dl-filename" className={LABEL_CLASS}>
                 Filename
               </label>
               <input
@@ -125,15 +126,12 @@ export function AddDownloadDialog({
                 value={filename}
                 onChange={(e) => setFilename(e.target.value)}
                 placeholder="Auto-detected"
-                className="w-full rounded-[6px] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
+                className={INPUT_CLASS}
               />
             </div>
 
             <div>
-              <label
-                htmlFor="dl-dir"
-                className="mb-1.5 block text-[13px] font-medium text-[var(--color-ink)]"
-              >
+              <label htmlFor="dl-dir" className={LABEL_CLASS}>
                 Destination folder
               </label>
               <input
@@ -141,16 +139,13 @@ export function AddDownloadDialog({
                 type="text"
                 value={destinationDir}
                 onChange={(e) => setDestinationDir(e.target.value)}
-                className="w-full rounded-[6px] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
+                className={INPUT_CLASS}
               />
             </div>
           </div>
 
           <div>
-            <label
-              htmlFor="dl-headers"
-              className="mb-1.5 block text-[13px] font-medium text-[var(--color-ink)]"
-            >
+            <label htmlFor="dl-headers" className={LABEL_CLASS}>
               Custom headers
             </label>
             <textarea
@@ -159,12 +154,12 @@ export function AddDownloadDialog({
               value={headersRaw}
               onChange={(e) => setHeadersRaw(e.target.value)}
               placeholder="Authorization: Bearer token"
-              className="font-mono-tabular w-full rounded-[6px] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[13px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
+              className={`font-mono-tabular ${INPUT_CLASS}`}
             />
           </div>
 
           {error ? (
-            <p role="alert" className="text-[13px] text-[var(--color-error)]">
+            <p role="alert" className="text-[12px] text-[var(--color-error)]">
               {error}
             </p>
           ) : null}
@@ -173,14 +168,14 @@ export function AddDownloadDialog({
             <button
               type="button"
               onClick={onClose}
-              className="h-8 rounded-[6px] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[13px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+              className="h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="h-8 rounded-[6px] bg-[var(--color-primary)] px-3.5 text-[13px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {submitting ? "Starting" : "Download"}
             </button>

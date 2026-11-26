@@ -24,7 +24,7 @@ export function Toolbar({ activeFilter, onOpenAddDialog }: ToolbarProps) {
       <button
         type="button"
         onClick={onOpenAddDialog}
-        className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[var(--color-primary)] px-3 text-[13px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
+        className="inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
       >
         <Plus size={16} strokeWidth={1.5} />
         <span>New download</span>

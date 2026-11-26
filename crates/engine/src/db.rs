@@ -9,6 +9,10 @@ use crate::error::EngineError;
 use crate::model::{DownloadRecord, DownloadStatus};
 
 const MIGRATION_0001: &str = include_str!("migrations/0001_initial.sql");
+const DOWNLOAD_COLUMNS: &str = "id, url, final_url, filename, destination_dir, temp_path, final_path, \
+    total_bytes, downloaded_bytes, status, error_message, queue_id, \
+    headers_json, etag, last_modified, accepts_ranges, \
+    created_at, updated_at, completed_at";
 
 pub const DEFAULT_QUEUE_ID: &str = "default";
 
@@ -37,12 +41,6 @@ enum DbCommand {
 
 impl DbHandle {
     pub async fn open(db_path: PathBuf) -> Result<Self, EngineError> {
-        if let Some(parent) = db_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-
         let (tx, mut rx) = mpsc::channel::<DbCommand>(256);
         let (init_tx, init_rx) = oneshot::channel::<Result<(), EngineError>>();
 
@@ -84,44 +82,45 @@ impl DbHandle {
         Ok(Self { tx })
     }
 
-    pub async fn insert_download(&self, record: DownloadRecord) -> Result<(), EngineError> {
+    async fn call<T>(
+        &self,
+        make_cmd: impl FnOnce(oneshot::Sender<Result<T, EngineError>>) -> DbCommand,
+    ) -> Result<T, EngineError> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(DbCommand::InsertDownload { record, reply })
+            .send(make_cmd(reply))
             .await
             .map_err(|_| EngineError::ChannelClosed)?;
         rx.await.map_err(|_| EngineError::ChannelClosed)?
+    }
+
+    pub async fn insert_download(&self, record: DownloadRecord) -> Result<(), EngineError> {
+        self.call(|reply| DbCommand::InsertDownload { record, reply })
+            .await
     }
 
     pub async fn get_download(&self, id: String) -> Result<DownloadRecord, EngineError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::GetDownload { id, reply })
+        self.call(|reply| DbCommand::GetDownload { id, reply })
             .await
-            .map_err(|_| EngineError::ChannelClosed)?;
-        rx.await.map_err(|_| EngineError::ChannelClosed)?
     }
 
     pub async fn list_downloads(&self) -> Result<Vec<DownloadRecord>, EngineError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::ListDownloads { reply })
-            .await
-            .map_err(|_| EngineError::ChannelClosed)?;
-        rx.await.map_err(|_| EngineError::ChannelClosed)?
+        self.call(|reply| DbCommand::ListDownloads { reply }).await
     }
 
     pub async fn update_download(&self, record: DownloadRecord) -> Result<(), EngineError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::UpdateDownload { record, reply })
+        self.call(|reply| DbCommand::UpdateDownload { record, reply })
             .await
-            .map_err(|_| EngineError::ChannelClosed)?;
-        rx.await.map_err(|_| EngineError::ChannelClosed)?
     }
 }
 
 fn open_and_migrate(db_path: &PathBuf) -> Result<Connection, EngineError> {
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+
     let conn = Connection::open(db_path).map_err(|e| EngineError::Database(e.to_string()))?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -169,13 +168,13 @@ fn insert_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
     let headers_json =
         serde_json::to_string(&record.headers).map_err(|e| EngineError::Database(e.to_string()))?;
 
+    let sql = format!(
+        "INSERT INTO downloads ({DOWNLOAD_COLUMNS}) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+    );
+
     conn.execute(
-        "INSERT INTO downloads (
-            id, url, final_url, filename, destination_dir, temp_path, final_path,
-            total_bytes, downloaded_bytes, status, error_message, queue_id,
-            headers_json, etag, last_modified, accepts_ranges,
-            created_at, updated_at, completed_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+        &sql,
         params![
             record.id,
             record.url,
@@ -250,17 +249,9 @@ fn update_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
 }
 
 fn get_download(conn: &Connection, id: &str) -> Result<DownloadRecord, EngineError> {
+    let sql = format!("SELECT {DOWNLOAD_COLUMNS} FROM downloads WHERE id = ?1");
     let record = conn
-        .query_row(
-            "SELECT
-                id, url, final_url, filename, destination_dir, temp_path, final_path,
-                total_bytes, downloaded_bytes, status, error_message, queue_id,
-                headers_json, etag, last_modified, accepts_ranges,
-                created_at, updated_at, completed_at
-             FROM downloads WHERE id = ?1",
-            params![id],
-            row_to_record,
-        )
+        .query_row(&sql, params![id], row_to_record)
         .optional()
         .map_err(|e| EngineError::Database(e.to_string()))?;
 
@@ -268,15 +259,9 @@ fn get_download(conn: &Connection, id: &str) -> Result<DownloadRecord, EngineErr
 }
 
 fn list_downloads(conn: &Connection) -> Result<Vec<DownloadRecord>, EngineError> {
+    let sql = format!("SELECT {DOWNLOAD_COLUMNS} FROM downloads ORDER BY created_at DESC");
     let mut stmt = conn
-        .prepare(
-            "SELECT
-                id, url, final_url, filename, destination_dir, temp_path, final_path,
-                total_bytes, downloaded_bytes, status, error_message, queue_id,
-                headers_json, etag, last_modified, accepts_ranges,
-                created_at, updated_at, completed_at
-             FROM downloads ORDER BY created_at DESC",
-        )
+        .prepare(&sql)
         .map_err(|e| EngineError::Database(e.to_string()))?;
 
     let rows = stmt

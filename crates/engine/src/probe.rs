@@ -1,43 +1,48 @@
 use std::collections::BTreeMap;
 
-use reqwest::Client;
 use reqwest::header::{
     ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, ETAG, HeaderMap, HeaderName, HeaderValue,
     LAST_MODIFIED,
 };
+use reqwest::{Client, Response};
 use url::Url;
 
 use crate::error::EngineError;
 use crate::model::ProbeMetadata;
 
-pub fn build_header_map(headers: &BTreeMap<String, String>) -> HeaderMap {
-    let mut map = HeaderMap::new();
-    for (k, v) in headers {
-        if let (Ok(name), Ok(val)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(v),
-        ) {
-            map.insert(name, val);
-        }
-    }
-    map
+pub struct ProbeOutcome {
+    pub metadata: ProbeMetadata,
+    /// Present when HEAD was rejected and we fell back to GET, allowing reuse of the open stream.
+    pub open_get_response: Option<Response>,
 }
 
-/// Probes an HTTP(S) URL using HEAD (falling back to GET headers if HEAD is rejected).
+/// Validates and converts user-supplied custom headers into a reqwest `HeaderMap`.
+pub fn build_header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap, EngineError> {
+    let mut map = HeaderMap::new();
+    for (k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|_| EngineError::InvalidHeader(format!("invalid header name '{k}'")))?;
+        let val = HeaderValue::from_str(v)
+            .map_err(|_| EngineError::InvalidHeader(format!("invalid value for header '{k}'")))?;
+        map.insert(name, val);
+    }
+    Ok(map)
+}
+
+/// Probes an HTTP(S) URL using HEAD, falling back to GET (and returning that stream) if HEAD fails.
 pub async fn probe_url(
     client: &Client,
     url: &str,
     headers: &BTreeMap<String, String>,
     explicit_filename: Option<&str>,
-) -> Result<ProbeMetadata, EngineError> {
-    let header_map = build_header_map(headers);
+) -> Result<ProbeOutcome, EngineError> {
+    let header_map = build_header_map(headers)?;
 
     let head_res = client.head(url).headers(header_map.clone()).send().await;
-    let resp = match head_res {
-        Ok(r) if r.status().is_success() => r,
+    let (resp, is_get) = match head_res {
+        Ok(r) if r.status().is_success() => (r, false),
         Ok(r) if matches!(r.status().as_u16(), 405 | 501 | 400 | 403) => {
-            // Some servers reject HEAD; fall back to reading GET response headers.
-            client.get(url).headers(header_map).send().await?
+            (client.get(url).headers(header_map).send().await?, true)
         }
         Ok(r) => {
             return Err(EngineError::HttpStatus {
@@ -45,7 +50,7 @@ pub async fn probe_url(
                 url: r.url().to_string(),
             });
         }
-        Err(_) => client.get(url).headers(header_map).send().await?,
+        Err(_) => (client.get(url).headers(header_map).send().await?, true),
     };
 
     if !resp.status().is_success() {
@@ -83,22 +88,34 @@ pub async fn probe_url(
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_disposition_filename);
 
-    let raw_filename = explicit_filename
+    let filename = resolve_filename(explicit_filename, cd_filename.as_deref(), &final_url);
+
+    Ok(ProbeOutcome {
+        metadata: ProbeMetadata {
+            final_url,
+            filename,
+            total_bytes,
+            accepts_ranges,
+            etag,
+            last_modified,
+        },
+        open_get_response: if is_get { Some(resp) } else { None },
+    })
+}
+
+pub fn resolve_filename(
+    explicit_filename: Option<&str>,
+    content_disposition: Option<&str>,
+    url: &str,
+) -> String {
+    let raw = explicit_filename
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
-        .or(cd_filename)
-        .or_else(|| filename_from_url(&final_url))
+        .or_else(|| content_disposition.map(ToOwned::to_owned))
+        .or_else(|| filename_from_url(url))
         .unwrap_or_else(|| "download.bin".to_string());
-
-    Ok(ProbeMetadata {
-        final_url,
-        filename: sanitize_filename(&raw_filename),
-        total_bytes,
-        accepts_ranges,
-        etag,
-        last_modified,
-    })
+    sanitize_filename(&raw)
 }
 
 pub fn filename_from_url(raw_url: &str) -> Option<String> {
@@ -114,7 +131,6 @@ pub fn filename_from_url(raw_url: &str) -> Option<String> {
 }
 
 fn parse_content_disposition_filename(header: &str) -> Option<String> {
-    // Prefer RFC 5987 filename*=UTF-8''... over plain filename="..."
     for part in header.split(';').map(str::trim) {
         if let Some(rest) = strip_ascii_prefix(part, "filename*=") {
             let value = rest

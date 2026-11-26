@@ -9,6 +9,9 @@ pub enum EngineError {
     #[error("invalid destination directory: {0}")]
     InvalidDestination(String),
 
+    #[error("invalid HTTP header: {0}")]
+    InvalidHeader(String),
+
     #[error("invalid state transition from {from:?} to {to:?}")]
     InvalidTransition {
         from: DownloadStatus,

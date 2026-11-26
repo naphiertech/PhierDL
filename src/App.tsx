@@ -16,6 +16,16 @@ import type {
   EngineEvent,
 } from "./types/download";
 
+const FILTER_PREDICATES: Record<
+  StatusFilter,
+  (item: DownloadRecord) => boolean
+> = {
+  all: () => true,
+  active: (item) => isActiveStatus(item.status),
+  completed: (item) => item.status === "completed",
+  failed: (item) => item.status === "failed",
+};
+
 function isActiveStatus(status: DownloadRecord["status"]): boolean {
   return (
     status === "queued" ||
@@ -102,22 +112,15 @@ export default function App() {
     };
   }, []);
 
-  const counts = useMemo<Record<StatusFilter, number>>(() => {
-    let activeCount = 0;
-    let completedCount = 0;
-    let failedCount = 0;
-    for (const item of downloads) {
-      if (isActiveStatus(item.status)) activeCount += 1;
-      if (item.status === "completed") completedCount += 1;
-      if (item.status === "failed") failedCount += 1;
-    }
-    return {
+  const counts = useMemo<Record<StatusFilter, number>>(
+    () => ({
       all: downloads.length,
-      active: activeCount,
-      completed: completedCount,
-      failed: failedCount,
-    };
-  }, [downloads]);
+      active: downloads.filter(FILTER_PREDICATES.active).length,
+      completed: downloads.filter(FILTER_PREDICATES.completed).length,
+      failed: downloads.filter(FILTER_PREDICATES.failed).length,
+    }),
+    [downloads],
+  );
 
   const aggregateSpeedBps = useMemo(() => {
     let total = 0;
@@ -129,18 +132,10 @@ export default function App() {
     return total;
   }, [downloads]);
 
-  const filteredDownloads = useMemo(() => {
-    switch (activeFilter) {
-      case "all":
-        return downloads;
-      case "active":
-        return downloads.filter((d) => isActiveStatus(d.status));
-      case "completed":
-        return downloads.filter((d) => d.status === "completed");
-      case "failed":
-        return downloads.filter((d) => d.status === "failed");
-    }
-  }, [downloads, activeFilter]);
+  const filteredDownloads = useMemo(
+    () => downloads.filter(FILTER_PREDICATES[activeFilter]),
+    [downloads, activeFilter],
+  );
 
   async function handleAddDownload(request: AddDownloadRequest) {
     const created = await addDownload(request);

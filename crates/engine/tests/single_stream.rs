@@ -27,28 +27,39 @@ async fn start_test_server(app: Router) -> String {
     format!("http://{addr}")
 }
 
-async fn wait_for_terminal_event(
+async fn collect_until_terminal(
     rx: &mut tokio::sync::broadcast::Receiver<EngineEvent>,
     id: &str,
-) -> EngineEvent {
+) -> (Vec<DownloadStatus>, EngineEvent) {
     tokio::time::timeout(Duration::from_secs(10), async {
+        let mut seen = Vec::new();
         loop {
             match rx.recv().await {
+                Ok(EngineEvent::Added { download }) if download.id == id => {
+                    seen.push(download.status);
+                }
                 Ok(EngineEvent::Completed { download }) if download.id == id => {
-                    return EngineEvent::Completed { download };
+                    seen.push(download.status);
+                    return (seen, EngineEvent::Completed { download });
                 }
                 Ok(EngineEvent::StatusChanged {
                     id: eid,
-                    status: DownloadStatus::Failed,
+                    status,
                     error_message,
                     download,
                 }) if eid == id => {
-                    return EngineEvent::StatusChanged {
-                        id: eid,
-                        status: DownloadStatus::Failed,
-                        error_message,
-                        download,
-                    };
+                    seen.push(status);
+                    if status == DownloadStatus::Failed {
+                        return (
+                            seen,
+                            EngineEvent::StatusChanged {
+                                id: eid,
+                                status,
+                                error_message,
+                                download,
+                            },
+                        );
+                    }
                 }
                 Ok(_) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -125,7 +136,16 @@ async fn downloads_known_length_file_with_content_disposition_and_headers() {
         .await
         .expect("add download");
 
-    let event = wait_for_terminal_event(&mut events, &added.id).await;
+    let (transitions, event) = collect_until_terminal(&mut events, &added.id).await;
+    assert_eq!(
+        transitions,
+        vec![
+            DownloadStatus::Queued,
+            DownloadStatus::Probing,
+            DownloadStatus::Downloading,
+            DownloadStatus::Completed,
+        ]
+    );
     let completed = match event {
         EngineEvent::Completed { download } => download,
         other => panic!("expected Completed event, got {other:?}"),
@@ -194,28 +214,44 @@ async fn downloads_chunked_stream_with_unknown_content_length() {
     .expect("open engine");
 
     let mut events = engine.subscribe();
+    let custom_dir = temp.path().join("custom");
     let added = engine
         .add_download(AddDownloadRequest {
             url: format!("{base_url}/stream/notes.txt"),
+            filename: Some("custom-notes.txt".to_string()),
+            destination_dir: Some(custom_dir.clone()),
             ..Default::default()
         })
         .await
         .expect("add download");
 
-    let event = wait_for_terminal_event(&mut events, &added.id).await;
+    let (transitions, event) = collect_until_terminal(&mut events, &added.id).await;
+    assert_eq!(
+        transitions,
+        vec![
+            DownloadStatus::Queued,
+            DownloadStatus::Probing,
+            DownloadStatus::Downloading,
+            DownloadStatus::Completed,
+        ]
+    );
     let completed = match event {
         EngineEvent::Completed { download } => download,
         other => panic!("expected Completed event, got {other:?}"),
     };
 
-    assert_eq!(completed.filename, "notes.txt");
+    assert_eq!(completed.filename, "custom-notes.txt");
     assert_eq!(completed.downloaded_bytes, 19);
-    let written = std::fs::read(temp.path().join("downloads").join("notes.txt")).expect("read file");
+    let written = std::fs::read(custom_dir.join("custom-notes.txt")).expect("read file");
     assert_eq!(written, b"hello phierdl world");
+
+    let persisted = engine.get_download(&added.id).await.expect("persisted");
+    assert_eq!(persisted.status, DownloadStatus::Completed);
+    assert_eq!(persisted.downloaded_bytes, 19);
 }
 
 #[tokio::test]
-async fn rejects_non_http_urls_and_marks_404_as_failed() {
+async fn rejects_non_http_urls_invalid_headers_and_marks_404_as_failed() {
     let app = Router::new().route("/missing", get(|| async { StatusCode::NOT_FOUND }));
     let base_url = start_test_server(app).await;
     let temp = TempDir::new().expect("temp dir");
@@ -235,6 +271,17 @@ async fn rejects_non_http_urls_and_marks_404_as_failed() {
         .await;
     assert!(invalid.is_err(), "non-HTTP(S) schemes must be rejected");
 
+    let mut bad_headers = BTreeMap::new();
+    bad_headers.insert("Bad Header Name".to_string(), "val".to_string());
+    let bad_hdr_res = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/missing"),
+            headers: bad_headers,
+            ..Default::default()
+        })
+        .await;
+    assert!(bad_hdr_res.is_err(), "invalid header names must return error");
+
     let mut events = engine.subscribe();
     let added = engine
         .add_download(AddDownloadRequest {
@@ -244,7 +291,7 @@ async fn rejects_non_http_urls_and_marks_404_as_failed() {
         .await
         .expect("enqueue 404 url");
 
-    let event = wait_for_terminal_event(&mut events, &added.id).await;
+    let (_, event) = collect_until_terminal(&mut events, &added.id).await;
     match event {
         EngineEvent::StatusChanged {
             status,
@@ -259,4 +306,7 @@ async fn rejects_non_http_urls_and_marks_404_as_failed() {
         }
         other => panic!("expected Failed status event, got {other:?}"),
     }
+
+    let persisted = engine.get_download(&added.id).await.expect("persisted failed");
+    assert_eq!(persisted.status, DownloadStatus::Failed);
 }

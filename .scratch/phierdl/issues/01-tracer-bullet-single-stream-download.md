@@ -4,12 +4,12 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Two-crate Cargo workspace (`phierdl-engine` library with zero GUI dependencies, plus thin Tauri v2 desktop shell) and `pnpm`-managed React 19 + strict TypeScript + Tailwind v4 frontend build cleanly
-- [ ] Embedded SQLite migrations initialize WAL mode and core tables (`downloads`, `segments`, `queues`, `categories`, `settings`) through a dedicated single-threaded DB actor inside `phierdl-engine`
-- [ ] Adding an HTTP/HTTPS URL probes redirects, `Content-Disposition` filename, `Content-Length`, `Accept-Ranges`, `ETag`, and `Last-Modified`, streams bytes into a `.phierdl.part` file, and atomically renames to the final filename on completion
-- [ ] Download state transitions strictly enforce `Queued`, `Probing`, `Downloading`, `Completed`, and `Failed` with typed `thiserror` errors and zero `unwrap()`/`expect()` in production paths
-- [ ] Minimal Geist monochrome 2-pane UI shell (`#fafafa` canvas, `#ffffff` elevated surfaces, `1px #ebebeb` hairlines, 6px square app buttons, `tabular-nums` Geist Mono metrics) lets a user add a download and view live speed, downloaded bytes, percentage, and completion state
-- [ ] Engine integration tests drive `DownloadEngine` against a real local in-process HTTP server (known length, unknown length, redirect, `Content-Disposition`) and assert byte-exact output and persisted SQLite state
-- [ ] Frontend Vitest + Testing Library test mocks only the typed IPC client module and verifies adding a download and rendering live progress updates
+- [x] Two-crate Cargo workspace (`phierdl-engine` library with zero GUI dependencies, plus thin Tauri v2 desktop shell) and `pnpm`-managed React 19 + strict TypeScript + Tailwind v4 frontend build cleanly
+- [x] Embedded SQLite migrations initialize WAL mode and core tables (`downloads`, `segments`, `queues`, `categories`, `settings`) through a dedicated single-threaded DB actor inside `phierdl-engine`
+- [x] Adding an HTTP/HTTPS URL probes redirects, `Content-Disposition` filename, `Content-Length`, `Accept-Ranges`, `ETag`, and `Last-Modified`, streams bytes into a `.phierdl.part` file, and atomically renames to the final filename on completion
+- [x] Download state transitions strictly enforce `Queued`, `Probing`, `Downloading`, `Completed`, and `Failed` with typed `thiserror` errors and zero `unwrap()`/`expect()` in production paths
+- [x] Minimal Geist monochrome 2-pane UI shell (`#fafafa` canvas, `#ffffff` elevated surfaces, `1px #ebebeb` hairlines, 6px square app buttons, `tabular-nums` Geist Mono metrics) lets a user add a download and view live speed, downloaded bytes, percentage, and completion state
+- [x] Engine integration tests drive `DownloadEngine` against a real local in-process HTTP server (known length, unknown length, redirect, `Content-Disposition`) and assert byte-exact output and persisted SQLite state
+- [x] Frontend Vitest + Testing Library test mocks only the typed IPC client module and verifies adding a download and rendering live progress updates
