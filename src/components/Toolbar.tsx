@@ -68,7 +68,7 @@ export function Toolbar({
             onClick={() => void handleToggleLimit()}
             aria-pressed={globalLimit.enabled}
             aria-label="Toggle global speed limit"
-            className={`inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[12px] font-medium transition-colors ${
+            className={`inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[12px] font-medium transition-colors ${
               globalLimit.enabled
                 ? "bg-[var(--color-primary)] text-[var(--color-on-primary)]"
                 : "text-[var(--color-body)] hover:bg-[var(--color-inset)]"
@@ -83,7 +83,7 @@ export function Toolbar({
             aria-label="Global speed limit in KB/s"
             value={kbInput}
             onChange={(e) => setKbInput(e.target.value)}
-            className="font-mono-tabular h-6 w-20 rounded-[4px] bg-transparent px-1 text-right text-[12px] text-[var(--color-ink)]"
+            className="font-mono-tabular h-6 w-20 rounded-[var(--radius-sm)] bg-transparent px-1 text-right text-[12px] text-[var(--color-ink)]"
           />
           <span className="font-mono-tabular pr-1 text-[12px] text-[var(--color-mute)]">
             KB/s

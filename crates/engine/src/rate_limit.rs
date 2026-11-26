@@ -33,10 +33,11 @@ impl RateLimiter {
         self.limit_bps.store(limit_bps.unwrap_or(0), Ordering::Relaxed);
     }
 
-    /// Acquires permission to transfer `bytes`, sleeping cooperatively if needed.
-    /// Returns `false` if cancelled while waiting.
+    /// Acquires permission to transfer `bytes`, draining in incremental slices so arbitrarily
+    /// large chunks never deadlock against smaller burst windows. Returns `false` if cancelled.
     pub async fn acquire(&self, bytes: usize, cancel: &CancellationToken) -> bool {
-        if bytes == 0 {
+        let mut remaining = bytes as f64;
+        if remaining <= 0.0 {
             return true;
         }
 
@@ -55,15 +56,18 @@ impl RateLimiter {
                 let burst = initial_burst(bps);
                 guard.tokens = (guard.tokens + elapsed * (bps as f64)).min(burst);
 
-                let needed = bytes as f64;
-                if guard.tokens >= needed {
-                    guard.tokens -= needed;
+                if guard.tokens >= 1.0 {
+                    let take = remaining.min(guard.tokens);
+                    guard.tokens -= take;
+                    remaining -= take;
+                }
+
+                if remaining <= 0.0 {
                     None
                 } else {
-                    let deficit = needed - guard.tokens;
-                    guard.tokens = 0.0;
-                    // Sleep in bounded slices so live limit increases respond quickly.
-                    let secs = (deficit / (bps as f64)).min(0.25);
+                    // Wait for the next chunk (capped at 200ms so live limit raises apply fast).
+                    let next_slice = remaining.min(burst);
+                    let secs = (next_slice / (bps as f64)).min(0.2);
                     Some(Duration::from_secs_f64(secs.max(0.002)))
                 }
             };
@@ -86,6 +90,6 @@ fn initial_burst(bps: u64) -> f64 {
     if bps == 0 {
         return 0.0;
     }
-    // ~100ms burst window, floored at 16 KiB so individual reads don't fragment unnecessarily.
-    ((bps as f64) * 0.1).max(16.0 * 1024.0)
+    // ~100ms burst window, floored at 8 KiB so smooth pacing works at low rates too.
+    ((bps as f64) * 0.1).max(8.0 * 1024.0)
 }

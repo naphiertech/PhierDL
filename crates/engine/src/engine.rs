@@ -25,6 +25,7 @@ use crate::transfer::{
 };
 
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
+const DEFAULT_MAX_RETRIES: u32 = 4;
 
 #[derive(Debug, Clone, Copy)]
 enum StopReason {
@@ -244,27 +245,24 @@ impl DownloadEngine {
         Ok(record)
     }
 
+    fn signal_active_stop(&self, id: &str, reason: StopReason) -> Option<oneshot::Receiver<()>> {
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = guard.get(id)?;
+        *handle
+            .stop_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(reason);
+        handle.cancel.cancel();
+        handle
+            .done_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     /// Cleanly pauses an active download and flushes segment checkpoints to SQLite.
     pub async fn pause_download(&self, id: &str) -> Result<DownloadRecord, EngineError> {
-        let done_rx = {
-            let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(handle) = guard.get(id) {
-                *handle
-                    .stop_reason
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(StopReason::Pause);
-                handle.cancel.cancel();
-                handle
-                    .done_rx
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-            } else {
-                None
-            }
-        };
-
-        if let Some(rx) = done_rx {
+        if let Some(rx) = self.signal_active_stop(id, StopReason::Pause) {
             let _ = rx.await;
             return self.db.get_download(id.to_string()).await;
         }
@@ -299,25 +297,7 @@ impl DownloadEngine {
         id: &str,
         delete_part: bool,
     ) -> Result<DownloadRecord, EngineError> {
-        let done_rx = {
-            let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(handle) = guard.get(id) {
-                *handle
-                    .stop_reason
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(StopReason::Cancel { delete_part });
-                handle.cancel.cancel();
-                handle
-                    .done_rx
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-            } else {
-                None
-            }
-        };
-
-        if let Some(rx) = done_rx {
+        if let Some(rx) = self.signal_active_stop(id, StopReason::Cancel { delete_part }) {
             let _ = rx.await;
             return self.db.get_download(id.to_string()).await;
         }
@@ -563,6 +543,7 @@ impl DownloadEngine {
             global_limiter: Arc::clone(&self.global_limiter),
             download_limiter: limiter,
             cancel,
+            max_retries: DEFAULT_MAX_RETRIES,
         };
         let active_map = Arc::clone(&self.active);
 

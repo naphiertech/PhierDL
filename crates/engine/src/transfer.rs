@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,6 @@ pub const MIN_SPLIT_SIZE_BYTES: u64 = 2 * 1024 * 1024;
 const MIN_STEAL_REMAINING_BYTES: u64 = 1024 * 1024;
 const PROGRESS_TICK: Duration = Duration::from_millis(200);
 const CHECKPOINT_EVERY_TICKS: u32 = 3; // ~600ms
-const MAX_SEGMENT_RETRIES: u32 = 4;
 const SPEED_EMA_ALPHA: f64 = 0.35;
 
 /// Reason a transfer stopped before reaching EOF.
@@ -34,6 +33,46 @@ pub enum TransferStop {
     Cancelled,
     LinkExpired { status: u16, url: String },
     Failed(EngineError),
+}
+
+struct SpeedTracker {
+    window_bytes: u64,
+    last_tick: Instant,
+    ema_bps: f64,
+    window_duration: Duration,
+}
+
+impl SpeedTracker {
+    fn new(window_duration: Duration) -> Self {
+        Self {
+            window_bytes: 0,
+            last_tick: Instant::now(),
+            ema_bps: 0.0,
+            window_duration,
+        }
+    }
+
+    /// Records written bytes; returns `Some(speed_bps)` when the window elapses.
+    fn record(&mut self, bytes: u64) -> Option<u64> {
+        self.window_bytes = self.window_bytes.saturating_add(bytes);
+        let elapsed = self.last_tick.elapsed();
+        if elapsed < self.window_duration {
+            return None;
+        }
+        let instant_bps = (self.window_bytes as f64) / elapsed.as_secs_f64().max(0.001);
+        self.ema_bps = if self.ema_bps <= 0.0 {
+            instant_bps
+        } else {
+            SPEED_EMA_ALPHA * instant_bps + (1.0 - SPEED_EMA_ALPHA) * self.ema_bps
+        };
+        self.window_bytes = 0;
+        self.last_tick = Instant::now();
+        Some(self.current_bps())
+    }
+
+    fn current_bps(&self) -> u64 {
+        self.ema_bps.round().max(0.0) as u64
+    }
 }
 
 /// Shared lock-minimal segment table coordinating multi-connection writes and dynamic work-stealing.
@@ -85,7 +124,6 @@ impl SegmentTable {
             return Some(seg.index_num);
         }
 
-        // Dynamic work-stealing: find active segment with largest remaining tail > 1 MiB.
         let donor_pos = guard
             .iter()
             .enumerate()
@@ -198,6 +236,21 @@ pub struct TransferContext {
     pub global_limiter: Arc<RateLimiter>,
     pub download_limiter: Arc<RateLimiter>,
     pub cancel: CancellationToken,
+    pub max_retries: u32,
+}
+
+struct WorkerShared {
+    url: String,
+    client: Client,
+    base_headers: HeaderMap,
+    file: PositionalFile,
+    table: Arc<SegmentTable>,
+    global_limiter: Arc<RateLimiter>,
+    download_limiter: Arc<RateLimiter>,
+    cancel: CancellationToken,
+    active_workers: Arc<AtomicUsize>,
+    retry_counter: Arc<AtomicU32>,
+    max_retries: u32,
 }
 
 /// Runs a multi-connection HTTP Range download with positional `.phierdl.part` writes,
@@ -247,10 +300,23 @@ pub async fn run_multi_segment(
 
     let table = Arc::new(SegmentTable::new(initial_segments));
     let worker_count = (record.max_connections.clamp(1, 16) as usize).max(1);
-    let active_workers = Arc::new(AtomicUsize::new(worker_count));
     let worker_cancel = ctx.cancel.child_token();
+    let retry_counter = Arc::new(AtomicU32::new(record.retry_count));
 
-    // Background telemetry + ~600ms SQLite checkpoint task.
+    let shared = Arc::new(WorkerShared {
+        url: url.to_string(),
+        client: ctx.client.clone(),
+        base_headers,
+        file: pos_file.clone(),
+        table: Arc::clone(&table),
+        global_limiter: Arc::clone(&ctx.global_limiter),
+        download_limiter: Arc::clone(&ctx.download_limiter),
+        cancel: worker_cancel.clone(),
+        active_workers: Arc::new(AtomicUsize::new(worker_count)),
+        retry_counter: Arc::clone(&retry_counter),
+        max_retries: ctx.max_retries,
+    });
+
     let ticker_cancel = worker_cancel.child_token();
     let ticker_cancel_task = ticker_cancel.clone();
     let ticker_table = Arc::clone(&table);
@@ -288,31 +354,8 @@ pub async fn run_multi_segment(
 
     let mut join_set: JoinSet<WorkerOutcome> = JoinSet::new();
     for worker_id in 0..worker_count {
-        let w_table = Arc::clone(&table);
-        let w_file = pos_file.clone();
-        let w_client = ctx.client.clone();
-        let w_headers = base_headers.clone();
-        let w_url = url.to_string();
-        let w_global = Arc::clone(&ctx.global_limiter);
-        let w_dl = Arc::clone(&ctx.download_limiter);
-        let w_cancel = worker_cancel.clone();
-        let w_active = Arc::clone(&active_workers);
-
-        join_set.spawn(async move {
-            run_segment_worker(
-                worker_id,
-                w_url,
-                w_client,
-                w_headers,
-                w_file,
-                w_table,
-                w_global,
-                w_dl,
-                w_cancel,
-                w_active,
-            )
-            .await
-        });
+        let w_shared = Arc::clone(&shared);
+        join_set.spawn(async move { run_segment_worker(worker_id, w_shared).await });
     }
 
     let mut fatal_stop: Option<TransferStop> = None;
@@ -352,6 +395,7 @@ pub async fn run_multi_segment(
 
     let (downloaded, _, segments) = table.snapshot();
     record.downloaded_bytes = downloaded;
+    record.retry_count = retry_counter.load(Ordering::Relaxed);
     record.segments = segments.clone();
     let _ = ctx
         .db
@@ -386,60 +430,36 @@ enum WorkerOutcome {
     Failed(EngineError),
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_segment_worker(
-    worker_id: usize,
-    url: String,
-    client: Client,
-    base_headers: HeaderMap,
-    file: PositionalFile,
-    table: Arc<SegmentTable>,
-    global_limiter: Arc<RateLimiter>,
-    download_limiter: Arc<RateLimiter>,
-    cancel: CancellationToken,
-    active_workers: Arc<AtomicUsize>,
-) -> WorkerOutcome {
+async fn run_segment_worker(worker_id: usize, shared: Arc<WorkerShared>) -> WorkerOutcome {
     let mut attempt: u32 = 0;
 
     loop {
-        if cancel.is_cancelled() {
-            active_workers.fetch_sub(1, Ordering::Relaxed);
+        if shared.cancel.is_cancelled() {
+            shared.active_workers.fetch_sub(1, Ordering::Relaxed);
             return WorkerOutcome::Done;
         }
 
-        let Some(index_num) = table.claim_or_steal() else {
-            active_workers.fetch_sub(1, Ordering::Relaxed);
+        let Some(index_num) = shared.table.claim_or_steal() else {
+            shared.active_workers.fetch_sub(1, Ordering::Relaxed);
             return WorkerOutcome::Done;
         };
 
-        let seg_result = download_single_segment(
-            &url,
-            &client,
-            &base_headers,
-            &file,
-            &table,
-            index_num,
-            &global_limiter,
-            &download_limiter,
-            &cancel,
-        )
-        .await;
-
-        match seg_result {
+        match download_single_segment(&shared, index_num).await {
             SegmentResult::Completed => {
                 attempt = 0;
             }
             SegmentResult::Cancelled => {
-                table.set_status(index_num, SegmentStatus::Paused);
-                active_workers.fetch_sub(1, Ordering::Relaxed);
+                shared.table.set_status(index_num, SegmentStatus::Paused);
+                shared.active_workers.fetch_sub(1, Ordering::Relaxed);
                 return WorkerOutcome::Done;
             }
             SegmentResult::RateLimited { status } => {
-                table.set_status(index_num, SegmentStatus::Pending);
-                // Scale down worker concurrency if another worker is still active.
-                let prev = active_workers.try_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
-                    if c > 1 { Some(c - 1) } else { None }
-                });
+                shared.table.set_status(index_num, SegmentStatus::Pending);
+                let prev = shared
+                    .active_workers
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
+                        if c > 1 { Some(c - 1) } else { None }
+                    });
                 if prev.is_ok() {
                     debug!(
                         worker_id,
@@ -448,40 +468,45 @@ async fn run_segment_worker(
                     return WorkerOutcome::Done;
                 }
                 attempt += 1;
-                if attempt > MAX_SEGMENT_RETRIES {
-                    table.set_status(index_num, SegmentStatus::Failed);
-                    active_workers.fetch_sub(1, Ordering::Relaxed);
-                    return WorkerOutcome::Failed(EngineError::HttpStatus { status, url });
+                shared.retry_counter.fetch_add(1, Ordering::Relaxed);
+                if attempt > shared.max_retries {
+                    shared.table.set_status(index_num, SegmentStatus::Failed);
+                    shared.active_workers.fetch_sub(1, Ordering::Relaxed);
+                    return WorkerOutcome::Failed(EngineError::HttpStatus {
+                        status,
+                        url: shared.url.clone(),
+                    });
                 }
-                if !sleep_backoff(attempt, worker_id, &cancel).await {
-                    table.set_status(index_num, SegmentStatus::Paused);
-                    active_workers.fetch_sub(1, Ordering::Relaxed);
+                if !sleep_backoff(attempt, worker_id, &shared.cancel).await {
+                    shared.table.set_status(index_num, SegmentStatus::Paused);
+                    shared.active_workers.fetch_sub(1, Ordering::Relaxed);
                     return WorkerOutcome::Done;
                 }
             }
             SegmentResult::LinkExpired { status, url } => {
-                table.set_status(index_num, SegmentStatus::Paused);
-                active_workers.fetch_sub(1, Ordering::Relaxed);
+                shared.table.set_status(index_num, SegmentStatus::Paused);
+                shared.active_workers.fetch_sub(1, Ordering::Relaxed);
                 return WorkerOutcome::LinkExpired { status, url };
             }
             SegmentResult::Retryable(err) => {
-                table.set_status(index_num, SegmentStatus::Pending);
+                shared.table.set_status(index_num, SegmentStatus::Pending);
                 attempt += 1;
-                if attempt > MAX_SEGMENT_RETRIES {
-                    table.set_status(index_num, SegmentStatus::Failed);
-                    active_workers.fetch_sub(1, Ordering::Relaxed);
+                shared.retry_counter.fetch_add(1, Ordering::Relaxed);
+                if attempt > shared.max_retries {
+                    shared.table.set_status(index_num, SegmentStatus::Failed);
+                    shared.active_workers.fetch_sub(1, Ordering::Relaxed);
                     return WorkerOutcome::Failed(err);
                 }
                 warn!(worker_id, attempt, error = %err, "retrying segment after transient error");
-                if !sleep_backoff(attempt, worker_id, &cancel).await {
-                    table.set_status(index_num, SegmentStatus::Paused);
-                    active_workers.fetch_sub(1, Ordering::Relaxed);
+                if !sleep_backoff(attempt, worker_id, &shared.cancel).await {
+                    shared.table.set_status(index_num, SegmentStatus::Paused);
+                    shared.active_workers.fetch_sub(1, Ordering::Relaxed);
                     return WorkerOutcome::Done;
                 }
             }
             SegmentResult::Fatal(err) => {
-                table.set_status(index_num, SegmentStatus::Failed);
-                active_workers.fetch_sub(1, Ordering::Relaxed);
+                shared.table.set_status(index_num, SegmentStatus::Failed);
+                shared.active_workers.fetch_sub(1, Ordering::Relaxed);
                 return WorkerOutcome::Failed(err);
             }
         }
@@ -497,36 +522,26 @@ enum SegmentResult {
     Fatal(EngineError),
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn download_single_segment(
-    url: &str,
-    client: &Client,
-    base_headers: &HeaderMap,
-    file: &PositionalFile,
-    table: &SegmentTable,
-    index_num: u32,
-    global_limiter: &RateLimiter,
-    download_limiter: &RateLimiter,
-    cancel: &CancellationToken,
-) -> SegmentResult {
-    let Some((start, end)) = table.bounds(index_num) else {
+async fn download_single_segment(shared: &WorkerShared, index_num: u32) -> SegmentResult {
+    let Some((start, end)) = shared.table.bounds(index_num) else {
         return SegmentResult::Completed;
     };
     if start > end {
-        table.set_status(index_num, SegmentStatus::Completed);
+        shared.table.set_status(index_num, SegmentStatus::Completed);
         return SegmentResult::Completed;
     }
 
     let range_header = format!("bytes={start}-{end}");
-    let req_fut = client
-        .get(url)
-        .headers(base_headers.clone())
+    let req_fut = shared
+        .client
+        .get(&shared.url)
+        .headers(shared.base_headers.clone())
         .header(RANGE, range_header)
         .send();
 
     let resp = tokio::select! {
         biased;
-        () = cancel.cancelled() => return SegmentResult::Cancelled,
+        () = shared.cancel.cancelled() => return SegmentResult::Cancelled,
         res = req_fut => match res {
             Ok(r) => r,
             Err(e) => return SegmentResult::Retryable(EngineError::Network(e)),
@@ -557,31 +572,29 @@ async fn download_single_segment(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut window_bytes: u64 = 0;
-    let mut last_tick = Instant::now();
-    let mut ema_speed: f64 = 0.0;
+    let mut speed = SpeedTracker::new(Duration::from_millis(120));
 
     loop {
-        let Some((cur, cur_end)) = table.bounds(index_num) else {
+        let Some((cur, cur_end)) = shared.table.bounds(index_num) else {
             return SegmentResult::Completed;
         };
         if cur > cur_end {
-            table.set_status(index_num, SegmentStatus::Completed);
+            shared.table.set_status(index_num, SegmentStatus::Completed);
             return SegmentResult::Completed;
         }
 
         let next_chunk = tokio::select! {
             biased;
-            () = cancel.cancelled() => return SegmentResult::Cancelled,
+            () = shared.cancel.cancelled() => return SegmentResult::Cancelled,
             item = stream.next() => item,
         };
 
         let Some(chunk_res) = next_chunk else {
-            let Some((after_cur, after_end)) = table.bounds(index_num) else {
+            let Some((after_cur, after_end)) = shared.table.bounds(index_num) else {
                 return SegmentResult::Completed;
             };
             if after_cur > after_end {
-                table.set_status(index_num, SegmentStatus::Completed);
+                shared.table.set_status(index_num, SegmentStatus::Completed);
                 return SegmentResult::Completed;
             }
             return SegmentResult::Retryable(EngineError::Io(std::io::Error::new(
@@ -596,11 +609,11 @@ async fn download_single_segment(
         };
 
         // Re-check bounds right before write in case a peer worker just stole our upper tail.
-        let Some((write_offset, latest_end)) = table.bounds(index_num) else {
+        let Some((write_offset, latest_end)) = shared.table.bounds(index_num) else {
             return SegmentResult::Completed;
         };
         if write_offset > latest_end {
-            table.set_status(index_num, SegmentStatus::Completed);
+            shared.table.set_status(index_num, SegmentStatus::Completed);
             return SegmentResult::Completed;
         }
 
@@ -615,33 +628,18 @@ async fn download_single_segment(
             continue;
         }
 
-        if !global_limiter.acquire(len, cancel).await
-            || !download_limiter.acquire(len, cancel).await
+        if !shared.global_limiter.acquire(len, &shared.cancel).await
+            || !shared.download_limiter.acquire(len, &shared.cancel).await
         {
             return SegmentResult::Cancelled;
         }
 
-        if let Err(err) = file.write_all_at(write_offset, to_write).await {
+        if let Err(err) = shared.file.write_all_at(write_offset, to_write).await {
             return SegmentResult::Fatal(err);
         }
 
-        window_bytes = window_bytes.saturating_add(len as u64);
-        let elapsed = last_tick.elapsed();
-        let speed_bps = if elapsed >= Duration::from_millis(120) {
-            let instant_bps = (window_bytes as f64) / elapsed.as_secs_f64().max(0.001);
-            ema_speed = if ema_speed <= 0.0 {
-                instant_bps
-            } else {
-                SPEED_EMA_ALPHA * instant_bps + (1.0 - SPEED_EMA_ALPHA) * ema_speed
-            };
-            window_bytes = 0;
-            last_tick = Instant::now();
-            ema_speed.round().max(0.0) as u64
-        } else {
-            ema_speed.round().max(0.0) as u64
-        };
-
-        if table.advance(index_num, len as u64, speed_bps) {
+        let bps = speed.record(len as u64).unwrap_or_else(|| speed.current_bps());
+        if shared.table.advance(index_num, len as u64, bps) {
             return SegmentResult::Completed;
         }
     }
@@ -717,7 +715,8 @@ pub async fn run_single_stream(
                     Ok(r) => r,
                     Err(e) => {
                         attempt += 1;
-                        if attempt > MAX_SEGMENT_RETRIES {
+                        record.retry_count = record.retry_count.saturating_add(1);
+                        if attempt > ctx.max_retries {
                             return TransferStop::Failed(EngineError::Network(e));
                         }
                         if !sleep_backoff(attempt, 0, &ctx.cancel).await {
@@ -740,7 +739,8 @@ pub async fn run_single_stream(
         }
         if code >= 500 || code == 429 {
             attempt += 1;
-            if attempt > MAX_SEGMENT_RETRIES {
+            record.retry_count = record.retry_count.saturating_add(1);
+            if attempt > ctx.max_retries {
                 return TransferStop::Failed(EngineError::HttpStatus {
                     status: code,
                     url: response.url().to_string(),
@@ -764,10 +764,8 @@ pub async fn run_single_stream(
         }
 
         let mut stream = response.bytes_stream();
-        let mut window_bytes: u64 = 0;
-        let mut last_tick = Instant::now();
+        let mut speed = SpeedTracker::new(PROGRESS_TICK);
         let mut last_checkpoint = Instant::now();
-        let mut ema_speed: f64 = 0.0;
         let mut stream_err: Option<EngineError> = None;
 
         loop {
@@ -816,17 +814,8 @@ pub async fn run_single_stream(
             }
             let len = chunk.len() as u64;
             downloaded = downloaded.saturating_add(len);
-            window_bytes = window_bytes.saturating_add(len);
 
-            let elapsed = last_tick.elapsed();
-            if elapsed >= PROGRESS_TICK {
-                let instant_bps = (window_bytes as f64) / elapsed.as_secs_f64().max(0.001);
-                ema_speed = if ema_speed <= 0.0 {
-                    instant_bps
-                } else {
-                    SPEED_EMA_ALPHA * instant_bps + (1.0 - SPEED_EMA_ALPHA) * ema_speed
-                };
-                let speed_bps = ema_speed.round().max(0.0) as u64;
+            if let Some(speed_bps) = speed.record(len) {
                 let eta_seconds = compute_eta(downloaded, record.total_bytes, speed_bps);
                 let segs = single_segment_snapshot(
                     downloaded,
@@ -856,15 +845,10 @@ pub async fn run_single_stream(
                         .await;
                     last_checkpoint = Instant::now();
                 }
-
-                window_bytes = 0;
-                last_tick = Instant::now();
             }
         }
 
-        let truncated = record
-            .total_bytes
-            .is_some_and(|total| downloaded < total);
+        let truncated = record.total_bytes.is_some_and(|total| downloaded < total);
 
         if let Some(err) = stream_err.or_else(|| {
             if truncated {
@@ -879,7 +863,8 @@ pub async fn run_single_stream(
             let _ = file.flush().await;
             record.downloaded_bytes = downloaded;
             attempt += 1;
-            if attempt > MAX_SEGMENT_RETRIES || (!record.accepts_ranges && downloaded > 0) {
+            record.retry_count = record.retry_count.saturating_add(1);
+            if attempt > ctx.max_retries || (!record.accepts_ranges && downloaded > 0) {
                 return TransferStop::Failed(err);
             }
             if !sleep_backoff(attempt, 0, &ctx.cancel).await {
@@ -945,7 +930,6 @@ pub fn compute_eta(downloaded: u64, total: Option<u64>, speed_bps: u64) -> Optio
 async fn sleep_backoff(attempt: u32, worker_id: usize, cancel: &CancellationToken) -> bool {
     let exp = 1_u64.checked_shl(attempt.saturating_sub(1).min(5)).unwrap_or(32);
     let base_ms = 120_u64.saturating_mul(exp).min(4_000);
-    // Lightweight jitter without extra RNG dependencies.
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::from(d.subsec_nanos()));

@@ -196,6 +196,13 @@ describe("PhierDL App", () => {
 
   it("supports pause/resume, live speed limits, expired-link refresh, and checksum verification", async () => {
     const user = userEvent.setup();
+    const activeItem = makeRecord({
+      id: "dl-act",
+      filename: "active.bin",
+      status: "downloading",
+      downloadedBytes: 512 * 1024,
+      speedBps: 100 * 1024,
+    });
     const expired = makeRecord({
       id: "dl-exp",
       filename: "signed.iso",
@@ -211,7 +218,16 @@ describe("PhierDL App", () => {
       finalPath: "C:/Downloads/ubuntu.iso",
     });
 
-    mocks.listDownloads.mockResolvedValue([expired, completed]);
+    mocks.listDownloads.mockResolvedValue([activeItem, expired, completed]);
+    mocks.pauseDownload.mockResolvedValue({ ...activeItem, status: "paused" });
+    mocks.resumeDownload.mockResolvedValue({
+      ...activeItem,
+      status: "downloading",
+    });
+    mocks.cancelDownload.mockResolvedValue({
+      ...activeItem,
+      status: "cancelled",
+    });
     mocks.refreshDownloadLink.mockResolvedValue({
       ...expired,
       url: "https://example.com/fresh-signed.iso",
@@ -222,16 +238,39 @@ describe("PhierDL App", () => {
       ...expired,
       speedLimitBps: 500 * 1024,
     });
-    mocks.verifyDownloadChecksum.mockResolvedValue({
-      ...completed,
-      computedChecksumAlgo: "sha256",
-      computedChecksumHex: "a".repeat(64),
-      expectedChecksumAlgo: "sha256",
-      expectedChecksumHex: "a".repeat(64),
-      checksumStatus: "verified",
-    });
+    mocks.verifyDownloadChecksum
+      .mockResolvedValueOnce({
+        ...completed,
+        computedChecksumAlgo: "sha256",
+        computedChecksumHex: "a".repeat(64),
+        expectedChecksumAlgo: "sha256",
+        expectedChecksumHex: "a".repeat(64),
+        checksumStatus: "verified",
+      })
+      .mockResolvedValueOnce({
+        ...completed,
+        computedChecksumAlgo: "sha256",
+        computedChecksumHex: "a".repeat(64),
+        expectedChecksumAlgo: "sha256",
+        expectedChecksumHex: "b".repeat(64),
+        checksumStatus: "mismatch",
+      });
 
     render(<App />);
+
+    // Pause, resume, and cancel controls on active transfer.
+    await user.click(
+      await screen.findByRole("button", { name: /pause active\.bin/i }),
+    );
+    expect(mocks.pauseDownload).toHaveBeenCalledWith("dl-act");
+    await user.click(
+      await screen.findByRole("button", { name: /resume active\.bin/i }),
+    );
+    expect(mocks.resumeDownload).toHaveBeenCalledWith("dl-act");
+    await user.click(
+      await screen.findByRole("button", { name: /cancel active\.bin/i }),
+    );
+    expect(mocks.cancelDownload).toHaveBeenCalledWith("dl-act", true);
 
     // Toggle global speed limit in toolbar.
     const limitInput = await screen.findByLabelText(/global speed limit in kb\/s/i);
@@ -267,7 +306,7 @@ describe("PhierDL App", () => {
       500 * 1024,
     );
 
-    // Switch to completed download and run on-demand checksum verification.
+    // Switch to completed download and run on-demand checksum verification (Verified + Mismatch).
     await user.click(screen.getByText("ubuntu.iso"));
     const expectedInput = within(inspector).getByLabelText(/expected digest/i);
     await user.type(expectedInput, "a".repeat(64));
@@ -276,10 +315,15 @@ describe("PhierDL App", () => {
     await waitFor(() => {
       expect(mocks.verifyDownloadChecksum).toHaveBeenCalledWith(
         "dl-done",
-        "sha256",
+        null,
         "a".repeat(64),
       );
     });
     expect(await within(inspector).findByText("Verified")).toBeInTheDocument();
+
+    await user.clear(expectedInput);
+    await user.type(expectedInput, "b".repeat(64));
+    await user.click(within(inspector).getByRole("button", { name: /^verify$/i }));
+    expect(await within(inspector).findByText("Mismatch")).toBeInTheDocument();
   });
 });

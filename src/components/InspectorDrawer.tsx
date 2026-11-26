@@ -12,12 +12,12 @@ import {
 } from "lucide-react";
 
 import { formatBytes, formatSpeed } from "../lib/format";
+import { parseHeaderLines } from "../lib/headers";
 import type {
   ChecksumAlgorithm,
   DownloadRecord,
   RefreshLinkRequest,
 } from "../types/download";
-import { parseHeaderLines } from "./AddDownloadDialog";
 
 interface InspectorDrawerProps {
   download: DownloadRecord;
@@ -61,8 +61,8 @@ export function InspectorDrawer({
   const [refreshHeaders, setRefreshHeaders] = useState("");
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
-  const [checksumAlgo, setChecksumAlgo] = useState<ChecksumAlgorithm>(
-    download.computedChecksumAlgo ?? download.expectedChecksumAlgo ?? "sha256",
+  const [checksumAlgo, setChecksumAlgo] = useState<ChecksumAlgorithm | "auto">(
+    "auto",
   );
   const [expectedHash, setExpectedHash] = useState(
     download.expectedChecksumHex ?? "",
@@ -79,17 +79,13 @@ export function InspectorDrawer({
     setRefreshUrl(download.url);
     setRefreshError(null);
     setExpectedHash(download.expectedChecksumHex ?? "");
-    setChecksumAlgo(
-      download.computedChecksumAlgo ?? download.expectedChecksumAlgo ?? "sha256",
-    );
+    setChecksumAlgo("auto");
     setChecksumError(null);
   }, [
     download.id,
     download.url,
     download.speedLimitBps,
     download.expectedChecksumHex,
-    download.computedChecksumAlgo,
-    download.expectedChecksumAlgo,
   ]);
 
   const sortedSegments = [...download.segments].sort(
@@ -123,11 +119,18 @@ export function InspectorDrawer({
   async function handleChecksumSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setChecksumError(null);
+    const trimmed = expectedHash.trim();
+    const resolvedAlgo: ChecksumAlgorithm | null =
+      checksumAlgo === "auto"
+        ? trimmed
+          ? null
+          : (download.computedChecksumAlgo ?? "sha256")
+        : checksumAlgo;
     try {
       await onVerifyChecksum(
         download.id,
-        checksumAlgo,
-        expectedHash.trim() ? expectedHash.trim() : null,
+        resolvedAlgo,
+        trimmed ? trimmed : null,
       );
     } catch (err) {
       setChecksumError(err instanceof Error ? err.message : String(err));
@@ -157,7 +160,7 @@ export function InspectorDrawer({
     >
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-hairline)] px-4">
         <div className="min-w-0">
-          <p className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+          <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
             Inspector
           </p>
           <p className="truncate text-[14px] font-medium text-[var(--color-ink)]">
@@ -175,13 +178,27 @@ export function InspectorDrawer({
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto p-4">
+        {download.status === "failed" && download.errorMessage ? (
+          <section
+            role="alert"
+            className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
+          >
+            <p className="text-[14px] font-medium text-[var(--color-error)]">
+              Transfer failed
+            </p>
+            <p className="mt-1 text-[12px] text-[var(--color-body)]">
+              {download.errorMessage}
+            </p>
+          </section>
+        ) : null}
+
         {/* Signature visual anchor: hairline-segmented live chunk progress bar */}
         <section aria-label="Segments">
           <div className="mb-2 flex items-baseline justify-between">
-            <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
               Segments
             </h2>
-            <span className="font-mono-tabular text-[12px] text-[var(--color-body)]">
+            <span className="text-[12px] text-[var(--color-body)]">
               {sortedSegments.length > 0
                 ? `${sortedSegments.length} chunks`
                 : "Single stream"}
@@ -340,7 +357,7 @@ export function InspectorDrawer({
 
         {/* Transfer controls */}
         <section aria-label="Transfer controls" className="space-y-3">
-          <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+          <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
             Controls
           </h2>
           <div className="flex flex-wrap gap-2">
@@ -434,7 +451,7 @@ export function InspectorDrawer({
         {/* Streaming integrity verifier */}
         <section aria-label="Integrity verification" className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
               Integrity
             </h2>
             <span
@@ -497,10 +514,13 @@ export function InspectorDrawer({
                   aria-label="Checksum algorithm"
                   value={checksumAlgo}
                   onChange={(e) =>
-                    setChecksumAlgo(e.target.value as ChecksumAlgorithm)
+                    setChecksumAlgo(
+                      e.target.value as ChecksumAlgorithm | "auto",
+                    )
                   }
                   className="h-9 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[14px] text-[var(--color-ink)]"
                 >
+                  <option value="auto">Auto</option>
                   <option value="sha256">SHA-256</option>
                   <option value="sha512">SHA-512</option>
                   <option value="md5">MD5</option>
@@ -529,7 +549,7 @@ export function InspectorDrawer({
 
         {/* Metadata */}
         <section aria-label="Details" className="space-y-2">
-          <h2 className="font-mono-tabular text-[12px] font-medium text-[var(--color-mute)]">
+          <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
             Details
           </h2>
           <dl className="space-y-2 text-[12px]">
@@ -547,7 +567,7 @@ export function InspectorDrawer({
             </div>
             <div className="flex justify-between">
               <dt className="text-[var(--color-mute)]">Range support</dt>
-              <dd className="font-mono-tabular text-[var(--color-ink)]">
+              <dd className="text-[var(--color-ink)]">
                 {download.acceptsRanges ? "Yes" : "No"}
               </dd>
             </div>

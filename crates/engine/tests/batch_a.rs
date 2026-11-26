@@ -540,15 +540,59 @@ async fn enters_needs_refresh_on_403_and_resumes_after_link_swap() {
 }
 
 #[tokio::test]
+async fn single_stream_fallback_when_accept_ranges_absent() {
+    let payload = Arc::new(deterministic_payload(2_200_000));
+    let p_route = Arc::clone(&payload);
+
+    let app = Router::new().route(
+        "/no-range.bin",
+        get(move || {
+            let data = p_route.as_ref().clone();
+            async move { (StatusCode::OK, data) }
+        }),
+    );
+
+    let base_url = start_server(app).await;
+    let temp = TempDir::new().unwrap();
+    let dl_dir = temp.path().join("downloads");
+    let engine = DownloadEngine::open(EngineConfig {
+        db_path: temp.path().join("phierdl.db"),
+        default_download_dir: dl_dir.clone(),
+    })
+    .await
+    .unwrap();
+
+    let mut events = engine.subscribe();
+    let added = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/no-range.bin"),
+            max_connections: Some(8),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let ev = wait_for_status(&mut events, &added.id, &[DownloadStatus::Completed, DownloadStatus::Failed]).await;
+    let completed = match ev {
+        EngineEvent::Completed { download } => download,
+        other => panic!("expected Completed, got {other:?}"),
+    };
+    assert!(!completed.accepts_ranges);
+    assert_eq!(completed.segments.len(), 1);
+    assert_eq!(std::fs::read(dl_dir.join("no-range.bin")).unwrap(), *payload);
+}
+
+#[tokio::test]
 async fn enforces_global_speed_limit_and_persists_setting() {
-    let payload = Arc::new(deterministic_payload(256 * 1024)); // 256 KiB
+    // 64 KiB chunks intentionally exceed the ~15 KiB burst window to prove zero token-bucket livelock.
+    let payload = Arc::new(deterministic_payload(256 * 1024));
     let p_route = Arc::clone(&payload);
 
     let app = Router::new().route(
         "/throttled.bin",
         get(move || {
             let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
-                p_route.chunks(16 * 1024).map(|c| Ok(c.to_vec())).collect();
+                p_route.chunks(64 * 1024).map(|c| Ok(c.to_vec())).collect();
             async move { Body::from_stream(stream::iter(chunks)) }
         }),
     );
@@ -565,8 +609,8 @@ async fn enforces_global_speed_limit_and_persists_setting() {
     .await
     .unwrap();
 
-    // Limit to 180 KiB/s -> 256 KiB should take >= ~1.0s (accounting for 18 KiB initial burst).
-    engine.set_global_speed_limit(true, 180 * 1024).await.unwrap();
+    // Global cap: 150 KiB/s -> 256 KiB should take >= ~1.1s.
+    engine.set_global_speed_limit(true, 150 * 1024).await.unwrap();
     let mut events = engine.subscribe();
 
     let started = Instant::now();
@@ -582,10 +626,31 @@ async fn enforces_global_speed_limit_and_persists_setting() {
     let elapsed = started.elapsed();
     assert!(matches!(ev, EngineEvent::Completed { .. }));
     assert!(
-        elapsed >= Duration::from_millis(850),
+        elapsed >= Duration::from_millis(900),
         "rate limiter should throttle transfer; elapsed={elapsed:?}"
     );
 
+    // Disable global limit and verify per-download cap throttles independently.
+    engine.set_global_speed_limit(false, 150 * 1024).await.unwrap();
+    let started_dl = Instant::now();
+    let dl_capped = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/throttled.bin"),
+            filename: Some("per-dl.bin".to_string()),
+            speed_limit_bps: Some(150 * 1024),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ev2 = wait_for_status(&mut events, &dl_capped.id, &[DownloadStatus::Completed, DownloadStatus::Failed]).await;
+    assert!(matches!(ev2, EngineEvent::Completed { .. }));
+    assert!(
+        started_dl.elapsed() >= Duration::from_millis(900),
+        "per-download speed cap should throttle transfer"
+    );
+
+    // Re-enable global limit and verify SQLite persistence across restart.
+    engine.set_global_speed_limit(true, 180 * 1024).await.unwrap();
     drop(engine);
     let reopened = DownloadEngine::open(EngineConfig {
         db_path,
@@ -604,12 +669,15 @@ async fn verifies_checksums_auto_and_on_demand_across_all_algorithms() {
     let sha256_bytes = Sha256::digest(&*payload);
     let sha256_hex = hex_of(&sha256_bytes);
     let sha512_hex = hex_of(&Sha512::digest(&*payload));
-    let md5_hex = hex_of(&Md5::digest(&*payload));
+    let md5_bytes = Md5::digest(&*payload);
+    let md5_hex = hex_of(&md5_bytes);
     let sha1_hex = hex_of(&Sha1::digest(&*payload));
     let digest_b64 = base64::engine::general_purpose::STANDARD.encode(sha256_bytes);
+    let md5_b64 = base64::engine::general_purpose::STANDARD.encode(md5_bytes);
 
     let p1 = Arc::clone(&payload);
     let p2 = Arc::clone(&payload);
+    let p3 = Arc::clone(&payload);
     let d_hdr = format!("sha-256={digest_b64}");
 
     let app = Router::new()
@@ -629,6 +697,19 @@ async fn verifies_checksums_auto_and_on_demand_across_all_algorithms() {
                     let mut resp = (StatusCode::OK, data).into_response();
                     resp.headers_mut()
                         .insert("digest", HeaderValue::from_str(&hdr).unwrap());
+                    resp
+                }
+            }),
+        )
+        .route(
+            "/with-md5.bin",
+            get(move || {
+                let data = p3.as_ref().clone();
+                let hdr = md5_b64.clone();
+                async move {
+                    let mut resp = (StatusCode::OK, data).into_response();
+                    resp.headers_mut()
+                        .insert("content-md5", HeaderValue::from_str(&hdr).unwrap());
                     resp
                 }
             }),
@@ -696,7 +777,25 @@ async fn verifies_checksums_auto_and_on_demand_across_all_algorithms() {
         panic!("expected Completed");
     }
 
-    // 4. On-demand verification across SHA-512, MD5, and SHA-1.
+    // 3b. Server Content-MD5 header auto-verification + SQLite persistence.
+    let md5_dl = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/with-md5.bin"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ev = wait_for_status(&mut events, &md5_dl.id, &[DownloadStatus::Completed]).await;
+    if let EngineEvent::Completed { download } = ev {
+        assert_eq!(download.checksum_status, ChecksumStatus::Verified);
+        assert_eq!(download.expected_checksum_algo, Some(ChecksumAlgorithm::Md5));
+    } else {
+        panic!("expected Completed");
+    }
+    let persisted_md5 = engine.get_download(&md5_dl.id).await.unwrap();
+    assert_eq!(persisted_md5.checksum_status, ChecksumStatus::Verified);
+
+    // 4. On-demand verification across SHA-512, MD5, and SHA-1 (matching + mismatching).
     for (algo, expected) in [
         (ChecksumAlgorithm::Sha512, sha512_hex),
         (ChecksumAlgorithm::Md5, md5_hex),
@@ -709,5 +808,11 @@ async fn verifies_checksums_auto_and_on_demand_across_all_algorithms() {
         assert_eq!(verified.checksum_status, ChecksumStatus::Verified);
         assert_eq!(verified.computed_checksum_algo, Some(algo));
         assert_eq!(verified.computed_checksum_hex.as_deref(), Some(expected.as_str()));
+
+        let mismatched = engine
+            .verify_checksum(&ok_dl.id, Some(algo), Some("f".repeat(algo.hex_len())))
+            .await
+            .unwrap();
+        assert_eq!(mismatched.checksum_status, ChecksumStatus::Mismatch);
     }
 }

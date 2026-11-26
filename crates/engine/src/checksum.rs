@@ -104,54 +104,25 @@ pub async fn compute_file_checksum(
     }
 
     let mut file = File::open(path).await?;
-    let mut buf = vec![0_u8; HASH_BUFFER_SIZE];
-
     match algo {
-        ChecksumAlgorithm::Sha256 => {
-            let mut hasher = Sha256::new();
-            loop {
-                let n = file.read(&mut buf).await?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-            }
-            Ok(bytes_to_hex(&hasher.finalize()))
-        }
-        ChecksumAlgorithm::Sha512 => {
-            let mut hasher = Sha512::new();
-            loop {
-                let n = file.read(&mut buf).await?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-            }
-            Ok(bytes_to_hex(&hasher.finalize()))
-        }
-        ChecksumAlgorithm::Md5 => {
-            let mut hasher = Md5::new();
-            loop {
-                let n = file.read(&mut buf).await?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-            }
-            Ok(bytes_to_hex(&hasher.finalize()))
-        }
-        ChecksumAlgorithm::Sha1 => {
-            let mut hasher = Sha1::new();
-            loop {
-                let n = file.read(&mut buf).await?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-            }
-            Ok(bytes_to_hex(&hasher.finalize()))
-        }
+        ChecksumAlgorithm::Sha256 => hash_file::<Sha256>(&mut file).await,
+        ChecksumAlgorithm::Sha512 => hash_file::<Sha512>(&mut file).await,
+        ChecksumAlgorithm::Md5 => hash_file::<Md5>(&mut file).await,
+        ChecksumAlgorithm::Sha1 => hash_file::<Sha1>(&mut file).await,
     }
+}
+
+async fn hash_file<D: Digest>(file: &mut File) -> Result<String, EngineError> {
+    let mut hasher = D::new();
+    let mut buf = vec![0_u8; HASH_BUFFER_SIZE];
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(bytes_to_hex(&hasher.finalize()))
 }
 
 fn bytes_to_hex(bytes: &[u8]) -> String {
