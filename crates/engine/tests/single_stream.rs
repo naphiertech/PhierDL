@@ -1,0 +1,262 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::header::{ACCEPT_RANGES, CONTENT_DISPOSITION, ETAG, LAST_MODIFIED};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Redirect};
+use axum::routing::get;
+use futures_util::stream;
+use phierdl_engine::{
+    AddDownloadRequest, DownloadEngine, DownloadStatus, EngineConfig, EngineEvent,
+};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+async fn start_test_server(app: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local test server");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+async fn wait_for_terminal_event(
+    rx: &mut tokio::sync::broadcast::Receiver<EngineEvent>,
+    id: &str,
+) -> EngineEvent {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await {
+                Ok(EngineEvent::Completed { download }) if download.id == id => {
+                    return EngineEvent::Completed { download };
+                }
+                Ok(EngineEvent::StatusChanged {
+                    id: eid,
+                    status: DownloadStatus::Failed,
+                    error_message,
+                    download,
+                }) if eid == id => {
+                    return EngineEvent::StatusChanged {
+                        id: eid,
+                        status: DownloadStatus::Failed,
+                        error_message,
+                        download,
+                    };
+                }
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("event channel closed unexpectedly: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for terminal download event")
+}
+
+#[tokio::test]
+async fn downloads_known_length_file_with_content_disposition_and_headers() {
+    let payload = vec![0xAB_u8; 64 * 1024];
+    let payload_for_route = payload.clone();
+
+    let app = Router::new().route(
+        "/redirect",
+        get(|| async { Redirect::temporary("/asset") }),
+    ).route(
+        "/asset",
+        get(move |headers: HeaderMap| {
+            let body = payload_for_route.clone();
+            async move {
+                let token = headers
+                    .get("x-phierdl-test")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if token != "secret-123" {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                let mut resp = (StatusCode::OK, body).into_response();
+                resp.headers_mut().insert(
+                    CONTENT_DISPOSITION,
+                    HeaderValue::from_static("attachment; filename=\"archive.bin\""),
+                );
+                resp.headers_mut()
+                    .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                resp.headers_mut()
+                    .insert(ETAG, HeaderValue::from_static("\"etag-v1\""));
+                resp.headers_mut().insert(
+                    LAST_MODIFIED,
+                    HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
+                );
+                resp
+            }
+        }),
+    );
+
+    let base_url = start_test_server(app).await;
+    let temp = TempDir::new().expect("temp dir");
+    let db_path = temp.path().join("phierdl.db");
+    let download_dir = temp.path().join("downloads");
+
+    let engine = DownloadEngine::open(EngineConfig {
+        db_path: db_path.clone(),
+        default_download_dir: download_dir.clone(),
+    })
+    .await
+    .expect("open engine");
+
+    let mut events = engine.subscribe();
+
+    let mut headers = BTreeMap::new();
+    headers.insert("X-PhierDL-Test".to_string(), "secret-123".to_string());
+
+    let added = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/redirect"),
+            filename: None,
+            destination_dir: None,
+            headers,
+        })
+        .await
+        .expect("add download");
+
+    let event = wait_for_terminal_event(&mut events, &added.id).await;
+    let completed = match event {
+        EngineEvent::Completed { download } => download,
+        other => panic!("expected Completed event, got {other:?}"),
+    };
+
+    assert_eq!(completed.status, DownloadStatus::Completed);
+    assert_eq!(completed.filename, "archive.bin");
+    assert_eq!(completed.final_url.as_deref(), Some(format!("{base_url}/asset").as_str()));
+    assert_eq!(completed.total_bytes, Some(payload.len() as u64));
+    assert_eq!(completed.downloaded_bytes, payload.len() as u64);
+    assert!(completed.accepts_ranges);
+    assert_eq!(completed.etag.as_deref(), Some("\"etag-v1\""));
+    assert_eq!(
+        completed.last_modified.as_deref(),
+        Some("Wed, 21 Oct 2026 07:28:00 GMT")
+    );
+
+    let final_path = download_dir.join("archive.bin");
+    assert!(final_path.exists(), "final file must exist");
+    assert!(
+        !download_dir.join("archive.bin.phierdl.part").exists(),
+        "temp part file must be atomically renamed away"
+    );
+    let written = std::fs::read(&final_path).expect("read downloaded file");
+    assert_eq!(written, payload);
+
+    // Verify persistence across engine restart
+    drop(engine);
+    let reopened = DownloadEngine::open(EngineConfig {
+        db_path,
+        default_download_dir: download_dir,
+    })
+    .await
+    .expect("reopen engine");
+
+    let persisted = reopened.get_download(&added.id).await.expect("get download");
+    assert_eq!(persisted.status, DownloadStatus::Completed);
+    assert_eq!(persisted.filename, "archive.bin");
+    assert_eq!(persisted.downloaded_bytes, payload.len() as u64);
+}
+
+#[tokio::test]
+async fn downloads_chunked_stream_with_unknown_content_length() {
+    let chunks: Vec<Vec<u8>> = vec![
+        b"hello ".to_vec(),
+        b"phierdl ".to_vec(),
+        b"world".to_vec(),
+    ];
+
+    let app = Router::new().route(
+        "/stream/notes.txt",
+        get(move || {
+            let stream_chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                chunks.clone().into_iter().map(Ok).collect();
+            async move { Body::from_stream(stream::iter(stream_chunks)) }
+        }),
+    );
+
+    let base_url = start_test_server(app).await;
+    let temp = TempDir::new().expect("temp dir");
+    let engine = DownloadEngine::open(EngineConfig {
+        db_path: temp.path().join("phierdl.db"),
+        default_download_dir: temp.path().join("downloads"),
+    })
+    .await
+    .expect("open engine");
+
+    let mut events = engine.subscribe();
+    let added = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/stream/notes.txt"),
+            ..Default::default()
+        })
+        .await
+        .expect("add download");
+
+    let event = wait_for_terminal_event(&mut events, &added.id).await;
+    let completed = match event {
+        EngineEvent::Completed { download } => download,
+        other => panic!("expected Completed event, got {other:?}"),
+    };
+
+    assert_eq!(completed.filename, "notes.txt");
+    assert_eq!(completed.downloaded_bytes, 19);
+    let written = std::fs::read(temp.path().join("downloads").join("notes.txt")).expect("read file");
+    assert_eq!(written, b"hello phierdl world");
+}
+
+#[tokio::test]
+async fn rejects_non_http_urls_and_marks_404_as_failed() {
+    let app = Router::new().route("/missing", get(|| async { StatusCode::NOT_FOUND }));
+    let base_url = start_test_server(app).await;
+    let temp = TempDir::new().expect("temp dir");
+
+    let engine = DownloadEngine::open(EngineConfig {
+        db_path: temp.path().join("phierdl.db"),
+        default_download_dir: temp.path().join("downloads"),
+    })
+    .await
+    .expect("open engine");
+
+    let invalid = engine
+        .add_download(AddDownloadRequest {
+            url: "ftp://example.com/file.bin".to_string(),
+            ..Default::default()
+        })
+        .await;
+    assert!(invalid.is_err(), "non-HTTP(S) schemes must be rejected");
+
+    let mut events = engine.subscribe();
+    let added = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/missing"),
+            ..Default::default()
+        })
+        .await
+        .expect("enqueue 404 url");
+
+    let event = wait_for_terminal_event(&mut events, &added.id).await;
+    match event {
+        EngineEvent::StatusChanged {
+            status,
+            error_message,
+            ..
+        } => {
+            assert_eq!(status, DownloadStatus::Failed);
+            assert!(
+                error_message.as_deref().unwrap_or("").contains("404"),
+                "error message should mention HTTP 404"
+            );
+        }
+        other => panic!("expected Failed status event, got {other:?}"),
+    }
+}

@@ -1,0 +1,35 @@
+/* Geist monochrome design tokens derived directly from DESIGN.md */
+:root {
+  --color-canvas: #fafafa;
+  --color-surface: #ffffff;
+  --color-inset: #f2f2f2;
+  --color-hairline: #ebebeb;
+
+  --color-ink: #171717;
+  --color-body: #4d4d4d;
+  --color-mute: #8f8f8f;
+  --color-faint: #a1a1a1;
+
+  --color-primary: #171717;
+  --color-on-primary: #ffffff;
+
+  --color-accent: #171717;
+  --color-on-accent: #ffffff;
+  --color-focus: #0070f3;
+
+  --color-error: #ee0000;
+  --color-error-deep: #c50000;
+  --color-warning: #f5a623;
+  --color-warning-deep: #ab570a;
+
+  --font-sans: "Geist Variable", "Geist", Inter, Arial, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-full: 9999px;
+
+  --shadow-whisper: 0px 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-floating: 0px 2px 2px rgba(0, 0, 0, 0.04), 0px 8px 16px -4px rgba(0, 0, 0, 0.08);
+}
