@@ -48,6 +48,12 @@ pub enum EngineError {
     #[error("file missing on disk: {0}")]
     FileMissing(String),
 
+    #[error("media tool missing: {0}")]
+    ToolMissing(String),
+
+    #[error("media tool error: {0}")]
+    MediaTool(String),
+
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),
 

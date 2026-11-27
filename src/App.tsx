@@ -20,7 +20,9 @@ import {
   deleteQueue,
   getDefaultDownloadDir,
   getGlobalSpeedLimit,
+  getMediaToolsStatus,
   getSettings,
+  installMediaTool,
   listCategories,
   listDownloads,
   listQueues,
@@ -31,6 +33,7 @@ import {
   pauseDownload,
   pauseQueue,
   pickFolder,
+  probeMediaUrl,
   queryDownloads,
   refreshDownloadLink,
   regenerateLoopbackToken,
@@ -53,6 +56,7 @@ import {
   updateSettings,
   verifyDownloadChecksum,
 } from "./lib/ipc";
+import { isLikelyMediaUrl } from "./lib/media";
 import { applyThemeAndAccent } from "./lib/theme";
 import type {
   AddDownloadRequest,
@@ -64,6 +68,8 @@ import type {
   DownloadRecord,
   EngineEvent,
   GlobalSpeedLimit,
+  MediaToolKind,
+  MediaToolsStatus,
   QueueRecord,
   RefreshLinkRequest,
   UpdateCategoryRequest,
@@ -201,6 +207,7 @@ export default function App() {
   const [queues, setQueues] = useState<QueueRecord[]>([DEFAULT_QUEUE]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [mediaTools, setMediaTools] = useState<MediaToolsStatus | null>(null);
   const [globalLimit, setGlobalLimit] = useState<GlobalSpeedLimit>({
     enabled: false,
     limitBps: 0,
@@ -367,6 +374,12 @@ export default function App() {
     void getGlobalSpeedLimit()
       .then((limit) => {
         if (active) setGlobalLimit(limit);
+      })
+      .catch(() => {});
+
+    void getMediaToolsStatus()
+      .then((status) => {
+        if (active) setMediaTools(status);
       })
       .catch(() => {});
 
@@ -807,10 +820,28 @@ export default function App() {
     setSettings(saved);
   }
 
+  async function handleRefreshMediaTools() {
+    const status = await getMediaToolsStatus();
+    setMediaTools(status);
+  }
+
+  async function handleInstallMediaTool(
+    tool: MediaToolKind,
+  ): Promise<MediaToolsStatus> {
+    const status = await installMediaTool(tool);
+    setMediaTools(status);
+    return status;
+  }
+
   async function handleAcceptClipboardUrl() {
     if (!clipboardUrl) return;
     const urlToAdd = clipboardUrl;
     setClipboardUrl(null);
+    if (isLikelyMediaUrl(urlToAdd)) {
+      setAddInitialUrl(urlToAdd);
+      setAddOpen(true);
+      return;
+    }
     try {
       await handleAddDownload({
         url: urlToAdd,
@@ -976,9 +1007,12 @@ export default function App() {
           <SettingsView
             settings={settings}
             categories={categories}
+            mediaTools={mediaTools}
             onSaveSettings={handleSaveSettings}
             onRegenerateToken={handleRegenerateToken}
             onTestSound={testNotificationSound}
+            onRefreshMediaTools={handleRefreshMediaTools}
+            onInstallMediaTool={handleInstallMediaTool}
             onSaveCategory={handleSaveCategory}
             onPickFolder={pickFolder}
           />
@@ -1073,6 +1107,8 @@ export default function App() {
             });
           }}
           onPickFolder={pickFolder}
+          onProbeMedia={probeMediaUrl}
+          onInstallMediaTool={handleInstallMediaTool}
           onSubmit={handleAddDownload}
         />
       ) : null}

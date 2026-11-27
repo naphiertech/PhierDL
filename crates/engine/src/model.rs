@@ -414,6 +414,235 @@ pub struct DownloadFilter {
     pub search: Option<String>,
 }
 
+/// Transfer mechanism used by a download item (`http` direct multi-segment vs `media` via `yt-dlp`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadKind {
+    #[default]
+    Http,
+    Media,
+}
+
+impl DownloadKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Media => "media",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "http" => Some(Self::Http),
+            "media" => Some(Self::Media),
+            _ => None,
+        }
+    }
+}
+
+/// Quality/container presets supported by PhierDL's managed `yt-dlp` runner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaFormatPreset {
+    #[default]
+    BestMp4,
+    Video1080p,
+    Video720p,
+    Video480p,
+    AudioMp3,
+    AudioM4a,
+}
+
+impl MediaFormatPreset {
+    pub const ALL: [Self; 6] = [
+        Self::BestMp4,
+        Self::Video1080p,
+        Self::Video720p,
+        Self::Video480p,
+        Self::AudioMp3,
+        Self::AudioM4a,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BestMp4 => "best_mp4",
+            Self::Video1080p => "video_1080p",
+            Self::Video720p => "video_720p",
+            Self::Video480p => "video_480p",
+            Self::AudioMp3 => "audio_mp3",
+            Self::AudioM4a => "audio_m4a",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "best_mp4" => Some(Self::BestMp4),
+            "video_1080p" => Some(Self::Video1080p),
+            "video_720p" => Some(Self::Video720p),
+            "video_480p" => Some(Self::Video480p),
+            "audio_mp3" => Some(Self::AudioMp3),
+            "audio_m4a" => Some(Self::AudioM4a),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BestMp4 => "Best Video (MP4)",
+            Self::Video1080p => "1080p (MP4)",
+            Self::Video720p => "720p (MP4)",
+            Self::Video480p => "480p (MP4)",
+            Self::AudioMp3 => "Audio Only (MP3)",
+            Self::AudioM4a => "Audio Only (M4A)",
+        }
+    }
+
+    pub const fn resolution_label(self) -> Option<&'static str> {
+        match self {
+            Self::BestMp4 => Some("Best"),
+            Self::Video1080p => Some("1080p"),
+            Self::Video720p => Some("720p"),
+            Self::Video480p => Some("480p"),
+            Self::AudioMp3 | Self::AudioM4a => None,
+        }
+    }
+
+    pub const fn max_height(self) -> Option<u32> {
+        match self {
+            Self::Video1080p => Some(1080),
+            Self::Video720p => Some(720),
+            Self::Video480p => Some(480),
+            Self::BestMp4 | Self::AudioMp3 | Self::AudioM4a => None,
+        }
+    }
+
+    pub const fn is_audio_only(self) -> bool {
+        matches!(self, Self::AudioMp3 | Self::AudioM4a)
+    }
+
+    pub const fn output_ext(self) -> &'static str {
+        match self {
+            Self::BestMp4 | Self::Video1080p | Self::Video720p | Self::Video480p => "mp4",
+            Self::AudioMp3 => "mp3",
+            Self::AudioM4a => "m4a",
+        }
+    }
+
+    pub const fn format_selector(self) -> &'static str {
+        match self {
+            Self::BestMp4 => "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+            Self::Video1080p => {
+                "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]"
+            }
+            Self::Video720p => {
+                "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]"
+            }
+            Self::Video480p => {
+                "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]"
+            }
+            Self::AudioMp3 | Self::AudioM4a => "bestaudio/best",
+        }
+    }
+}
+
+/// External sidecar tools managed or detected by PhierDL for media-site downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaToolKind {
+    YtDlp,
+    Ffmpeg,
+}
+
+impl MediaToolKind {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::YtDlp => "yt-dlp",
+            Self::Ffmpeg => "ffmpeg",
+        }
+    }
+
+    pub const fn executable_name(self) -> &'static str {
+        #[cfg(target_os = "windows")]
+        match self {
+            Self::YtDlp => "yt-dlp.exe",
+            Self::Ffmpeg => "ffmpeg.exe",
+        }
+        #[cfg(not(target_os = "windows"))]
+        match self {
+            Self::YtDlp => "yt-dlp",
+            Self::Ffmpeg => "ffmpeg",
+        }
+    }
+}
+
+/// Where a resolved media tool binary was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSource {
+    Managed,
+    System,
+    Missing,
+}
+
+/// Detection status for a single media tool (`yt-dlp` or `ffmpeg`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaToolInfo {
+    pub tool: MediaToolKind,
+    pub installed: bool,
+    pub source: ToolSource,
+    pub path: Option<String>,
+    pub version: Option<String>,
+}
+
+/// Combined status snapshot of managed/system media tools.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaToolsStatus {
+    pub managed_bin_dir: String,
+    pub yt_dlp: MediaToolInfo,
+    pub ffmpeg: MediaToolInfo,
+}
+
+/// One selectable format preset returned by media URL probing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaFormatOption {
+    pub preset: MediaFormatPreset,
+    pub label: String,
+    pub resolution: Option<String>,
+    pub ext: String,
+    pub audio_only: bool,
+    pub filesize_approx: Option<u64>,
+}
+
+/// Probed metadata and selectable quality presets for a video/audio page URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProbeResult {
+    pub url: String,
+    pub title: String,
+    pub uploader: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub thumbnail: Option<String>,
+    pub is_playlist: bool,
+    pub playlist_count: Option<u32>,
+    pub formats: Vec<MediaFormatOption>,
+}
+
+/// Injectable tool resolution and download mirror configuration (enables offline testing).
+#[derive(Debug, Clone, Default)]
+pub struct ToolConfig {
+    pub managed_bin_dir: Option<PathBuf>,
+    pub yt_dlp_override_path: Option<PathBuf>,
+    pub ffmpeg_override_path: Option<PathBuf>,
+    pub search_system_path: Option<bool>,
+    /// Optional explicit system PATH directories (replaces reading host `PATH` in tests).
+    pub system_path_dirs: Option<Vec<PathBuf>>,
+    pub yt_dlp_download_url: Option<String>,
+    pub ffmpeg_download_url: Option<String>,
+}
+
 /// Configuration used to initialize a [`crate::DownloadEngine`].
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -421,7 +650,7 @@ pub struct EngineConfig {
     pub default_download_dir: PathBuf,
 }
 
-/// Parameters for enqueuing a new HTTP/HTTPS download.
+/// Parameters for enqueuing a new HTTP/HTTPS or media (`yt-dlp`) download.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDownloadRequest {
@@ -437,6 +666,12 @@ pub struct AddDownloadRequest {
     pub queue_id: Option<String>,
     pub category_id: Option<String>,
     pub duplicate_policy: Option<DuplicatePolicy>,
+    #[serde(default)]
+    pub kind: DownloadKind,
+    pub media_format: Option<MediaFormatPreset>,
+    pub media_format_label: Option<String>,
+    #[serde(default)]
+    pub media_playlist: bool,
 }
 
 /// Updated URL and/or request headers used to resume a `NeedsRefresh` download.
@@ -502,6 +737,12 @@ pub struct DownloadRecord {
     pub retry_count: u32,
     pub segments: Vec<SegmentRecord>,
     pub file_missing: bool,
+    #[serde(default)]
+    pub kind: DownloadKind,
+    pub media_format: Option<MediaFormatPreset>,
+    pub media_format_label: Option<String>,
+    #[serde(default)]
+    pub media_playlist: bool,
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,

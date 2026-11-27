@@ -144,7 +144,7 @@ chrome.runtime.onInstalled.addListener(() => {
       {
         id: CONTEXT_MENU_ID,
         title: "Download with PhierDL",
-        contexts: ["link", "image", "video", "audio"],
+        contexts: ["link", "image", "video", "audio", "page"],
       },
       () => {
         void chrome.runtime.lastError;
@@ -155,9 +155,12 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
-    const targetUrl = info.linkUrl || info.srcUrl;
-    if (info.menuItemId !== CONTEXT_MENU_ID || !targetUrl) return;
-    if (!isHttpUrl(targetUrl)) return;
+    if (info.menuItemId !== CONTEXT_MENU_ID) return;
+    // Prefer linkUrl, then an HTTP(S) srcUrl (skipping YouTube blob: video src),
+    // falling back to the active page/tab URL so right-clicking a YouTube video or watch page works.
+    const candidates = [info.linkUrl, info.srcUrl, info.pageUrl, tab?.url];
+    const targetUrl = candidates.find((u) => isHttpUrl(u));
+    if (!targetUrl) return;
     const config = await getConfig();
     await handoffToPhierDL({
       url: targetUrl,

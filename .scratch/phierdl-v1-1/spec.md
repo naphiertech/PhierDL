@@ -1,6 +1,6 @@
 # PhierDL v1.1 — Seamless Browser Interception, Media Site Downloads, Native Toast Identity & Notification Sounds
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

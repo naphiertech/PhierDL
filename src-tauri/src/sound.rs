@@ -265,7 +265,7 @@ fn encode_pcm_wav(samples: &[i16]) -> Vec<u8> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use phierdl_engine::{ChecksumStatus, DownloadRecord};
+    use phierdl_engine::{ChecksumStatus, DownloadKind, DownloadRecord};
 
     use super::*;
 
@@ -301,6 +301,10 @@ mod tests {
             retry_count: 0,
             segments: Vec::new(),
             file_missing: false,
+            kind: DownloadKind::Http,
+            media_format: None,
+            media_format_label: None,
+            media_playlist: false,
             created_at: "2026-11-27T00:00:00Z".to_string(),
             updated_at: "2026-11-27T00:00:00Z".to_string(),
             completed_at: None,

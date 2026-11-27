@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => ({
   updateSettings: vi.fn(),
   regenerateLoopbackToken: vi.fn(),
   testNotificationSound: vi.fn(),
+  getMediaToolsStatus: vi.fn(),
+  installMediaTool: vi.fn(),
+  probeMediaUrl: vi.fn(),
   listQueues: vi.fn(),
   createQueue: vi.fn(),
   updateQueue: vi.fn(),
@@ -81,6 +84,9 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     updateSettings: mocks.updateSettings,
     regenerateLoopbackToken: mocks.regenerateLoopbackToken,
     testNotificationSound: mocks.testNotificationSound,
+    getMediaToolsStatus: mocks.getMediaToolsStatus,
+    installMediaTool: mocks.installMediaTool,
+    probeMediaUrl: mocks.probeMediaUrl,
     listQueues: mocks.listQueues,
     createQueue: mocks.createQueue,
     updateQueue: mocks.updateQueue,
@@ -223,6 +229,75 @@ describe("PhierDL App", () => {
         "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
     });
     mocks.testNotificationSound.mockResolvedValue(undefined);
+    mocks.getMediaToolsStatus.mockResolvedValue({
+      managedBinDir: "C:/Users/Test/AppData/Local/PhierDL/bin",
+      ytDlp: {
+        tool: "yt_dlp",
+        installed: false,
+        source: "missing",
+        path: null,
+        version: null,
+      },
+      ffmpeg: {
+        tool: "ffmpeg",
+        installed: true,
+        source: "system",
+        path: "C:/WinGet/ffmpeg.exe",
+        version: "9.0.2",
+      },
+    });
+    mocks.installMediaTool.mockResolvedValue({
+      managedBinDir: "C:/Users/Test/AppData/Local/PhierDL/bin",
+      ytDlp: {
+        tool: "yt_dlp",
+        installed: true,
+        source: "managed",
+        path: "C:/Users/Test/AppData/Local/PhierDL/bin/yt-dlp.exe",
+        version: "2026.11.27",
+      },
+      ffmpeg: {
+        tool: "ffmpeg",
+        installed: true,
+        source: "system",
+        path: "C:/WinGet/ffmpeg.exe",
+        version: "9.0.2",
+      },
+    });
+    mocks.probeMediaUrl.mockResolvedValue({
+      url: "https://www.youtube.com/watch?v=demo123&list=PLxyz",
+      title: "Building PhierDL in Rust",
+      uploader: "NaphierTech",
+      durationSeconds: 185,
+      thumbnail: null,
+      isPlaylist: true,
+      playlistCount: 4,
+      formats: [
+        {
+          preset: "best_mp4",
+          label: "Best Video (MP4)",
+          resolution: "Best",
+          ext: "mp4",
+          audioOnly: false,
+          filesizeApprox: 24 * 1024 * 1024,
+        },
+        {
+          preset: "video_720p",
+          label: "720p (MP4)",
+          resolution: "720p",
+          ext: "mp4",
+          audioOnly: false,
+          filesizeApprox: 12 * 1024 * 1024,
+        },
+        {
+          preset: "audio_mp3",
+          label: "Audio Only (MP3)",
+          resolution: null,
+          ext: "mp3",
+          audioOnly: true,
+          filesizeApprox: 3 * 1024 * 1024,
+        },
+      ],
+    });
     mocks.listQueues.mockResolvedValue([...DEFAULT_QUEUES]);
     mocks.listCategories.mockResolvedValue([...DEFAULT_CATEGORIES]);
     mocks.getGlobalSpeedLimit.mockResolvedValue({
@@ -1095,5 +1170,191 @@ describe("PhierDL App", () => {
         }),
       );
     });
+  });
+
+  it("displays Settings Media tools status and installs/updates yt-dlp and ffmpeg", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+    const mediaSection = screen.getByRole("region", { name: /media tools/i });
+    expect(within(mediaSection).getByText("Missing")).toBeInTheDocument();
+    expect(within(mediaSection).getByText("System PATH")).toBeInTheDocument();
+    expect(within(mediaSection).getByText("9.0.2")).toBeInTheDocument();
+
+    await user.click(
+      within(mediaSection).getByRole("button", { name: /install yt-dlp/i }),
+    );
+    await waitFor(() => {
+      expect(mocks.installMediaTool).toHaveBeenCalledWith("yt_dlp");
+      expect(within(mediaSection).getByText("Managed")).toBeInTheDocument();
+      expect(within(mediaSection).getByText("2026.11.27")).toBeInTheDocument();
+    });
+
+    await user.click(
+      within(mediaSection).getByRole("button", { name: /update ffmpeg/i }),
+    );
+    expect(mocks.installMediaTool).toHaveBeenCalledWith("ffmpeg");
+
+    // Failed install/update surfaces inline alert inside Media tools section.
+    mocks.installMediaTool.mockRejectedValueOnce(
+      new Error("download failed with HTTP 503"),
+    );
+    await user.click(
+      within(mediaSection).getByRole("button", { name: /update yt-dlp/i }),
+    );
+    expect(await within(mediaSection).findByRole("alert")).toHaveTextContent(
+      /503/i,
+    );
+  });
+
+  it("probes YouTube handoffs, offers inline Install yt-dlp when missing, submits format selection, and renders single-bar media Inspector", async () => {
+    const user = userEvent.setup();
+    const ytUrl = "https://www.youtube.com/watch?v=demo123&list=PLxyz";
+
+    // First probe fails with missing yt-dlp; second succeeds after inline install.
+    mocks.probeMediaUrl
+      .mockRejectedValueOnce(
+        new Error("media tool missing: yt-dlp is not installed."),
+      )
+      .mockResolvedValueOnce({
+        url: ytUrl,
+        title: "Building PhierDL in Rust",
+        uploader: "NaphierTech",
+        durationSeconds: 185,
+        thumbnail: null,
+        isPlaylist: true,
+        playlistCount: 4,
+        formats: [
+          {
+            preset: "best_mp4",
+            label: "Best Video (MP4)",
+            resolution: "Best",
+            ext: "mp4",
+            audioOnly: false,
+            filesizeApprox: 24 * 1024 * 1024,
+          },
+          {
+            preset: "video_720p",
+            label: "720p (MP4)",
+            resolution: "720p",
+            ext: "mp4",
+            audioOnly: false,
+            filesizeApprox: 12 * 1024 * 1024,
+          },
+          {
+            preset: "audio_mp3",
+            label: "Audio Only (MP3)",
+            resolution: null,
+            ext: "mp3",
+            audioOnly: true,
+            filesizeApprox: 3 * 1024 * 1024,
+          },
+        ],
+      });
+
+    mocks.addDownload.mockResolvedValue(
+      makeRecord({
+        id: "dl-yt",
+        url: ytUrl,
+        filename: "Building PhierDL in Rust.mp3",
+        categoryId: "audio",
+        status: "downloading",
+        downloadedBytes: 1024 * 1024,
+        totalBytes: 3 * 1024 * 1024,
+        speedBps: 256 * 1024,
+        kind: "media",
+        mediaFormat: "audio_mp3",
+        mediaFormatLabel: "Audio Only (MP3)",
+        mediaPlaylist: true,
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(mocks.subscribeBrowserHandoffs).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      mocks.emitHandoff?.({
+        url: ytUrl,
+        filename: null,
+        fileSize: null,
+        mime: null,
+        referer: ytUrl,
+        headers: { Cookie: "VISITOR=1" },
+        expectedChecksum: null,
+        queueId: "default",
+        source: "context_menu",
+        isMedia: true,
+      });
+    });
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: /download media/i }),
+    ).toBeInTheDocument();
+
+    // Inline Install yt-dlp prompt appears on missing tool, installs, and re-probes.
+    const installBtn = await within(dialog).findByRole("button", {
+      name: /install yt-dlp/i,
+    });
+    await user.click(installBtn);
+
+    await waitFor(() => {
+      expect(mocks.installMediaTool).toHaveBeenCalledWith("yt_dlp");
+      expect(
+        within(dialog).getByText("Building PhierDL in Rust"),
+      ).toBeInTheDocument();
+    });
+    expect(within(dialog).getByText(/3:05/)).toBeInTheDocument();
+
+    // Best Video (MP4) is selected by default; ArrowDown moves focus and selection, then select Audio Only (MP3).
+    const bestRadio = within(dialog).getByRole("radio", {
+      name: /best video \(mp4\)/i,
+    });
+    const radio720 = within(dialog).getByRole("radio", {
+      name: /720p \(mp4\)/i,
+    });
+    expect(bestRadio).toHaveAttribute("aria-checked", "true");
+    bestRadio.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(radio720).toHaveFocus();
+    expect(radio720).toHaveAttribute("aria-checked", "true");
+
+    await user.click(
+      within(dialog).getByRole("radio", { name: /audio only \(mp3\)/i }),
+    );
+    await user.click(within(dialog).getByLabelText(/download entire playlist/i));
+
+    await user.click(
+      within(dialog).getByRole("button", { name: /^download$/i }),
+    );
+
+    await waitFor(() => {
+      expect(mocks.addDownload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: ytUrl,
+          kind: "media",
+          mediaFormat: "audio_mp3",
+          mediaFormatLabel: "Audio Only (MP3)",
+          mediaPlaylist: true,
+          headers: { Cookie: "VISITOR=1" },
+        }),
+      );
+    });
+
+    // Inspector shows single-bar Media transfer + format label instead of HTTP chunk grid.
+    const inspector = await screen.findByLabelText("Download inspector");
+    expect(within(inspector).getByText(/media transfer/i)).toBeInTheDocument();
+    expect(
+      within(inspector).getByText(/audio only \(mp3\) · playlist/i),
+    ).toBeInTheDocument();
+    expect(
+      within(inspector).getByTestId("media-progress-bar"),
+    ).toBeInTheDocument();
+    expect(
+      within(inspector).queryByTestId("segment-progress-bar"),
+    ).not.toBeInTheDocument();
   });
 });

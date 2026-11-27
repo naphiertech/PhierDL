@@ -8,17 +8,19 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::error::EngineError;
 use crate::model::{
-    AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus, DownloadFilter,
-    DownloadRecord, DownloadStatus, DuplicatePolicy, GlobalSpeedLimit, QueueRecord, SegmentRecord,
-    SegmentStatus, ThemeMode,
+    AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus, DownloadFilter, DownloadKind,
+    DownloadRecord, DownloadStatus, DuplicatePolicy, GlobalSpeedLimit, MediaFormatPreset,
+    QueueRecord, SegmentRecord, SegmentStatus, ThemeMode,
 };
 
 const MIGRATION_0001: &str = include_str!("migrations/0001_initial.sql");
+const MIGRATION_0002: &str = include_str!("migrations/0002_media_downloads.sql");
 const DOWNLOAD_COLUMNS: &str = "id, url, final_url, filename, destination_dir, temp_path, final_path, \
     total_bytes, downloaded_bytes, status, error_message, queue_id, queue_position, category_id, \
     max_connections, speed_limit_bps, headers_json, etag, last_modified, accepts_ranges, \
     expected_checksum_algo, expected_checksum_hex, computed_checksum_algo, \
     computed_checksum_hex, checksum_status, retry_count, \
+    download_kind, media_format, media_format_label, media_playlist, \
     created_at, updated_at, completed_at";
 
 const QUEUE_COLUMNS: &str = "id, name, max_concurrent, schedule_enabled, schedule_start_time, \
@@ -508,6 +510,30 @@ fn open_and_migrate(db_path: &PathBuf) -> Result<Connection, EngineError> {
             .map_err(|e| EngineError::Database(e.to_string()))?;
     }
 
+    let applied_v2: Option<i64> = conn
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 2",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| EngineError::Database(e.to_string()))?;
+
+    if applied_v2.is_none() {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| EngineError::Database(e.to_string()))?;
+        tx.execute_batch(MIGRATION_0002)
+            .map_err(|e| EngineError::Database(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+            params![Utc::now().to_rfc3339()],
+        )
+        .map_err(|e| EngineError::Database(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| EngineError::Database(e.to_string()))?;
+    }
+
     Ok(conn)
 }
 
@@ -518,7 +544,7 @@ fn insert_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
     let sql = format!(
         "INSERT INTO downloads ({DOWNLOAD_COLUMNS}) VALUES (\
          ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)"
+         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)"
     );
 
     conn.execute(
@@ -550,6 +576,10 @@ fn insert_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
             record.computed_checksum_hex,
             record.checksum_status.as_str(),
             i64::from(record.retry_count),
+            record.kind.as_str(),
+            record.media_format.map(MediaFormatPreset::as_str),
+            record.media_format_label,
+            i64::from(record.media_playlist),
             record.created_at,
             record.updated_at,
             record.completed_at,
@@ -596,8 +626,12 @@ fn update_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
             computed_checksum_hex = ?24,
             checksum_status = ?25,
             retry_count = ?26,
-            updated_at = ?27,
-            completed_at = ?28
+            download_kind = ?27,
+            media_format = ?28,
+            media_format_label = ?29,
+            media_playlist = ?30,
+            updated_at = ?31,
+            completed_at = ?32
          WHERE id = ?1",
             params![
                 record.id,
@@ -626,6 +660,10 @@ fn update_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
                 record.computed_checksum_hex,
                 record.checksum_status.as_str(),
                 i64::from(record.retry_count),
+                record.kind.as_str(),
+                record.media_format.map(MediaFormatPreset::as_str),
+                record.media_format_label,
+                i64::from(record.media_playlist),
                 record.updated_at,
                 record.completed_at,
             ],
@@ -1368,6 +1406,10 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {
     let computed_algo: Option<String> = row.get(22)?;
     let checksum_status_raw: String = row.get(24)?;
     let retry_count: i64 = row.get(25)?;
+    let kind_raw: String = row.get(26)?;
+    let media_format_raw: Option<String> = row.get(27)?;
+    let media_format_label: Option<String> = row.get(28)?;
+    let media_playlist: i64 = row.get(29)?;
 
     Ok(DownloadRecord {
         id: row.get(0)?,
@@ -1401,8 +1443,14 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {
         retry_count: u32::try_from(retry_count).unwrap_or(0),
         segments: Vec::new(),
         file_missing: false,
-        created_at: row.get(26)?,
-        updated_at: row.get(27)?,
-        completed_at: row.get(28)?,
+        kind: DownloadKind::parse(&kind_raw).unwrap_or(DownloadKind::Http),
+        media_format: media_format_raw
+            .as_deref()
+            .and_then(MediaFormatPreset::parse),
+        media_format_label,
+        media_playlist: media_playlist != 0,
+        created_at: row.get(30)?,
+        updated_at: row.get(31)?,
+        completed_at: row.get(32)?,
     })
 }

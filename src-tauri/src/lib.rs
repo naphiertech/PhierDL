@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod clipboard;
 pub mod sound;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,8 @@ use std::time::Duration;
 use phierdl_engine::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, CreateQueueRequest,
     DownloadEngine, DownloadFilter, DownloadRecord, DownloadStatus, EngineConfig, EngineEvent,
-    GlobalSpeedLimit, QueueRecord, RefreshLinkRequest, UpdateCategoryRequest, UpdateQueueRequest,
+    GlobalSpeedLimit, MediaProbeResult, MediaToolKind, MediaToolsStatus, QueueRecord,
+    RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -276,6 +278,37 @@ async fn test_notification_sound(
         kind.unwrap_or(ChimeKind::Complete),
     );
     Ok(())
+}
+
+#[tauri::command]
+async fn get_media_tools_status(state: State<'_, AppState>) -> Result<MediaToolsStatus, String> {
+    Ok(state.engine.get_media_tools_status().await)
+}
+
+#[tauri::command]
+async fn install_media_tool(
+    tool: MediaToolKind,
+    state: State<'_, AppState>,
+) -> Result<MediaToolsStatus, String> {
+    state
+        .engine
+        .install_media_tool(tool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn probe_media_url(
+    url: String,
+    headers: Option<BTreeMap<String, String>>,
+    state: State<'_, AppState>,
+) -> Result<MediaProbeResult, String> {
+    let hdrs = headers.unwrap_or_default();
+    state
+        .engine
+        .probe_media_url(&url, &hdrs)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -661,9 +694,15 @@ pub fn run() {
                 db_path: db_path.clone(),
                 default_download_dir: default_download_dir.clone(),
             };
+            let tools = ToolConfig {
+                managed_bin_dir: Some(data_dir.join("bin")),
+                ..ToolConfig::default()
+            };
 
-            let engine = tauri::async_runtime::block_on(DownloadEngine::open(config))
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+            let engine = tauri::async_runtime::block_on(DownloadEngine::open_with_tools(
+                config, tools,
+            ))
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
             let engine = Arc::new(engine);
 
             let handoff_app = app.handle().clone();
@@ -783,6 +822,9 @@ pub fn run() {
             update_settings,
             regenerate_loopback_token,
             test_notification_sound,
+            get_media_tools_status,
+            install_media_tool,
+            probe_media_url,
             list_queues,
             create_queue,
             update_queue,

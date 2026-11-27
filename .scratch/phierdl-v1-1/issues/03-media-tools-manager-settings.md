@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Engine media-tool manager resolves `yt-dlp` and `ffmpeg` by checking PhierDL's managed local app-data `bin` folder first and system `PATH` second (automatically reusing an existing system `ffmpeg` such as WinGet), reporting installation status, source (`managed` / `system` / `missing`), resolved path, and detected version
-- [ ] One-click managed install/update downloads official release binaries over HTTPS into PhierDL's managed `bin` directory with atomic temp-file swap (extracting `ffmpeg` safely when packaged as an archive) and supports injectable tool paths and download mirror URLs for offline testing
-- [ ] Settings displays a Geist-compliant **Media tools** section showing `yt-dlp` and `ffmpeg` status, source, and version alongside one-click **Install** / **Update** actions and clear inline loading/error feedback
-- [ ] Rust offline integration tests (against a local HTTP mirror and temporary directories) and Vitest Settings UI tests verify tool detection priority (`managed` over `system`), download/extraction/atomic swap, update flow, and error handling
+- [x] Engine media-tool manager resolves `yt-dlp` and `ffmpeg` by checking PhierDL's managed local app-data `bin` folder first and system `PATH` second (automatically reusing an existing system `ffmpeg` such as WinGet), reporting installation status, source (`managed` / `system` / `missing`), resolved path, and detected version
+- [x] One-click managed install/update downloads official release binaries over HTTPS into PhierDL's managed `bin` directory with atomic temp-file swap (extracting `ffmpeg` safely when packaged as an archive) and supports injectable tool paths and download mirror URLs for offline testing
+- [x] Settings displays a Geist-compliant **Media tools** section showing `yt-dlp` and `ffmpeg` status, source, and version alongside one-click **Install** / **Update** actions and clear inline loading/error feedback
+- [x] Rust offline integration tests (against a local HTTP mirror and temporary directories) and Vitest Settings UI tests verify tool detection priority (`managed` over `system`), download/extraction/atomic swap, update flow, and error handling

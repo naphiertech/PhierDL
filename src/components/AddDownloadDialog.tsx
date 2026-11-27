@@ -1,15 +1,26 @@
-import { useRef, useState, type FormEvent } from "react";
-import { FolderOpen, X } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { Download, Film, FolderOpen, Loader2, Music, X } from "lucide-react";
 
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { formatBytes } from "../lib/format";
 import { parseHeaderLines } from "../lib/headers";
 import { parseDuplicateError } from "../lib/ipc";
+import { formatDuration, isLikelyMediaUrl } from "../lib/media";
 import type {
   AddDownloadRequest,
   BrowserHandoffEvent,
   DuplicateConflict,
   DuplicatePolicy,
+  MediaFormatPreset,
+  MediaProbeResult,
+  MediaToolKind,
+  MediaToolsStatus,
   QueueRecord,
 } from "../types/download";
 
@@ -23,6 +34,11 @@ interface AddDownloadDialogProps {
   handoff?: BrowserHandoffEvent | null;
   onClose: () => void;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
+  onProbeMedia: (
+    url: string,
+    headers?: Record<string, string>,
+  ) => Promise<MediaProbeResult>;
+  onInstallMediaTool: (tool: MediaToolKind) => Promise<MediaToolsStatus>;
   onSubmit: (request: AddDownloadRequest) => Promise<void>;
 }
 
@@ -62,6 +78,14 @@ function mergeHeadersCaseInsensitive(
   return merged;
 }
 
+function isMissingYtDlpError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("media tool missing") ||
+    lower.includes("yt-dlp is not installed")
+  );
+}
+
 export function AddDownloadDialog({
   defaultDir,
   defaultMaxConnections,
@@ -72,6 +96,8 @@ export function AddDownloadDialog({
   handoff,
   onClose,
   onPickFolder,
+  onProbeMedia,
+  onInstallMediaTool,
   onSubmit,
 }: AddDownloadDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -85,6 +111,9 @@ export function AddDownloadDialog({
 
   const [url, setUrl] = useState(handoff?.url ?? initialUrl ?? "");
   const [filename, setFilename] = useState(handoff?.filename ?? "");
+  const [filenameEdited, setFilenameEdited] = useState(
+    Boolean(handoff?.filename),
+  );
   const [destinationDir, setDestinationDir] = useState("");
   const [queueId, setQueueId] = useState(resolvedInitialQueue);
   const [maxConnections, setMaxConnections] = useState(
@@ -100,6 +129,33 @@ export function AddDownloadDialog({
   const [duplicateConflict, setDuplicateConflict] =
     useState<DuplicateConflict | null>(null);
 
+  // Media-site format picker state
+  const [mediaModeOverride, setMediaModeOverride] = useState(false);
+  const [probingMedia, setProbingMedia] = useState(false);
+  const [mediaProbe, setMediaProbe] = useState<MediaProbeResult | null>(null);
+  const [mediaProbeError, setMediaProbeError] = useState<string | null>(null);
+  const [ytDlpMissing, setYtDlpMissing] = useState(false);
+  const [installingYtDlp, setInstallingYtDlp] = useState(false);
+  const [selectedPreset, setSelectedPreset] =
+    useState<MediaFormatPreset>("best_mp4");
+  const [mediaPlaylist, setMediaPlaylist] = useState(false);
+  const probeSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const latestUrlRef = useRef(url);
+  const formatRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      probeSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    latestUrlRef.current = url;
+  }, [url]);
+
   const originMatchesHandoff = handoff
     ? sameUrlOrigin(url, handoff.url)
     : false;
@@ -108,6 +164,118 @@ export function AddDownloadDialog({
   const handoffOriginChanged =
     Boolean(handoff && Object.keys(handoff.headers).length > 0) &&
     !originMatchesHandoff;
+
+  const isMediaCandidate =
+    mediaModeOverride ||
+    Boolean(handoff?.isMedia && originMatchesHandoff) ||
+    isLikelyMediaUrl(url);
+
+  async function runProbe(targetUrl: string) {
+    const trimmed = targetUrl.trim();
+    if (!trimmed) return;
+    const seq = ++probeSeqRef.current;
+    setProbingMedia(true);
+    setMediaProbeError(null);
+    setYtDlpMissing(false);
+    try {
+      const manualHeaders = parseHeaderLines(headersRaw);
+      const effectiveHeaders =
+        handoff && sameUrlOrigin(trimmed, handoff.url)
+          ? mergeHeadersCaseInsensitive(handoff.headers, manualHeaders)
+          : manualHeaders;
+      const result = await onProbeMedia(trimmed, effectiveHeaders);
+      if (seq !== probeSeqRef.current) return;
+      setMediaProbe(result);
+      setMediaPlaylist(false);
+      const defaultOpt =
+        result.formats.find((f) => f.preset === "best_mp4") ??
+        result.formats[0];
+      if (defaultOpt) {
+        setSelectedPreset(defaultOpt.preset);
+      }
+      if (!filenameEdited && result.title) {
+        setFilename(result.title);
+      }
+    } catch (err) {
+      if (seq !== probeSeqRef.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setMediaProbe(null);
+      setMediaProbeError(msg);
+      setYtDlpMissing(isMissingYtDlpError(msg));
+    } finally {
+      if (seq === probeSeqRef.current) {
+        setProbingMedia(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    probeSeqRef.current += 1;
+    const trimmed = url.trim();
+    if (!isMediaCandidate || !trimmed) {
+      setProbingMedia(false);
+      setMediaProbe(null);
+      setMediaProbeError(null);
+      setYtDlpMissing(false);
+      return;
+    }
+
+    setMediaProbe(null);
+    setMediaProbeError(null);
+    setYtDlpMissing(false);
+    const timer = setTimeout(() => {
+      void runProbe(trimmed);
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      probeSeqRef.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, isMediaCandidate]);
+
+  async function handleInlineInstallYtDlp() {
+    const startUrl = url;
+    setInstallingYtDlp(true);
+    setMediaProbeError(null);
+    try {
+      await onInstallMediaTool("yt_dlp");
+      if (!mountedRef.current || latestUrlRef.current !== startUrl) return;
+      setYtDlpMissing(false);
+      await runProbe(startUrl);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setMediaProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current) {
+        setInstallingYtDlp(false);
+      }
+    }
+  }
+
+  function handleFormatKeyDown(
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) {
+    if (
+      !mediaProbe ||
+      (event.key !== "ArrowDown" &&
+        event.key !== "ArrowUp" &&
+        event.key !== "ArrowRight" &&
+        event.key !== "ArrowLeft")
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const delta =
+      event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
+    const nextIdx =
+      (index + delta + mediaProbe.formats.length) % mediaProbe.formats.length;
+    const nextOpt = mediaProbe.formats[nextIdx];
+    if (nextOpt) {
+      setSelectedPreset(nextOpt.preset);
+      formatRadioRefs.current[nextIdx]?.focus();
+    }
+  }
 
   function buildRequest(
     duplicatePolicyOverride?: DuplicatePolicy,
@@ -119,9 +287,14 @@ export function AddDownloadDialog({
         : manualHeaders;
     const parsedConn = Number.parseInt(maxConnections, 10);
     const parsedLimitKb = Number.parseInt(speedLimitKb, 10);
+
     const req: AddDownloadRequest = {
       url: url.trim(),
-      filename: filename.trim() ? filename.trim() : null,
+      filename: filename.trim()
+        ? filename.trim()
+        : mediaProbe?.title
+          ? mediaProbe.title
+          : null,
       destinationDir: destinationDir.trim() ? destinationDir.trim() : null,
       headers,
       maxConnections:
@@ -137,6 +310,19 @@ export function AddDownloadDialog({
         : null,
       queueId,
     };
+
+    if (isMediaCandidate) {
+      const selectedOption = mediaProbe?.formats.find(
+        (f) => f.preset === selectedPreset,
+      );
+      req.kind = "media";
+      req.mediaFormat = selectedPreset;
+      if (selectedOption) {
+        req.mediaFormatLabel = selectedOption.label;
+      }
+      req.mediaPlaylist = mediaPlaylist;
+    }
+
     if (duplicatePolicyOverride) {
       req.duplicatePolicy = duplicatePolicyOverride;
     }
@@ -180,6 +366,12 @@ export function AddDownloadDialog({
     }
   }
 
+  const dialogTitle = isMediaCandidate
+    ? "Download media"
+    : isConfirmMode
+      ? "Confirm download"
+      : "New download";
+
   return (
     <div
       ref={dialogRef}
@@ -191,10 +383,17 @@ export function AddDownloadDialog({
       <div className="flex max-h-[calc(100vh-32px)] w-full max-w-lg flex-col rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-hairline)] px-6 py-4">
           <div className="min-w-0">
-            {isConfirmMode ? (
+            {isConfirmMode || isMediaCandidate ? (
               <p className="font-mono-tabular mb-1 text-[12px] font-medium uppercase text-[var(--color-mute)]">
-                Browser handoff
-                {handoff && handoff.fileSize !== null && handoff.fileSize > 0
+                {isMediaCandidate
+                  ? isConfirmMode
+                    ? "Browser handoff · Media"
+                    : "Media format picker"
+                  : "Browser handoff"}
+                {!isMediaCandidate &&
+                handoff &&
+                handoff.fileSize !== null &&
+                handoff.fileSize > 0
                   ? ` · ${formatBytes(handoff.fileSize)}`
                   : ""}
               </p>
@@ -203,7 +402,7 @@ export function AddDownloadDialog({
               id="add-download-title"
               className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
             >
-              {isConfirmMode ? "Confirm download" : "New download"}
+              {dialogTitle}
             </h2>
           </div>
           <button
@@ -221,20 +420,184 @@ export function AddDownloadDialog({
           className="phier-scroll space-y-4 overflow-y-auto p-6"
         >
           <div>
-            <label htmlFor="dl-url" className={LABEL_CLASS}>
-              URL
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label
+                htmlFor="dl-url"
+                className="block text-[14px] font-medium text-[var(--color-ink)]"
+              >
+                URL
+              </label>
+              {!isMediaCandidate && url.trim().startsWith("http") ? (
+                <button
+                  type="button"
+                  onClick={() => setMediaModeOverride(true)}
+                  className="text-[12px] font-medium text-[var(--color-mute)] transition-colors hover:text-[var(--color-ink)]"
+                >
+                  Probe as media
+                </button>
+              ) : null}
+            </div>
             <input
               id="dl-url"
               type="url"
-              autoFocus={!isConfirmMode}
+              autoFocus={!isConfirmMode && !isMediaCandidate}
               required
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                setMediaModeOverride(false);
+              }}
               placeholder="https://example.com/archive.tar.gz"
               className={INPUT_CLASS}
             />
           </div>
+
+          {isMediaCandidate ? (
+            <section
+              aria-label="Media formats"
+              className="space-y-3 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
+            >
+              {probingMedia ? (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 text-[14px] text-[var(--color-body)]"
+                >
+                  <Loader2
+                    size={16}
+                    strokeWidth={1.5}
+                    className="animate-spin text-[var(--color-mute)]"
+                  />
+                  <span>Probing available media formats...</span>
+                </div>
+              ) : ytDlpMissing ? (
+                <div role="alert" className="space-y-3">
+                  <div>
+                    <p className="text-[14px] font-medium text-[var(--color-ink)]">
+                      yt-dlp is required for video-site downloads
+                    </p>
+                    <p className="mt-1 text-[12px] text-[var(--color-mute)]">
+                      Install the managed yt-dlp binary into PhierDL&apos;s
+                      local bin folder to pick formats and download this video.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={installingYtDlp}
+                    onClick={() => void handleInlineInstallYtDlp()}
+                    className="inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Download size={16} strokeWidth={1.5} />
+                    <span>
+                      {installingYtDlp ? "Installing yt-dlp..." : "Install yt-dlp"}
+                    </span>
+                  </button>
+                  {mediaProbeError && !isMissingYtDlpError(mediaProbeError) ? (
+                    <p className="text-[12px] text-[var(--color-error)]">
+                      {mediaProbeError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : mediaProbeError ? (
+                <div role="alert" className="space-y-2">
+                  <p className="text-[12px] text-[var(--color-error)]">
+                    {mediaProbeError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void runProbe(url)}
+                    className="inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+                  >
+                    Retry probe
+                  </button>
+                </div>
+              ) : mediaProbe ? (
+                <>
+                  <div className="space-y-1">
+                    <p className="text-[14px] font-semibold text-[var(--color-ink)]">
+                      {mediaProbe.title}
+                    </p>
+                    <p className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+                      {[
+                        mediaProbe.uploader,
+                        mediaProbe.durationSeconds !== null
+                          ? formatDuration(mediaProbe.durationSeconds)
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+
+                  <div
+                    role="radiogroup"
+                    aria-label="Media quality"
+                    className="space-y-1"
+                  >
+                    {mediaProbe.formats.map((opt, idx) => {
+                      const selected = selectedPreset === opt.preset;
+                      return (
+                        <button
+                          key={opt.preset}
+                          ref={(el) => {
+                            formatRadioRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          tabIndex={selected ? 0 : -1}
+                          onKeyDown={(e) => handleFormatKeyDown(e, idx)}
+                          onClick={() => setSelectedPreset(opt.preset)}
+                          className={`flex h-9 w-full items-center justify-between rounded-[var(--radius-sm)] border px-3 text-left text-[14px] transition-colors ${
+                            selected
+                              ? "border-[var(--color-hairline)] border-l-2 border-l-[var(--color-accent)] bg-[var(--color-surface)] font-medium text-[var(--color-ink)]"
+                              : "border-transparent bg-transparent text-[var(--color-body)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            {opt.audioOnly ? (
+                              <Music
+                                size={16}
+                                strokeWidth={1.5}
+                                className="text-[var(--color-mute)]"
+                              />
+                            ) : (
+                              <Film
+                                size={16}
+                                strokeWidth={1.5}
+                                className="text-[var(--color-mute)]"
+                              />
+                            )}
+                            <span>{opt.label}</span>
+                          </span>
+                          <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+                            {opt.filesizeApprox
+                              ? `~${formatBytes(opt.filesizeApprox)}`
+                              : opt.ext.toUpperCase()}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {mediaProbe.isPlaylist ? (
+                    <label className="flex items-center gap-2 border-t border-[var(--color-hairline)] pt-3 text-[14px] text-[var(--color-ink)]">
+                      <input
+                        type="checkbox"
+                        checked={mediaPlaylist}
+                        onChange={(e) => setMediaPlaylist(e.target.checked)}
+                      />
+                      <span>
+                        Download entire playlist
+                        {mediaProbe.playlistCount
+                          ? ` (${mediaProbe.playlistCount} items)`
+                          : ""}
+                      </span>
+                    </label>
+                  ) : null}
+                </>
+              ) : null}
+            </section>
+          ) : null}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -244,9 +607,12 @@ export function AddDownloadDialog({
               <input
                 id="dl-filename"
                 type="text"
-                autoFocus={isConfirmMode}
+                autoFocus={isConfirmMode && !isMediaCandidate}
                 value={filename}
-                onChange={(e) => setFilename(e.target.value)}
+                onChange={(e) => {
+                  setFilename(e.target.value);
+                  setFilenameEdited(true);
+                }}
                 placeholder="Auto-detected"
                 className={INPUT_CLASS}
               />
@@ -300,21 +666,23 @@ export function AddDownloadDialog({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="dl-connections" className={LABEL_CLASS}>
-                Connections
-              </label>
-              <input
-                id="dl-connections"
-                type="number"
-                min={1}
-                max={16}
-                value={maxConnections}
-                onChange={(e) => setMaxConnections(e.target.value)}
-                className={`font-mono-tabular ${INPUT_CLASS}`}
-              />
-            </div>
+          <div className={isMediaCandidate ? "" : "grid grid-cols-2 gap-3"}>
+            {!isMediaCandidate ? (
+              <div>
+                <label htmlFor="dl-connections" className={LABEL_CLASS}>
+                  Connections
+                </label>
+                <input
+                  id="dl-connections"
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={maxConnections}
+                  onChange={(e) => setMaxConnections(e.target.value)}
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+            ) : null}
 
             <div>
               <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
@@ -432,7 +800,7 @@ export function AddDownloadDialog({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || ytDlpMissing || probingMedia}
               className="h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {submitting ? "Starting" : "Download"}

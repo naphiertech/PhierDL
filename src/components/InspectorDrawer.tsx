@@ -255,111 +255,157 @@ export function InspectorDrawer({
           </section>
         ) : null}
 
-        {/* Signature visual anchor: hairline-segmented live chunk progress bar */}
-        <section aria-label="Segments">
-          <div className="mb-2 flex items-baseline justify-between">
-            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
-              Segments
-            </h2>
-            <span className="text-[12px] text-[var(--color-body)]">
-              {sortedSegments.length > 0
-                ? `${sortedSegments.length} chunks`
-                : "Single stream"}
-            </span>
-          </div>
-
-          <div
-            data-testid="segment-progress-bar"
-            className="flex h-3 w-full gap-px overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-hairline)] p-px"
-          >
-            {sortedSegments.length > 0 && totalBytes > 0 ? (
-              sortedSegments.map((seg) => {
-                const segSize = Math.max(1, seg.endByte - seg.startByte + 1);
-                const segDone = Math.max(
-                  0,
-                  Math.min(segSize, seg.currentByte - seg.startByte),
-                );
-                const fillPct = (segDone / segSize) * 100;
-                const widthPct = (segSize / totalBytes) * 100;
-
-                return (
-                  <div
-                    key={seg.indexNum}
-                    data-testid={`segment-cell-${seg.indexNum}`}
-                    style={{ width: `${widthPct}%` }}
-                    className="h-full overflow-hidden bg-[var(--color-inset)]"
-                  >
-                    <div
-                      className="h-full transition-[width] duration-150"
-                      style={{
-                        width: `${fillPct}%`,
-                        backgroundColor:
-                          seg.status === "failed"
-                            ? "var(--color-error)"
-                            : isActiveTransfer
-                              ? "var(--color-accent)"
-                              : "var(--color-ink)",
-                      }}
-                    />
-                  </div>
-                );
-              })
-            ) : (
-              <div className="h-full w-full bg-[var(--color-inset)]">
-                <div
-                  className="h-full transition-[width] duration-150"
-                  style={{
-                    width:
-                      download.status === "completed"
-                        ? "100%"
-                        : totalBytes > 0
-                          ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
-                          : "0%",
-                    backgroundColor: isActiveTransfer
-                      ? "var(--color-accent)"
-                      : "var(--color-ink)",
-                  }}
-                />
-              </div>
-            )}
-          </div>
-
-          {sortedSegments.length > 0 ? (
-            <div className="mt-3 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)]">
-              <table className="font-mono-tabular w-full text-left text-[12px]">
-                <thead className="border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] text-[var(--color-mute)]">
-                  <tr>
-                    <th className="px-2 py-1 font-medium">#</th>
-                    <th className="px-2 py-1 font-medium">Range</th>
-                    <th className="px-2 py-1 text-right font-medium">Speed</th>
-                    <th className="px-2 py-1 text-right font-medium">State</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--color-hairline)]">
-                  {sortedSegments.map((seg) => (
-                    <tr key={seg.indexNum}>
-                      <td className="px-2 py-1 text-[var(--color-mute)]">
-                        {seg.indexNum}
-                      </td>
-                      <td className="px-2 py-1 text-[var(--color-body)]">
-                        {formatBytes(seg.startByte)}–
-                        {formatBytes(seg.endByte + 1)}
-                      </td>
-                      <td className="px-2 py-1 text-right text-[var(--color-ink)]">
-                        {seg.status === "active"
-                          ? formatSpeed(seg.speedBps)
-                          : "--"}
-                      </td>
-                      <td className="px-2 py-1 text-right text-[var(--color-mute)]">
-                        {seg.status}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        {/* Signature visual anchor: hairline-segmented live chunk progress bar (HTTP) or single-bar media transfer */}
+        {download.kind === "media" ? (
+          <section aria-label="Media transfer">
+            <div className="mb-2 flex items-baseline justify-between gap-2">
+              <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                Media transfer
+              </h2>
+              <span className="font-mono-tabular truncate text-[12px] text-[var(--color-body)]">
+                {download.mediaFormatLabel ?? "Best Video (MP4)"}
+                {download.mediaPlaylist ? " · Playlist" : ""}
+              </span>
             </div>
-          ) : null}
-        </section>
+
+            <div
+              data-testid="media-progress-bar"
+              className="h-2 w-full overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-inset)]"
+            >
+              <div
+                className="h-full transition-[width] duration-150"
+                style={{
+                  width:
+                    download.status === "completed"
+                      ? "100%"
+                      : totalBytes > 0
+                        ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
+                        : "0%",
+                  backgroundColor: isActiveTransfer
+                    ? "var(--color-accent)"
+                    : "var(--color-ink)",
+                }}
+              />
+            </div>
+
+            <div className="font-mono-tabular mt-2 flex items-center justify-between text-[12px] text-[var(--color-mute)]">
+              <span>
+                {formatBytes(download.downloadedBytes)}
+                {totalBytes > 0 ? ` / ${formatBytes(totalBytes)}` : ""}
+              </span>
+              <span>
+                {download.status === "downloading"
+                  ? formatSpeed(download.speedBps)
+                  : download.status}
+              </span>
+            </div>
+          </section>
+        ) : (
+          <section aria-label="Segments">
+            <div className="mb-2 flex items-baseline justify-between">
+              <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                Segments
+              </h2>
+              <span className="text-[12px] text-[var(--color-body)]">
+                {sortedSegments.length > 0
+                  ? `${sortedSegments.length} chunks`
+                  : "Single stream"}
+              </span>
+            </div>
+
+            <div
+              data-testid="segment-progress-bar"
+              className="flex h-3 w-full gap-px overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-hairline)] p-px"
+            >
+              {sortedSegments.length > 0 && totalBytes > 0 ? (
+                sortedSegments.map((seg) => {
+                  const segSize = Math.max(1, seg.endByte - seg.startByte + 1);
+                  const segDone = Math.max(
+                    0,
+                    Math.min(segSize, seg.currentByte - seg.startByte),
+                  );
+                  const fillPct = (segDone / segSize) * 100;
+                  const widthPct = (segSize / totalBytes) * 100;
+
+                  return (
+                    <div
+                      key={seg.indexNum}
+                      data-testid={`segment-cell-${seg.indexNum}`}
+                      style={{ width: `${widthPct}%` }}
+                      className="h-full overflow-hidden bg-[var(--color-inset)]"
+                    >
+                      <div
+                        className="h-full transition-[width] duration-150"
+                        style={{
+                          width: `${fillPct}%`,
+                          backgroundColor:
+                            seg.status === "failed"
+                              ? "var(--color-error)"
+                              : isActiveTransfer
+                                ? "var(--color-accent)"
+                                : "var(--color-ink)",
+                        }}
+                      />
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="h-full w-full bg-[var(--color-inset)]">
+                  <div
+                    className="h-full transition-[width] duration-150"
+                    style={{
+                      width:
+                        download.status === "completed"
+                          ? "100%"
+                          : totalBytes > 0
+                            ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
+                            : "0%",
+                      backgroundColor: isActiveTransfer
+                        ? "var(--color-accent)"
+                        : "var(--color-ink)",
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {sortedSegments.length > 0 ? (
+              <div className="mt-3 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)]">
+                <table className="font-mono-tabular w-full text-left text-[12px]">
+                  <thead className="border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] text-[var(--color-mute)]">
+                    <tr>
+                      <th className="px-2 py-1 font-medium">#</th>
+                      <th className="px-2 py-1 font-medium">Range</th>
+                      <th className="px-2 py-1 text-right font-medium">Speed</th>
+                      <th className="px-2 py-1 text-right font-medium">State</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--color-hairline)]">
+                    {sortedSegments.map((seg) => (
+                      <tr key={seg.indexNum}>
+                        <td className="px-2 py-1 text-[var(--color-mute)]">
+                          {seg.indexNum}
+                        </td>
+                        <td className="px-2 py-1 text-[var(--color-body)]">
+                          {formatBytes(seg.startByte)}–
+                          {formatBytes(seg.endByte + 1)}
+                        </td>
+                        <td className="px-2 py-1 text-right text-[var(--color-ink)]">
+                          {seg.status === "active"
+                            ? formatSpeed(seg.speedBps)
+                            : "--"}
+                        </td>
+                        <td className="px-2 py-1 text-right text-[var(--color-mute)]">
+                          {seg.status}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </section>
+        )}
 
         {/* Expired-link refresh flow */}
         {download.status === "needs_refresh" ? (
@@ -703,12 +749,21 @@ export function InspectorDrawer({
                 {download.finalPath ?? download.destinationDir}
               </dd>
             </div>
-            <div className="flex justify-between">
-              <dt className="text-[var(--color-mute)]">Range support</dt>
-              <dd className="text-[var(--color-ink)]">
-                {download.acceptsRanges ? "Yes" : "No"}
-              </dd>
-            </div>
+            {download.kind === "media" ? (
+              <div className="flex justify-between">
+                <dt className="text-[var(--color-mute)]">Transfer engine</dt>
+                <dd className="font-mono-tabular text-[var(--color-ink)]">
+                  yt-dlp
+                </dd>
+              </div>
+            ) : (
+              <div className="flex justify-between">
+                <dt className="text-[var(--color-mute)]">Range support</dt>
+                <dd className="text-[var(--color-ink)]">
+                  {download.acceptsRanges ? "Yes" : "No"}
+                </dd>
+              </div>
+            )}
           </dl>
         </section>
       </div>

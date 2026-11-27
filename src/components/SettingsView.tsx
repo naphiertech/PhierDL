@@ -5,7 +5,14 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { Check, Copy, FolderOpen, RefreshCw, Volume2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Download,
+  FolderOpen,
+  RefreshCw,
+  Volume2,
+} from "lucide-react";
 
 import {
   ACCENT_PRESETS,
@@ -17,6 +24,8 @@ import type {
   CategoryRecord,
   ChimeKind,
   DuplicatePolicy,
+  MediaToolKind,
+  MediaToolsStatus,
   ThemeMode,
   UpdateCategoryRequest,
 } from "../types/download";
@@ -24,9 +33,12 @@ import type {
 interface SettingsViewProps {
   settings: AppSettings;
   categories: CategoryRecord[];
+  mediaTools: MediaToolsStatus | null;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onRegenerateToken: () => Promise<void>;
   onTestSound: (kind?: ChimeKind) => Promise<void>;
+  onRefreshMediaTools: () => Promise<void>;
+  onInstallMediaTool: (tool: MediaToolKind) => Promise<MediaToolsStatus>;
   onSaveCategory: (id: string, req: UpdateCategoryRequest) => Promise<void>;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
 }
@@ -40,9 +52,12 @@ const THEME_MODES: ThemeMode[] = ["light", "dark", "system"];
 export function SettingsView({
   settings,
   categories,
+  mediaTools,
   onSaveSettings,
   onRegenerateToken,
   onTestSound,
+  onRefreshMediaTools,
+  onInstallMediaTool,
   onSaveCategory,
   onPickFolder,
 }: SettingsViewProps) {
@@ -56,6 +71,11 @@ export function SettingsView({
   const [desktopError, setDesktopError] = useState<string | null>(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [bridgeMessage, setBridgeMessage] = useState<string | null>(null);
+  const [installingTool, setInstallingTool] = useState<MediaToolKind | null>(
+    null,
+  );
+  const [toolsError, setToolsError] = useState<string | null>(null);
+  const [toolsMessage, setToolsMessage] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [savedCategoryId, setSavedCategoryId] = useState<string | null>(null);
@@ -171,6 +191,32 @@ export function SettingsView({
       await onTestSound("complete");
     } catch (err) {
       setDesktopError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleInstallTool(tool: MediaToolKind) {
+    setInstallingTool(tool);
+    setToolsError(null);
+    setToolsMessage(null);
+    try {
+      await onInstallMediaTool(tool);
+      setToolsMessage(
+        tool === "yt_dlp" ? "yt-dlp ready" : "ffmpeg ready",
+      );
+    } catch (err) {
+      setToolsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingTool(null);
+    }
+  }
+
+  async function handleRefreshTools() {
+    setToolsError(null);
+    setToolsMessage(null);
+    try {
+      await onRefreshMediaTools();
+    } catch (err) {
+      setToolsError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -870,6 +916,128 @@ export function SettingsView({
               </p>
             ) : null}
           </div>
+        </section>
+
+        {/* Media tools (yt-dlp & ffmpeg) */}
+        <section
+          aria-label="Media tools"
+          className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6"
+        >
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              Media tools
+            </h2>
+            <div className="flex items-center gap-2">
+              {toolsMessage ? (
+                <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                  <Check size={16} strokeWidth={1.5} />
+                  <span>{toolsMessage}</span>
+                </span>
+              ) : null}
+              <button
+                type="button"
+                disabled={installingTool !== null}
+                onClick={() => void handleRefreshTools()}
+                className={GHOST_BTN}
+              >
+                <RefreshCw size={16} strokeWidth={1.5} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <p className="mb-4 text-[12px] text-[var(--color-mute)]">
+            Used for YouTube and video-site downloads. PhierDL checks its
+            managed bin folder first and automatically reuses system PATH tools
+            when available.
+          </p>
+
+          <div className="divide-y divide-[var(--color-hairline)] rounded-[var(--radius-sm)] border border-[var(--color-hairline)]">
+            {(
+              [
+                {
+                  kind: "yt_dlp" as const,
+                  label: "yt-dlp",
+                  info: mediaTools?.ytDlp ?? null,
+                  desc: "Stream probing and video/audio downloads",
+                },
+                {
+                  kind: "ffmpeg" as const,
+                  label: "ffmpeg",
+                  info: mediaTools?.ffmpeg ?? null,
+                  desc: "Video/audio MP4 muxing and MP3/M4A extraction",
+                },
+              ] as const
+            ).map(({ kind, label, info, desc }) => {
+              const installed = Boolean(info?.installed);
+              const busy = installingTool === kind;
+              const sourceLabel =
+                info?.source === "managed"
+                  ? "Managed"
+                  : info?.source === "system"
+                    ? "System PATH"
+                    : "Missing";
+              return (
+                <div
+                  key={kind}
+                  className="flex items-center justify-between gap-4 p-4"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono-tabular text-[14px] font-medium text-[var(--color-ink)]">
+                        {label}
+                      </span>
+                      <span className="font-mono-tabular inline-flex h-6 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 text-[12px] text-[var(--color-body)]">
+                        {sourceLabel}
+                      </span>
+                      {info?.version ? (
+                        <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+                          {info.version}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p
+                      className="mt-1 truncate text-[12px] text-[var(--color-mute)]"
+                      title={info?.path ?? desc}
+                    >
+                      {info?.path ?? desc}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={installingTool !== null}
+                    onClick={() => void handleInstallTool(kind)}
+                    className={
+                      installed
+                        ? GHOST_BTN
+                        : "inline-flex h-8 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                    }
+                  >
+                    <Download size={16} strokeWidth={1.5} />
+                    <span>
+                      {busy
+                        ? installed
+                          ? `Updating ${label}...`
+                          : `Installing ${label}...`
+                        : installed
+                          ? `Update ${label}`
+                          : `Install ${label}`}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {toolsError ? (
+            <p
+              role="alert"
+              className="mt-3 text-[12px] text-[var(--color-error)]"
+            >
+              {toolsError}
+            </p>
+          ) : null}
         </section>
 
         {/* Categories */}

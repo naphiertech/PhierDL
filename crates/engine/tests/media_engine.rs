@@ -1,0 +1,787 @@
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use crc32fast::Hasher as Crc32Hasher;
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
+use phierdl_engine::{
+    AddDownloadRequest, ChecksumAlgorithm, ChecksumStatus, DownloadEngine, DownloadKind,
+    DownloadStatus, EngineConfig, EngineEvent, MediaDownloadArgsSpec, MediaFormatPreset,
+    MediaToolKind, ToolConfig, ToolSource, build_download_args, build_probe_args,
+    escape_yt_dlp_template_literal, is_media_site_url, parse_filepath_line, parse_probe_json,
+    parse_progress_line,
+};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+async fn spawn_router(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("local_addr: {e}"));
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+fn build_deflate_zip(entry_name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut hasher = Crc32Hasher::new();
+    hasher.update(payload);
+    let crc = hasher.finalize();
+
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(payload)
+        .unwrap_or_else(|e| panic!("deflate write: {e}"));
+    let compressed = encoder
+        .finish()
+        .unwrap_or_else(|e| panic!("deflate finish: {e}"));
+
+    let name_bytes = entry_name.as_bytes();
+    let mut out = Vec::new();
+
+    // Local File Header
+    out.extend_from_slice(b"PK\x03\x04");
+    out.extend_from_slice(&20_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&8_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(name_bytes);
+    out.extend_from_slice(&compressed);
+
+    let cd_offset = out.len() as u32;
+
+    // Central Directory Header
+    out.extend_from_slice(b"PK\x01\x02");
+    out.extend_from_slice(&20_u16.to_le_bytes());
+    out.extend_from_slice(&20_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&8_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(name_bytes);
+
+    let cd_size = (out.len() as u32) - cd_offset;
+
+    // End of Central Directory Record
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+
+    out
+}
+
+async fn wait_for_status(
+    rx: &mut tokio::sync::broadcast::Receiver<EngineEvent>,
+    id: &str,
+    expected: DownloadStatus,
+) -> Vec<EngineEvent> {
+    let mut seen = Vec::new();
+    let deadline = tokio::time::sleep(Duration::from_secs(15));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => panic!("timed out waiting for {id} -> {expected:?}; seen={}", seen.len()),
+            ev = rx.recv() => {
+                match ev {
+                    Ok(e) => {
+                        let done = match &e {
+                            EngineEvent::Completed { download } => download.id == id && expected == DownloadStatus::Completed,
+                            EngineEvent::StatusChanged { id: ev_id, status, .. } => ev_id == id && *status == expected,
+                            _ => false,
+                        };
+                        seen.push(e);
+                        if done {
+                            return seen;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => panic!("event channel closed"),
+                }
+            }
+        }
+    }
+}
+
+/// Writes a deterministic stub `yt-dlp` script runnable offline without touching the network.
+/// Emits progress lines on `stderr` (matching real `yt-dlp` behavior with `--print`).
+fn write_stub_yt_dlp(dir: &Path, args_log: &Path, slow_flag: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let script_path = dir.join("yt-dlp.cmd");
+        let content = format!(
+            r#"@echo off
+setlocal enabledelayedexpansion
+set "ARGS_LOG={args_log}"
+set "SLOW_FLAG={slow_flag}"
+echo %*>>"%ARGS_LOG%"
+
+if "%~1"=="--version" (
+  echo 2026.11.27-stub
+  exit /b 0
+)
+
+if "%~1"=="--dump-single-json" (
+  echo {{"title":"Demo Rust Talk","uploader":"PhierChannel","duration":245.4,"playlist_count":3,"formats":[{{"height":1080,"vcodec":"avc1","acodec":"none","filesize":12000000}},{{"height":720,"vcodec":"avc1","acodec":"none","filesize":6000000}},{{"height":480,"vcodec":"avc1","acodec":"none","filesize":3000000}},{{"vcodec":"none","acodec":"mp4a","filesize":1500000}}]}}
+  exit /b 0
+)
+
+set "DEST_DIR="
+set "OUT_TPL="
+set "AUDIO_EXT="
+:parse
+if "%~1"=="" goto done_parse
+set "ARG=%~1"
+if "!ARG:~0,8!"=="--paths=" (
+  set "DEST_DIR=!ARG:~8!"
+  shift
+  goto parse
+)
+if "!ARG:~0,9!"=="--output=" (
+  set "OUT_TPL=!ARG:~9!"
+  shift
+  goto parse
+)
+if "%~1"=="--audio-format" (
+  set "AUDIO_EXT=%~2"
+  shift
+  shift
+  goto parse
+)
+shift
+goto parse
+:done_parse
+
+set "EXT=mp4"
+if not "%AUDIO_EXT%"=="" set "EXT=%AUDIO_EXT%"
+set "STEM=!OUT_TPL:.%(ext)s=!"
+set "FINAL_PATH=!DEST_DIR!\!STEM!.!EXT!"
+set "PART_PATH=!FINAL_PATH!.part"
+
+echo partial-bytes>"!PART_PATH!"
+>&2 echo PHIERDL_PROG^|512^|1024^|1024^|256^|2^|!FINAL_PATH!
+
+if exist "%SLOW_FLAG%" (
+  ping -n 8 127.0.0.1 >nul
+)
+
+echo final-media-payload>"!FINAL_PATH!"
+if exist "!PART_PATH!" del /q "!PART_PATH!"
+>&2 echo PHIERDL_PROG^|1024^|1024^|1024^|512^|0^|!FINAL_PATH!
+echo PHIERDL_FILE^|!FINAL_PATH!
+exit /b 0
+"#,
+            args_log = args_log.display(),
+            slow_flag = slow_flag.display(),
+        );
+        std::fs::write(&script_path, content).unwrap_or_else(|e| panic!("write stub: {e}"));
+        script_path
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script_path = dir.join("yt-dlp");
+        let content = format!(
+            r#"#!/bin/sh
+echo "$@" >> "{args_log}"
+if [ "$1" = "--version" ]; then
+  echo "2026.11.27-stub"
+  exit 0
+fi
+if [ "$1" = "--dump-single-json" ]; then
+  echo '{{"title":"Demo Rust Talk","uploader":"PhierChannel","duration":245.4,"playlist_count":3,"formats":[{{"height":1080,"vcodec":"avc1","acodec":"none","filesize":12000000}},{{"height":720,"vcodec":"avc1","acodec":"none","filesize":6000000}},{{"height":480,"vcodec":"avc1","acodec":"none","filesize":3000000}},{{"vcodec":"none","acodec":"mp4a","filesize":1500000}}]}}'
+  exit 0
+fi
+DEST_DIR=""
+OUT_TPL=""
+EXT="mp4"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --paths=*) DEST_DIR="${{1#--paths=}}"; shift ;;
+    --output=*) OUT_TPL="${{1#--output=}}"; shift ;;
+    --audio-format) EXT="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+STEM="${{OUT_TPL%.%(ext)s}}"
+FINAL_PATH="$DEST_DIR/$STEM.$EXT"
+PART_PATH="$FINAL_PATH.part"
+printf "partial-bytes" > "$PART_PATH"
+echo "PHIERDL_PROG|512|1024|1024|256|2|$FINAL_PATH" >&2
+if [ -f "{slow_flag}" ]; then
+  sleep 6
+fi
+printf "final-media-payload" > "$FINAL_PATH"
+rm -f "$PART_PATH"
+echo "PHIERDL_PROG|1024|1024|1024|512|0|$FINAL_PATH" >&2
+echo "PHIERDL_FILE|$FINAL_PATH"
+exit 0
+"#,
+            args_log = args_log.display(),
+            slow_flag = slow_flag.display(),
+        );
+        std::fs::write(&script_path, content).unwrap_or_else(|e| panic!("write stub: {e}"));
+        let mut perms = std::fs::metadata(&script_path)
+            .unwrap_or_else(|e| panic!("meta: {e}"))
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap_or_else(|e| panic!("chmod: {e}"));
+        script_path
+    }
+}
+
+#[test]
+fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
+    assert!(is_media_site_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    assert!(is_media_site_url("https://youtu.be/dQw4w9WgXcQ"));
+    assert!(is_media_site_url("https://music.youtube.com/watch?v=abc&list=PL123"));
+    assert!(is_media_site_url("https://vimeo.com/123456"));
+    assert!(!is_media_site_url("https://www.mediafire.com/file/abc/archive.zip"));
+    assert!(!is_media_site_url("https://youtube.com/static/sdk.zip"));
+    assert!(is_media_site_url("https://youtube.com/.zip"));
+    assert!(!is_media_site_url("blob:https://www.youtube.com/123"));
+
+    // Template literal escaping protects `%` and `%(extractor)s` from yt-dlp expansion.
+    assert_eq!(
+        escape_yt_dlp_template_literal("100% %(extractor)s Talk"),
+        "100%% %%(extractor)s Talk"
+    );
+
+    let mut headers = BTreeMap::new();
+    headers.insert("Cookie".to_string(), "SID=abc".to_string());
+    headers.insert("Authorization".to_string(), "Bearer secret".to_string());
+    headers.insert("Referer".to_string(), "https://www.youtube.com/".to_string());
+    headers.insert("X-Bad\r\nKey".to_string(), "evil".to_string());
+
+    let probe_args = build_probe_args(
+        "https://www.youtube.com/watch?v=abc&list=PL1",
+        &headers,
+        Some(Path::new("C:/tmp/cookies.txt")),
+    );
+    assert!(probe_args.contains(&"--dump-single-json".to_string()));
+    assert!(probe_args.contains(&"--no-playlist".to_string()));
+    assert!(probe_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
+    assert!(probe_args.contains(&"--add-header=Referer:https://www.youtube.com/".to_string()));
+    assert!(
+        !probe_args.iter().any(|a| a.contains("SID=abc") || a.contains("Bearer secret") || a.contains("evil")),
+        "Cookie, Authorization, and malformed headers must never pass via global --add-header"
+    );
+
+    // Single video (--no-playlist, --no-simulate, --no-quiet, --continue on resume) + rate limit + ffmpeg.
+    let video_args = build_download_args(&MediaDownloadArgsSpec {
+        url: "https://www.youtube.com/watch?v=abc&list=PL1",
+        preset: MediaFormatPreset::Video720p,
+        media_playlist: false,
+        dest_dir: Path::new("C:/Downloads/Video"),
+        output_template: "100%% demo.%(ext)s",
+        force_overwrite: false,
+        resume: true,
+        ffmpeg_path: Some(Path::new("C:/Tools/ffmpeg.exe")),
+        rate_limit_bps: Some(262_144),
+        headers: &headers,
+        cookies_file: Some(Path::new("C:/tmp/cookies.txt")),
+    });
+    assert!(video_args.contains(&"--no-simulate".to_string()));
+    assert!(video_args.contains(&"--no-quiet".to_string()));
+    assert!(video_args.contains(&"--no-playlist".to_string()));
+    assert!(video_args.contains(&"--continue".to_string()));
+    assert!(video_args.contains(&"--merge-output-format".to_string()));
+    assert!(video_args.contains(&"--limit-rate".to_string()));
+    assert!(video_args.contains(&"262144".to_string()));
+    assert!(video_args.contains(&"--ffmpeg-location=C:/Tools/ffmpeg.exe".to_string()));
+    assert!(video_args.contains(&"--paths=C:/Downloads/Video".to_string()));
+    assert!(video_args.contains(&"--output=100%% demo.%(ext)s".to_string()));
+    assert!(video_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
+
+    // Audio preset + playlist opt-in (--yes-playlist) + fresh start (--no-continue).
+    let audio_args = build_download_args(&MediaDownloadArgsSpec {
+        url: "https://www.youtube.com/watch?v=abc&list=PL1",
+        preset: MediaFormatPreset::AudioMp3,
+        media_playlist: true,
+        dest_dir: Path::new("C:/Downloads/Audio"),
+        output_template: "%(playlist_index)03d - %(title)s.%(ext)s",
+        force_overwrite: true,
+        resume: false,
+        ffmpeg_path: None,
+        rate_limit_bps: None,
+        headers: &BTreeMap::new(),
+        cookies_file: None,
+    });
+    assert!(audio_args.contains(&"--yes-playlist".to_string()));
+    assert!(audio_args.contains(&"--no-continue".to_string()));
+    assert!(audio_args.contains(&"-x".to_string()));
+    assert!(audio_args.contains(&"--audio-format".to_string()));
+    assert!(audio_args.contains(&"mp3".to_string()));
+    assert!(audio_args.contains(&"--force-overwrites".to_string()));
+
+    let prog = parse_progress_line("PHIERDL_PROG|1048576|NA|2097152|524288.4|2.0|C:/dl/demo.mp4")
+        .unwrap_or_else(|| panic!("expected progress"));
+    assert_eq!(prog.downloaded_bytes, 1_048_576);
+    assert_eq!(prog.total_bytes, Some(2_097_152));
+    assert_eq!(prog.speed_bps, 524_288);
+    assert_eq!(prog.eta_seconds, Some(2));
+    assert_eq!(prog.filename.as_deref(), Some("C:/dl/demo.mp4"));
+
+    assert_eq!(
+        parse_filepath_line("PHIERDL_FILE|C:/dl/demo.mp4").as_deref(),
+        Some("C:/dl/demo.mp4")
+    );
+
+    let probe = parse_probe_json(
+        "https://www.youtube.com/watch?v=xyz&list=PL99",
+        r#"{"title":"720p Clip","duration":90,"formats":[{"height":720,"vcodec":"avc1","acodec":"none","filesize":5000000},{"vcodec":"none","acodec":"mp4a","filesize":1000000}]}"#,
+    )
+    .unwrap_or_else(|e| panic!("probe parse: {e}"));
+    assert_eq!(probe.title, "720p Clip");
+    assert!(probe.is_playlist);
+    assert!(probe.formats.iter().any(|f| f.preset == MediaFormatPreset::BestMp4));
+    assert!(probe.formats.iter().any(|f| f.preset == MediaFormatPreset::Video720p));
+    assert!(!probe.formats.iter().any(|f| f.preset == MediaFormatPreset::Video1080p));
+    assert!(probe.formats.iter().any(|f| f.preset == MediaFormatPreset::AudioMp3));
+}
+
+#[tokio::test]
+async fn media_tools_priority_managed_over_system_install_zip_extract_update_and_errors() {
+    let dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let managed_bin = dir.path().join("managed-bin");
+    let fake_system_bin = dir.path().join("system-bin");
+    std::fs::create_dir_all(&fake_system_bin).unwrap_or_else(|e| panic!("mkdir sys: {e}"));
+
+    // Seed a system ffmpeg binary to verify System PATH fallback and Managed > System priority.
+    let ffmpeg_exe_name = MediaToolKind::Ffmpeg.executable_name();
+    let system_ffmpeg = fake_system_bin.join(ffmpeg_exe_name);
+    std::fs::write(&system_ffmpeg, b"system-ffmpeg-placeholder")
+        .unwrap_or_else(|e| panic!("write sys ffmpeg: {e}"));
+
+    let yt_hits = Arc::new(AtomicUsize::new(0));
+    let yt_hits_clone = Arc::clone(&yt_hits);
+    let ffmpeg_payload = b"managed-ffmpeg-binary-v1".to_vec();
+    let ffmpeg_zip = Arc::new(build_deflate_zip(
+        &format!("ffmpeg-9.0-essentials/bin/{ffmpeg_exe_name}"),
+        &ffmpeg_payload,
+    ));
+    let ffmpeg_zip_clone = Arc::clone(&ffmpeg_zip);
+
+    let mirror = Router::new()
+        .route(
+            "/yt-dlp",
+            get(move || {
+                let n = yt_hits_clone.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let body = if n == 0 {
+                        b"yt-dlp-binary-v1".to_vec()
+                    } else {
+                        b"yt-dlp-binary-v2".to_vec()
+                    };
+                    Response::new(Body::from(body))
+                }
+            }),
+        )
+        .route(
+            "/ffmpeg.zip",
+            get(move || {
+                let data = Arc::clone(&ffmpeg_zip_clone);
+                async move { Response::new(Body::from((*data).clone())) }
+            }),
+        )
+        .route("/broken", get(|| async { StatusCode::NOT_FOUND.into_response() }));
+
+    let (base_url, server) = spawn_router(mirror).await;
+
+    let tools_cfg = ToolConfig {
+        managed_bin_dir: Some(managed_bin.clone()),
+        yt_dlp_override_path: None,
+        ffmpeg_override_path: None,
+        search_system_path: Some(true),
+        system_path_dirs: Some(vec![fake_system_bin.clone()]),
+        yt_dlp_download_url: Some(format!("{base_url}/yt-dlp")),
+        ffmpeg_download_url: Some(format!("{base_url}/ffmpeg.zip")),
+    };
+
+    let engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: dir.path().join("tools.db"),
+            default_download_dir: dir.path().join("downloads"),
+        },
+        tools_cfg,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open: {e}"));
+
+    // 1. Initially yt-dlp is Missing, while ffmpeg is auto-detected from System PATH.
+    let initial = engine.get_media_tools_status().await;
+    assert_eq!(initial.yt_dlp.source, ToolSource::Missing);
+    assert!(!initial.yt_dlp.installed);
+    assert_eq!(initial.ffmpeg.source, ToolSource::System);
+    assert!(initial.ffmpeg.installed);
+    assert_eq!(
+        initial.ffmpeg.path.as_deref(),
+        Some(system_ffmpeg.to_string_lossy().as_ref())
+    );
+
+    // 2. Install yt-dlp -> lands in managed bin and updates atomically on second call.
+    let after_yt_v1 = engine
+        .install_media_tool(MediaToolKind::YtDlp)
+        .await
+        .unwrap_or_else(|e| panic!("install yt-dlp v1: {e}"));
+    assert_eq!(after_yt_v1.yt_dlp.source, ToolSource::Managed);
+    assert!(after_yt_v1.yt_dlp.installed);
+    let yt_path = managed_bin.join(MediaToolKind::YtDlp.executable_name());
+    assert_eq!(
+        std::fs::read(&yt_path).unwrap_or_else(|e| panic!("read v1: {e}")),
+        b"yt-dlp-binary-v1"
+    );
+
+    let after_yt_v2 = engine
+        .install_media_tool(MediaToolKind::YtDlp)
+        .await
+        .unwrap_or_else(|e| panic!("update yt-dlp v2: {e}"));
+    assert_eq!(after_yt_v2.yt_dlp.source, ToolSource::Managed);
+    assert_eq!(
+        std::fs::read(&yt_path).unwrap_or_else(|e| panic!("read v2: {e}")),
+        b"yt-dlp-binary-v2"
+    );
+
+    // 3. Install managed ffmpeg from .zip -> extracts binary safely and takes priority over System PATH.
+    let after_ff = engine
+        .install_media_tool(MediaToolKind::Ffmpeg)
+        .await
+        .unwrap_or_else(|e| panic!("install ffmpeg zip: {e}"));
+    assert_eq!(after_ff.ffmpeg.source, ToolSource::Managed);
+    assert!(after_ff.ffmpeg.installed);
+    let ff_path = managed_bin.join(ffmpeg_exe_name);
+    assert_eq!(
+        after_ff.ffmpeg.path.as_deref(),
+        Some(ff_path.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        std::fs::read(&ff_path).unwrap_or_else(|e| panic!("read ffmpeg: {e}")),
+        ffmpeg_payload
+    );
+
+    // 4. Error handling on 404 mirror leaves no .tmp artifacts behind.
+    let broken_bin = dir.path().join("broken-bin");
+    let broken_engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: dir.path().join("broken.db"),
+            default_download_dir: dir.path().join("downloads2"),
+        },
+        ToolConfig {
+            managed_bin_dir: Some(broken_bin.clone()),
+            search_system_path: Some(false),
+            yt_dlp_download_url: Some(format!("{base_url}/broken")),
+            ..ToolConfig::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open broken: {e}"));
+
+    let Err(err) = broken_engine
+        .install_media_tool(MediaToolKind::YtDlp)
+        .await
+    else {
+        panic!("expected 404 install failure");
+    };
+    assert!(err.to_string().contains("404"));
+    let leftovers: Vec<_> = std::fs::read_dir(&broken_bin)
+        .unwrap_or_else(|e| panic!("read_dir: {e}"))
+        .collect();
+    assert!(leftovers.is_empty(), "failed install must clean up temp files");
+
+    broken_engine.shutdown().await;
+    engine.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn unified_media_engine_probe_stderr_progress_pause_resume_cancel_and_categories() {
+    let dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let stub_dir = dir.path().join("stubs");
+    std::fs::create_dir_all(&stub_dir).unwrap_or_else(|e| panic!("mkdir stubs: {e}"));
+
+    let args_log = dir.path().join("args.log");
+    let slow_flag = dir.path().join("slow.flag");
+    let stub_yt_dlp = write_stub_yt_dlp(&stub_dir, &args_log, &slow_flag);
+
+    let dl_dir = dir.path().join("downloads");
+    let engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: dir.path().join("media.db"),
+            default_download_dir: dl_dir.clone(),
+        },
+        ToolConfig {
+            managed_bin_dir: Some(stub_dir.clone()),
+            yt_dlp_override_path: Some(stub_yt_dlp),
+            ffmpeg_override_path: None,
+            search_system_path: Some(false),
+            ..ToolConfig::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open media engine: {e}"));
+
+    // 1. Version detection & probing through stub yt-dlp.
+    let tools = engine.get_media_tools_status().await;
+    assert!(tools.yt_dlp.installed);
+    assert_eq!(tools.yt_dlp.source, ToolSource::Managed);
+    assert_eq!(tools.yt_dlp.version.as_deref(), Some("2026.11.27-stub"));
+
+    let probe = engine
+        .probe_media_url(
+            "https://www.youtube.com/watch?v=demo123&list=PLxyz",
+            &BTreeMap::new(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("probe: {e}"));
+    assert_eq!(probe.title, "Demo Rust Talk");
+    assert_eq!(probe.uploader.as_deref(), Some("PhierChannel"));
+    assert_eq!(probe.duration_seconds, Some(245));
+    assert!(probe.is_playlist);
+    assert_eq!(probe.formats[0].preset, MediaFormatPreset::BestMp4);
+
+    // 2. Audio-only download routes to Audio category, parses stderr progress, verifies checksum.
+    let mut rx = engine.subscribe();
+    let audio_rec = engine
+        .add_download(AddDownloadRequest {
+            url: "https://www.youtube.com/watch?v=demo123&list=PLxyz".to_string(),
+            filename: Some("Demo Rust Talk".to_string()),
+            kind: DownloadKind::Media,
+            media_format: Some(MediaFormatPreset::AudioMp3),
+            media_format_label: Some("Audio Only (MP3)".to_string()),
+            media_playlist: false,
+            speed_limit_bps: Some(131_072),
+            ..AddDownloadRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("add audio: {e}"));
+    assert_eq!(audio_rec.kind, DownloadKind::Media);
+    assert_eq!(audio_rec.category_id.as_deref(), Some("audio"));
+
+    let events = wait_for_status(&mut rx, &audio_rec.id, DownloadStatus::Completed).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Progress { id, downloaded_bytes, .. } if id == &audio_rec.id && *downloaded_bytes > 0)),
+        "media download must stream live EngineEvent::Progress from stderr"
+    );
+
+    let done_audio = engine
+        .get_download(&audio_rec.id)
+        .await
+        .unwrap_or_else(|e| panic!("get audio: {e}"));
+    assert_eq!(done_audio.status, DownloadStatus::Completed);
+    let final_audio_path = done_audio
+        .final_path
+        .as_deref()
+        .unwrap_or_else(|| panic!("missing final_path"));
+    assert!(final_audio_path.ends_with(".mp3"));
+    assert!(Path::new(final_audio_path).is_file());
+
+    let bytes = std::fs::read(final_audio_path).unwrap_or_else(|e| panic!("read final: {e}"));
+    let expected_sha = format!("{:x}", Sha256::digest(&bytes));
+    let verified = engine
+        .verify_checksum(&audio_rec.id, Some(ChecksumAlgorithm::Sha256), Some(expected_sha))
+        .await
+        .unwrap_or_else(|e| panic!("verify checksum: {e}"));
+    assert_eq!(verified.checksum_status, ChecksumStatus::Verified);
+
+    let logged = std::fs::read_to_string(&args_log).unwrap_or_else(|e| panic!("read args: {e}"));
+    assert!(logged.contains("--no-simulate"));
+    assert!(logged.contains("--no-quiet"));
+    assert!(logged.contains("--no-playlist"));
+    assert!(logged.contains("--limit-rate 131072"));
+    assert!(logged.contains("--audio-format mp3"));
+
+    // 3. Video download: Pause preserves .part, Resume runs with --continue and completes.
+    std::fs::write(&slow_flag, b"1").unwrap_or_else(|e| panic!("write slow flag: {e}"));
+    let video_rec = engine
+        .add_download(AddDownloadRequest {
+            url: "https://www.youtube.com/watch?v=slowvideo".to_string(),
+            filename: Some("Slow Video".to_string()),
+            kind: DownloadKind::Media,
+            media_format: Some(MediaFormatPreset::Video720p),
+            media_format_label: Some("720p (MP4)".to_string()),
+            ..AddDownloadRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("add slow video: {e}"));
+    assert_eq!(video_rec.category_id.as_deref(), Some("video"));
+
+    let deadline = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => panic!("timed out waiting for slow video progress"),
+            ev = rx.recv() => {
+                if let Ok(EngineEvent::Progress { id, .. }) = ev && id == video_rec.id {
+                    break;
+                }
+            }
+        }
+    }
+
+    let paused = engine
+        .pause_download(&video_rec.id)
+        .await
+        .unwrap_or_else(|e| panic!("pause: {e}"));
+    assert_eq!(paused.status, DownloadStatus::Paused);
+    let part_path = paused
+        .temp_path
+        .as_deref()
+        .unwrap_or_else(|| panic!("expected temp_path on paused media"));
+    assert!(
+        Path::new(part_path).is_file(),
+        "pausing media download must preserve .part file"
+    );
+
+    let _ = std::fs::remove_file(&slow_flag);
+    engine
+        .resume_download(&video_rec.id)
+        .await
+        .unwrap_or_else(|e| panic!("resume: {e}"));
+    wait_for_status(&mut rx, &video_rec.id, DownloadStatus::Completed).await;
+    let done_video = engine
+        .get_download(&video_rec.id)
+        .await
+        .unwrap_or_else(|e| panic!("get video: {e}"));
+    assert!(
+        done_video
+            .final_path
+            .as_deref()
+            .is_some_and(|p| p.ends_with(".mp4") && Path::new(p).is_file())
+    );
+    let logged_after_resume =
+        std::fs::read_to_string(&args_log).unwrap_or_else(|e| panic!("read args 2: {e}"));
+    assert!(logged_after_resume.contains("--continue"));
+
+    // 4. Cancel cleans up partial files strictly for target stem without touching sibling prefix files.
+    let video_dir = dl_dir.join("Video");
+    std::fs::create_dir_all(&video_dir).unwrap_or_else(|e| panic!("mkdir video: {e}"));
+    let sibling_part = video_dir.join("Cancel Video (1).mp4.part");
+    std::fs::write(&sibling_part, b"keep-me").unwrap_or_else(|e| panic!("write sibling: {e}"));
+
+    std::fs::write(&slow_flag, b"1").unwrap_or_else(|e| panic!("write slow flag 2: {e}"));
+    let cancel_rec = engine
+        .add_download(AddDownloadRequest {
+            url: "https://www.youtube.com/watch?v=cancelvideo".to_string(),
+            filename: Some("Cancel Video".to_string()),
+            kind: DownloadKind::Media,
+            media_format: Some(MediaFormatPreset::BestMp4),
+            ..AddDownloadRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("add cancel video: {e}"));
+
+    let deadline2 = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(deadline2);
+    loop {
+        tokio::select! {
+            _ = &mut deadline2 => panic!("timed out waiting for cancel video progress"),
+            ev = rx.recv() => {
+                if let Ok(EngineEvent::Progress { id, .. }) = ev && id == cancel_rec.id {
+                    break;
+                }
+            }
+        }
+    }
+
+    let cancelled = engine
+        .cancel_download(&cancel_rec.id, true)
+        .await
+        .unwrap_or_else(|e| panic!("cancel: {e}"));
+    assert_eq!(cancelled.status, DownloadStatus::Cancelled);
+    let cancelled_part = video_dir.join("Cancel Video.mp4.part");
+    assert!(
+        !cancelled_part.exists(),
+        "cancel with delete_part=true must delete partial media files"
+    );
+    assert!(
+        sibling_part.is_file(),
+        "cleanup must never delete sibling partial files sharing only a prefix"
+    );
+
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn additive_migration_v2_preserves_existing_v1_downloads() {
+    let dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let db_path = dir.path().join("legacy_v1.db");
+    let dl_dir = dir.path().join("downloads");
+
+    {
+        let conn =
+            rusqlite::Connection::open(&db_path).unwrap_or_else(|e| panic!("open sqlite: {e}"));
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap_or_else(|e| panic!("create schema_migrations: {e}"));
+        conn.execute_batch(include_str!("../src/migrations/0001_initial.sql"))
+            .unwrap_or_else(|e| panic!("apply v1: {e}"));
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-11-26T00:00:00Z')",
+            [],
+        )
+        .unwrap_or_else(|e| panic!("insert v1 migration: {e}"));
+        conn.execute(
+            "INSERT INTO downloads (id, url, filename, destination_dir, status, queue_id, created_at, updated_at) \
+             VALUES ('legacy-1', 'https://example.com/old.zip', 'old.zip', 'C:/Downloads', 'completed', 'default', '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z')",
+            [],
+        )
+        .unwrap_or_else(|e| panic!("insert legacy row: {e}"));
+    }
+
+    let engine = DownloadEngine::open(EngineConfig {
+        db_path,
+        default_download_dir: dl_dir,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("open upgraded db: {e}"));
+
+    let legacy = engine
+        .get_download("legacy-1")
+        .await
+        .unwrap_or_else(|e| panic!("get legacy: {e}"));
+    assert_eq!(legacy.filename, "old.zip");
+    assert_eq!(legacy.kind, DownloadKind::Http);
+    assert_eq!(legacy.media_format, None);
+    assert!(!legacy.media_playlist);
+
+    engine.shutdown().await;
+}

@@ -1,0 +1,999 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use serde::Deserialize;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use url::Url;
+use uuid::Uuid;
+
+use crate::checksum::compute_file_checksum;
+use crate::error::EngineError;
+use crate::model::{
+    ChecksumStatus, DownloadRecord, DownloadStatus, DuplicatePolicy, EngineEvent,
+    MediaFormatOption, MediaFormatPreset, MediaProbeResult, MediaToolKind, ToolConfig,
+};
+use crate::probe::sanitize_filename;
+use crate::tools::{configure_background_command, kill_child_tree, resolve_tool_path_async};
+use crate::transfer::{TransferContext, TransferStop};
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const PROGRESS_PREFIX: &str = "PHIERDL_PROG|";
+const FILEPATH_PREFIX: &str = "PHIERDL_FILE|";
+
+const MEDIA_SITE_HOSTS: &[&str] = &[
+    "youtube.com",
+    "youtu.be",
+    "vimeo.com",
+    "twitch.tv",
+    "tiktok.com",
+    "dailymotion.com",
+    "dai.ly",
+    "soundcloud.com",
+    "x.com",
+    "twitter.com",
+    "instagram.com",
+    "reddit.com",
+    "redd.it",
+    "bilibili.com",
+    "rumble.com",
+    "bandcamp.com",
+    "facebook.com",
+    "fb.watch",
+    "streamable.com",
+];
+
+const DIRECT_NON_MEDIA_EXTENSIONS: &[&str] = &[
+    "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "bz2", "iso", "img", "exe", "msi", "dmg", "pkg",
+    "deb", "rpm", "apk", "pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "bin",
+];
+
+/// Returns `true` if `raw` points to a known streaming video/audio site that should be probed
+/// with `yt-dlp` instead of downloaded directly as HTML.
+pub fn is_media_site_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+
+    let host_matches = MEDIA_SITE_HOSTS
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")));
+    if !host_matches {
+        return false;
+    }
+
+    // Never treat an explicit direct archive/installer link as a streaming page.
+    if let Some(last_segment) = parsed.path_segments().and_then(Iterator::last)
+        && let Some((stem, ext)) = last_segment.rsplit_once('.')
+        && !stem.is_empty()
+        && DIRECT_NON_MEDIA_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+    {
+        return false;
+    }
+
+    true
+}
+
+/// Escapes `%` as `%%` so literal filenames/titles never trigger `yt-dlp` output template expansion.
+pub fn escape_yt_dlp_template_literal(raw: &str) -> String {
+    raw.replace('%', "%%")
+}
+
+/// Builds deterministic `yt-dlp` probe CLI arguments for a URL, safe non-credential headers,
+/// and an optional domain-scoped Netscape cookie file.
+pub fn build_probe_args(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    cookies_file: Option<&Path>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--no-warnings".to_string(),
+        "--no-playlist".to_string(),
+    ];
+    if let Some(cookie_path) = cookies_file {
+        args.push(format!("--cookies={}", cookie_path.to_string_lossy()));
+    }
+    append_safe_header_args(&mut args, headers);
+    args.push("--".to_string());
+    args.push(url.trim().to_string());
+    args
+}
+
+/// Parameters for generating `yt-dlp` execution arguments.
+#[derive(Debug, Clone)]
+pub struct MediaDownloadArgsSpec<'a> {
+    pub url: &'a str,
+    pub preset: MediaFormatPreset,
+    pub media_playlist: bool,
+    pub dest_dir: &'a Path,
+    pub output_template: &'a str,
+    pub force_overwrite: bool,
+    pub resume: bool,
+    pub ffmpeg_path: Option<&'a Path>,
+    pub rate_limit_bps: Option<u64>,
+    pub headers: &'a BTreeMap<String, String>,
+    pub cookies_file: Option<&'a Path>,
+}
+
+/// Builds deterministic `yt-dlp` download CLI arguments.
+pub fn build_download_args(spec: &MediaDownloadArgsSpec<'_>) -> Vec<String> {
+    let mut args = vec![
+        "--no-simulate".to_string(),
+        "--no-quiet".to_string(),
+        "--newline".to_string(),
+        "--no-warnings".to_string(),
+        if spec.resume {
+            "--continue".to_string()
+        } else {
+            "--no-continue".to_string()
+        },
+        "--progress".to_string(),
+        format!(
+            "--progress-template=download:{PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.filename)s"
+        ),
+        format!("--print=after_move:{FILEPATH_PREFIX}%(filepath)s"),
+    ];
+
+    if spec.media_playlist {
+        args.push("--yes-playlist".to_string());
+    } else {
+        args.push("--no-playlist".to_string());
+    }
+
+    args.push("-f".to_string());
+    args.push(spec.preset.format_selector().to_string());
+
+    if spec.preset.is_audio_only() {
+        args.push("-x".to_string());
+        args.push("--audio-format".to_string());
+        args.push(spec.preset.output_ext().to_string());
+    } else {
+        args.push("--merge-output-format".to_string());
+        args.push("mp4".to_string());
+    }
+
+    if spec.force_overwrite {
+        args.push("--force-overwrites".to_string());
+    } else {
+        args.push("--no-overwrites".to_string());
+    }
+
+    if let Some(ffmpeg) = spec.ffmpeg_path {
+        args.push(format!("--ffmpeg-location={}", ffmpeg.to_string_lossy()));
+    }
+
+    if let Some(bps) = spec.rate_limit_bps.filter(|&v| v > 0) {
+        args.push("--limit-rate".to_string());
+        args.push(bps.to_string());
+    }
+
+    if let Some(cookie_path) = spec.cookies_file {
+        args.push(format!("--cookies={}", cookie_path.to_string_lossy()));
+    }
+
+    // Pass destination directory separately via --paths so directory paths containing `%`
+    // are never evaluated as output-template placeholders.
+    args.push(format!("--paths={}", spec.dest_dir.to_string_lossy()));
+    args.push(format!("--output={}", spec.output_template));
+
+    append_safe_header_args(&mut args, spec.headers);
+
+    args.push("--".to_string());
+    args.push(spec.url.trim().to_string());
+    args
+}
+
+/// Appends safe non-credential HTTP headers using `--add-header=<k>:<v>` (preventing flag
+/// ambiguity and CRLF/NUL injection). `Cookie` and `Authorization` are intentionally excluded
+/// from global `--add-header` so credentials never leak cross-origin to redirects/CDNs.
+fn append_safe_header_args(args: &mut Vec<String>, headers: &BTreeMap<String, String>) {
+    for (key, value) in headers {
+        let k = key.trim();
+        let v = value.trim();
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("authorization") {
+            continue;
+        }
+        if k.contains(':')
+            || k.contains('\r')
+            || k.contains('\n')
+            || k.contains('\0')
+            || v.contains('\r')
+            || v.contains('\n')
+            || v.contains('\0')
+        {
+            continue;
+        }
+        args.push(format!("--add-header={k}:{v}"));
+    }
+}
+
+/// RAII guard that removes a temporary Netscape cookies file when dropped.
+struct TempCookieFile {
+    path: PathBuf,
+}
+
+impl TempCookieFile {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempCookieFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Writes any `Cookie` header from `headers` into a domain-scoped temporary Netscape cookie jar
+/// restricted strictly to `url`'s host so `yt-dlp` never leaks cookies to third-party origins.
+async fn create_scoped_cookie_file(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) -> Option<TempCookieFile> {
+    let raw_cookie = headers
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("cookie"))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())?;
+
+    let parsed = Url::parse(url.trim()).ok()?;
+    let host = parsed.host_str()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let secure_flag = if parsed.scheme() == "https" {
+        "TRUE"
+    } else {
+        "FALSE"
+    };
+
+    let mut content = String::from("# Netscape HTTP Cookie File\n");
+    let mut count = 0usize;
+    for pair in raw_cookie.split(';') {
+        let trimmed = pair.trim();
+        let Some((name, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let n = name.trim();
+        let v = val.trim();
+        if n.is_empty()
+            || n.contains(['\t', '\r', '\n', '\0'])
+            || v.contains(['\t', '\r', '\n', '\0'])
+        {
+            continue;
+        }
+        // Scope strictly to the exact target host (`include_subdomains = FALSE`).
+        content.push_str(&format!("{host}\tFALSE\t/\t{secure_flag}\t0\t{n}\t{v}\n"));
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+
+    let path = std::env::temp_dir().join(format!("phierdl-cookies-{}.txt", Uuid::new_v4().simple()));
+    tokio::fs::write(&path, content.as_bytes()).await.ok()?;
+    Some(TempCookieFile { path })
+}
+
+/// Parsed live progress snapshot emitted by our `--progress-template`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaProgressLine {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+    pub filename: Option<String>,
+}
+
+/// Parses a single stdout/stderr line emitted by `yt-dlp --progress-template`.
+pub fn parse_progress_line(line: &str) -> Option<MediaProgressLine> {
+    let payload = line.trim().strip_prefix(PROGRESS_PREFIX)?;
+    let mut parts = payload.splitn(6, '|');
+    let downloaded_raw = parts.next()?;
+    let total_raw = parts.next()?;
+    let total_est_raw = parts.next()?;
+    let speed_raw = parts.next()?;
+    let eta_raw = parts.next()?;
+    let filename_raw = parts.next().unwrap_or("");
+
+    let downloaded_bytes = parse_optional_u64(downloaded_raw).unwrap_or(0);
+    let total_bytes = parse_optional_u64(total_raw).or_else(|| parse_optional_u64(total_est_raw));
+    let speed_bps = parse_optional_u64(speed_raw).unwrap_or(0);
+    let eta_seconds = parse_optional_u64(eta_raw);
+    let filename = Some(filename_raw.trim())
+        .filter(|s| !s.is_empty() && *s != "NA" && *s != "None")
+        .map(ToOwned::to_owned);
+
+    Some(MediaProgressLine {
+        downloaded_bytes,
+        total_bytes,
+        speed_bps,
+        eta_seconds,
+        filename,
+    })
+}
+
+/// Parses a final file path line emitted by `--print=after_move:PHIERDL_FILE|%(filepath)s`.
+pub fn parse_filepath_line(line: &str) -> Option<String> {
+    let path = line.trim().strip_prefix(FILEPATH_PREFIX)?.trim();
+    if path.is_empty() || path == "NA" || path == "None" {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+fn parse_optional_u64(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("na")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
+        return None;
+    }
+    if let Ok(int_val) = trimmed.parse::<u64>() {
+        return Some(int_val);
+    }
+    let float_val = trimmed.parse::<f64>().ok()?;
+    if float_val.is_finite() && float_val >= 0.0 {
+        Some(float_val.round() as u64)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawYtDlpFormat {
+    height: Option<u32>,
+    vcodec: Option<String>,
+    acodec: Option<String>,
+    filesize: Option<u64>,
+    filesize_approx: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawYtDlpProbe {
+    #[serde(rename = "_type")]
+    kind: Option<String>,
+    title: Option<String>,
+    uploader: Option<String>,
+    channel: Option<String>,
+    duration: Option<f64>,
+    thumbnail: Option<String>,
+    playlist_count: Option<u32>,
+    entries: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    formats: Vec<RawYtDlpFormat>,
+}
+
+/// Parses `yt-dlp --dump-single-json` output into normalized PhierDL probe metadata and presets.
+pub fn parse_probe_json(url: &str, raw_json: &str) -> Result<MediaProbeResult, EngineError> {
+    let parsed: RawYtDlpProbe = serde_json::from_str(raw_json)
+        .map_err(|err| EngineError::MediaTool(format!("failed to parse yt-dlp metadata: {err}")))?;
+
+    let title = parsed
+        .title
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Untitled media".to_string());
+    let uploader = parsed
+        .uploader
+        .or(parsed.channel)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let duration_seconds = parsed
+        .duration
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map(|d| d.round() as u64);
+    let url_has_list_param = Url::parse(url)
+        .ok()
+        .is_some_and(|u| u.query_pairs().any(|(k, v)| k == "list" && !v.trim().is_empty()));
+    let playlist_count = parsed
+        .playlist_count
+        .or_else(|| parsed.entries.as_ref().map(|e| e.len() as u32));
+    let is_playlist = parsed.kind.as_deref() == Some("playlist")
+        || url_has_list_param
+        || playlist_count.is_some_and(|c| c > 1);
+
+    let max_video_height = parsed
+        .formats
+        .iter()
+        .filter(|f| f.vcodec.as_deref() != Some("none"))
+        .filter_map(|f| f.height)
+        .max();
+
+    let best_audio_size = parsed
+        .formats
+        .iter()
+        .filter(|f| {
+            f.vcodec.as_deref() == Some("none")
+                && f.acodec.as_deref().is_some_and(|a| a != "none")
+        })
+        .filter_map(|f| f.filesize.or(f.filesize_approx))
+        .max();
+
+    let mut formats = Vec::new();
+    for preset in MediaFormatPreset::ALL {
+        if let Some(cap_height) = preset.max_height()
+            && let Some(max_h) = max_video_height
+            && max_h < cap_height
+        {
+            continue;
+        }
+        let filesize_approx = if preset.is_audio_only() {
+            best_audio_size
+        } else {
+            estimate_video_preset_size(&parsed.formats, preset.max_height(), best_audio_size)
+        };
+        formats.push(MediaFormatOption {
+            preset,
+            label: preset.label().to_string(),
+            resolution: preset.resolution_label().map(ToOwned::to_owned),
+            ext: preset.output_ext().to_string(),
+            audio_only: preset.is_audio_only(),
+            filesize_approx,
+        });
+    }
+
+    Ok(MediaProbeResult {
+        url: url.trim().to_string(),
+        title,
+        uploader,
+        duration_seconds,
+        thumbnail: parsed.thumbnail,
+        is_playlist,
+        playlist_count,
+        formats,
+    })
+}
+
+fn estimate_video_preset_size(
+    formats: &[RawYtDlpFormat],
+    max_height: Option<u32>,
+    best_audio_size: Option<u64>,
+) -> Option<u64> {
+    let best_video = formats
+        .iter()
+        .filter(|f| f.vcodec.as_deref() != Some("none"))
+        .filter(|f| match (max_height, f.height) {
+            (Some(cap), Some(h)) => h <= cap,
+            (Some(_), None) => false,
+            (None, _) => true,
+        })
+        .max_by_key(|f| (f.height.unwrap_or(0), f.filesize.or(f.filesize_approx).unwrap_or(0)))?;
+
+    let video_size = best_video.filesize.or(best_video.filesize_approx)?;
+    if best_video.acodec.as_deref() == Some("none") {
+        Some(video_size.saturating_add(best_audio_size.unwrap_or(0)))
+    } else {
+        Some(video_size)
+    }
+}
+
+/// Probes a video/audio page URL via `yt-dlp --dump-single-json --no-playlist`.
+pub async fn probe_media_url(
+    managed_bin_dir: &Path,
+    tool_config: &ToolConfig,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<MediaProbeResult, EngineError> {
+    let parsed_url = Url::parse(url.trim())
+        .map_err(|_| EngineError::InvalidUrl(format!("invalid URL: {url}")))?;
+    if parsed_url.scheme() != "http" && parsed_url.scheme() != "https" {
+        return Err(EngineError::InvalidUrl(
+            "only http and https URLs are supported".to_string(),
+        ));
+    }
+
+    let (_, yt_dlp_opt) = resolve_tool_path_async(
+        MediaToolKind::YtDlp,
+        managed_bin_dir.to_path_buf(),
+        tool_config.clone(),
+    )
+    .await;
+    let yt_dlp = yt_dlp_opt.ok_or_else(|| {
+        EngineError::ToolMissing(
+            "yt-dlp is not installed. Install it from Settings → Media tools or click Install yt-dlp."
+                .to_string(),
+        )
+    })?;
+
+    let cookie_file = create_scoped_cookie_file(parsed_url.as_str(), headers).await;
+    let args = build_probe_args(
+        parsed_url.as_str(),
+        headers,
+        cookie_file.as_ref().map(TempCookieFile::path),
+    );
+    let mut cmd = Command::new(&yt_dlp);
+    cmd.args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    configure_background_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| EngineError::MediaTool(format!("failed to start yt-dlp: {err}")))?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| EngineError::MediaTool("yt-dlp stdout pipe unavailable".to_string()))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| EngineError::MediaTool("yt-dlp stderr pipe unavailable".to_string()))?;
+
+    let out_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf).await;
+        buf
+    });
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf).await;
+        buf
+    });
+
+    let wait_res = tokio::time::timeout(PROBE_TIMEOUT, child.wait()).await;
+    let status = match wait_res {
+        Ok(Ok(st)) => st,
+        Ok(Err(err)) => {
+            kill_child_tree(&mut child).await;
+            out_task.abort();
+            err_task.abort();
+            return Err(EngineError::MediaTool(format!("yt-dlp probe failed: {err}")));
+        }
+        Err(_) => {
+            kill_child_tree(&mut child).await;
+            out_task.abort();
+            err_task.abort();
+            return Err(EngineError::MediaTool(
+                "yt-dlp probe timed out after 30 seconds".to_string(),
+            ));
+        }
+    };
+
+    let stdout_bytes = out_task.await.unwrap_or_default();
+    let stderr_bytes = err_task.await.unwrap_or_default();
+
+    if !status.success() {
+        let stderr_str = String::from_utf8_lossy(&stderr_bytes);
+        let detail = stderr_str
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("yt-dlp exited with an error")
+            .trim();
+        return Err(EngineError::MediaTool(detail.to_string()));
+    }
+
+    let stdout_str = String::from_utf8_lossy(&stdout_bytes);
+    let json_line = stdout_str
+        .lines()
+        .find(|l| l.trim_start().starts_with('{'))
+        .unwrap_or(stdout_str.trim());
+
+    parse_probe_json(parsed_url.as_str(), json_line)
+}
+
+/// Ensures `filename` has the expected extension for `preset` (e.g., `.mp4`, `.mp3`, `.m4a`).
+pub fn ensure_media_filename(raw_name: &str, preset: MediaFormatPreset) -> String {
+    let clean = sanitize_filename(raw_name);
+    let ext = preset.output_ext();
+    let stem = match clean.rsplit_once('.') {
+        Some((s, existing_ext))
+            if !s.is_empty()
+                && matches!(
+                    existing_ext.to_ascii_lowercase().as_str(),
+                    "mp4" | "mkv" | "webm" | "mov" | "mp3" | "m4a" | "opus" | "wav" | "flac"
+                ) =>
+        {
+            s
+        }
+        _ => clean.as_str(),
+    };
+    let stem = if stem.trim().is_empty() {
+        "media"
+    } else {
+        stem.trim()
+    };
+    format!("{stem}.{ext}")
+}
+
+/// Resolves a non-colliding output filename in `dest_dir` according to `policy` for single-media transfers.
+pub async fn resolve_media_output_filename(
+    dest_dir: &Path,
+    base_filename: &str,
+    policy: DuplicatePolicy,
+    resume: bool,
+) -> Result<(String, bool), EngineError> {
+    if resume {
+        return Ok((base_filename.to_string(), false));
+    }
+    let candidate = dest_dir.join(base_filename);
+    let exists = tokio::fs::try_exists(&candidate).await.unwrap_or(false);
+    if !exists {
+        return Ok((base_filename.to_string(), false));
+    }
+
+    match policy {
+        DuplicatePolicy::Overwrite => Ok((base_filename.to_string(), true)),
+        DuplicatePolicy::Prompt => Err(EngineError::DuplicateFile {
+            filename: base_filename.to_string(),
+            path: candidate.to_string_lossy().into_owned(),
+        }),
+        DuplicatePolicy::AutoRename => {
+            let (stem, ext) = match base_filename.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() => (s, Some(e)),
+                _ => (base_filename, None),
+            };
+            for idx in 1..10_000_u32 {
+                let next_name = match ext {
+                    Some(e) => format!("{stem} ({idx}).{e}"),
+                    None => format!("{stem} ({idx})"),
+                };
+                if !tokio::fs::try_exists(dest_dir.join(&next_name))
+                    .await
+                    .unwrap_or(false)
+                {
+                    return Ok((next_name, false));
+                }
+            }
+            Err(EngineError::InvalidDestination(
+                "too many duplicate files in destination directory".to_string(),
+            ))
+        }
+    }
+}
+
+enum PipeLine {
+    Stdout(String),
+    Stderr(String),
+}
+
+/// Executes a unified media download via `yt-dlp`, streaming live progress from both stdout and
+/// stderr into `ctx.events` and honoring pause, cancel, resume (`--continue`), speed limits
+/// (`--limit-rate`), and post-completion checksums.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_media_transfer(
+    ctx: &TransferContext,
+    managed_bin_dir: &Path,
+    tool_config: &ToolConfig,
+    record: &mut DownloadRecord,
+    effective_rate_limit_bps: Option<u64>,
+    duplicate_policy: DuplicatePolicy,
+    resume: bool,
+) -> Result<TransferStop, EngineError> {
+    let ((_, yt_dlp_opt), (_, ffmpeg_opt)) = tokio::join!(
+        resolve_tool_path_async(
+            MediaToolKind::YtDlp,
+            managed_bin_dir.to_path_buf(),
+            tool_config.clone(),
+        ),
+        resolve_tool_path_async(
+            MediaToolKind::Ffmpeg,
+            managed_bin_dir.to_path_buf(),
+            tool_config.clone(),
+        ),
+    );
+    let yt_dlp = yt_dlp_opt.ok_or_else(|| {
+        EngineError::ToolMissing(
+            "yt-dlp is not installed. Install it from Settings → Media tools.".to_string(),
+        )
+    })?;
+
+    let dest_dir = PathBuf::from(&record.destination_dir);
+    tokio::fs::create_dir_all(&dest_dir).await?;
+
+    let preset = record.media_format.unwrap_or(MediaFormatPreset::BestMp4);
+    if record.media_format.is_none() {
+        record.media_format = Some(preset);
+    }
+    if record.media_format_label.is_none() {
+        record.media_format_label = Some(preset.label().to_string());
+    }
+
+    let (resolved_filename, force_overwrite) = if record.media_playlist {
+        (
+            record.filename.clone(),
+            duplicate_policy == DuplicatePolicy::Overwrite,
+        )
+    } else {
+        let desired = ensure_media_filename(&record.filename, preset);
+        resolve_media_output_filename(&dest_dir, &desired, duplicate_policy, resume).await?
+    };
+
+    record.filename = resolved_filename.clone();
+    let stem = resolved_filename
+        .rsplit_once('.')
+        .map_or(resolved_filename.as_str(), |(s, _)| s);
+    let output_template = if record.media_playlist {
+        "%(playlist_index)03d - %(title)s.%(ext)s".to_string()
+    } else {
+        format!("{}.%(ext)s", escape_yt_dlp_template_literal(stem))
+    };
+
+    let expected_part = dest_dir.join(format!("{resolved_filename}.part"));
+    if record.temp_path.is_none() && !record.media_playlist {
+        record.temp_path = Some(expected_part.to_string_lossy().into_owned());
+    }
+
+    record.status = DownloadStatus::Downloading;
+    record.error_message = None;
+    record.updated_at = Utc::now().to_rfc3339();
+    ctx.db.update_download(record.clone()).await?;
+    let _ = ctx.events.send(EngineEvent::StatusChanged {
+        id: record.id.clone(),
+        status: DownloadStatus::Downloading,
+        error_message: None,
+        download: record.clone(),
+    });
+
+    if ctx.cancel.is_cancelled() {
+        return Ok(TransferStop::Cancelled);
+    }
+
+    let cookie_file = create_scoped_cookie_file(&record.url, &record.headers).await;
+    let args = build_download_args(&MediaDownloadArgsSpec {
+        url: &record.url,
+        preset,
+        media_playlist: record.media_playlist,
+        dest_dir: &dest_dir,
+        output_template: &output_template,
+        force_overwrite,
+        resume,
+        ffmpeg_path: ffmpeg_opt.as_deref(),
+        rate_limit_bps: effective_rate_limit_bps,
+        headers: &record.headers,
+        cookies_file: cookie_file.as_ref().map(TempCookieFile::path),
+    });
+
+    let mut cmd = Command::new(&yt_dlp);
+    cmd.args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    configure_background_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| EngineError::MediaTool(format!("failed to spawn yt-dlp: {err}")))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| EngineError::MediaTool("yt-dlp stdout pipe unavailable".to_string()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| EngineError::MediaTool("yt-dlp stderr pipe unavailable".to_string()))?;
+
+    let (line_tx, mut line_rx) = mpsc::channel::<PipeLine>(256);
+    let out_tx = line_tx.clone();
+    let stdout_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if out_tx.send(PipeLine::Stdout(line)).await.is_err() {
+                break;
+            }
+        }
+    });
+    let err_tx = line_tx;
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if err_tx.send(PipeLine::Stderr(line)).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut reported_final_path: Option<String> = None;
+    let mut stderr_tail: Vec<String> = Vec::new();
+    let mut last_checkpoint = Instant::now();
+
+    loop {
+        let next_msg = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => {
+                kill_child_tree(&mut child).await;
+                stdout_task.abort();
+                stderr_task.abort();
+                record.speed_bps = 0;
+                record.eta_seconds = None;
+                record.updated_at = Utc::now().to_rfc3339();
+                let _ = ctx.db.update_download(record.clone()).await;
+                return Ok(TransferStop::Cancelled);
+            }
+            msg = line_rx.recv() => msg,
+        };
+
+        let Some(pipe_line) = next_msg else {
+            break;
+        };
+
+        let (is_stderr, line) = match pipe_line {
+            PipeLine::Stdout(l) => (false, l),
+            PipeLine::Stderr(l) => (true, l),
+        };
+
+        if let Some(fp) = parse_filepath_line(&line) {
+            reported_final_path = Some(fp);
+            continue;
+        }
+        if let Some(prog) = parse_progress_line(&line) {
+            record.downloaded_bytes = prog.downloaded_bytes;
+            if prog.total_bytes.is_some() {
+                record.total_bytes = prog.total_bytes;
+            }
+            record.speed_bps = prog.speed_bps;
+            record.eta_seconds = prog.eta_seconds;
+            if let Some(ref active_file) = prog.filename {
+                record.temp_path = Some(format!("{active_file}.part"));
+            }
+
+            let _ = ctx.events.send(EngineEvent::Progress {
+                id: record.id.clone(),
+                downloaded_bytes: record.downloaded_bytes,
+                total_bytes: record.total_bytes,
+                speed_bps: record.speed_bps,
+                eta_seconds: record.eta_seconds,
+                segments: Vec::new(),
+            });
+
+            if last_checkpoint.elapsed() >= Duration::from_secs(1) {
+                last_checkpoint = Instant::now();
+                record.updated_at = Utc::now().to_rfc3339();
+                let _ = ctx.db.update_download(record.clone()).await;
+            }
+            continue;
+        }
+
+        if is_stderr {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                stderr_tail.push(trimmed.to_string());
+                if stderr_tail.len() > 24 {
+                    stderr_tail.remove(0);
+                }
+            }
+        }
+    }
+
+    let status = tokio::select! {
+        biased;
+        () = ctx.cancel.cancelled() => {
+            kill_child_tree(&mut child).await;
+            stdout_task.abort();
+            stderr_task.abort();
+            record.speed_bps = 0;
+            record.eta_seconds = None;
+            record.updated_at = Utc::now().to_rfc3339();
+            let _ = ctx.db.update_download(record.clone()).await;
+            return Ok(TransferStop::Cancelled);
+        }
+        res = child.wait() => res?,
+    };
+    let _ = stdout_task.await;
+    let _ = stderr_task.await;
+
+    if !status.success() {
+        let detail = stderr_tail
+            .last()
+            .map(String::as_str)
+            .unwrap_or("yt-dlp failed to download media");
+        return Err(EngineError::MediaTool(detail.to_string()));
+    }
+
+    let final_path = reported_final_path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dest_dir.join(&resolved_filename));
+
+    if let Some(name) = final_path.file_name().and_then(|n| n.to_str())
+        && !name.trim().is_empty()
+    {
+        record.filename = name.to_string();
+    }
+    let final_size = tokio::fs::metadata(&final_path)
+        .await
+        .map(|m| m.len())
+        .ok();
+    if let Some(size) = final_size {
+        record.total_bytes = Some(size);
+        record.downloaded_bytes = size;
+    } else if let Some(total) = record.total_bytes {
+        record.downloaded_bytes = total;
+    }
+
+    record.final_path = Some(final_path.to_string_lossy().into_owned());
+    record.temp_path = None;
+    record.speed_bps = 0;
+    record.eta_seconds = Some(0);
+
+    if let (Some(algo), Some(expected_hex)) = (
+        record.expected_checksum_algo,
+        record.expected_checksum_hex.clone(),
+    ) && tokio::fs::try_exists(&final_path).await.unwrap_or(false)
+    {
+        record.status = DownloadStatus::Verifying;
+        record.checksum_status = ChecksumStatus::Verifying;
+        record.updated_at = Utc::now().to_rfc3339();
+        ctx.db.update_download(record.clone()).await?;
+        let _ = ctx.events.send(EngineEvent::StatusChanged {
+            id: record.id.clone(),
+            status: DownloadStatus::Verifying,
+            error_message: None,
+            download: record.clone(),
+        });
+
+        let computed = compute_file_checksum(&final_path, algo).await?;
+        record.computed_checksum_algo = Some(algo);
+        record.computed_checksum_hex = Some(computed.clone());
+        record.checksum_status = if computed.eq_ignore_ascii_case(&expected_hex) {
+            ChecksumStatus::Verified
+        } else {
+            ChecksumStatus::Mismatch
+        };
+    }
+
+    let now = Utc::now().to_rfc3339();
+    record.status = DownloadStatus::Completed;
+    record.completed_at = Some(now.clone());
+    record.updated_at = now;
+    ctx.db.update_download(record.clone()).await?;
+    let _ = ctx.events.send(EngineEvent::Completed {
+        download: record.clone(),
+    });
+
+    Ok(TransferStop::Completed)
+}
+
+/// Cleans up `.part` / `.ytdl` sidecar files belonging strictly to `record` (requiring a `.`
+/// separator after `stem` so sibling downloads like `Video (1).mp4.part` are never touched).
+pub async fn cleanup_media_partial_files(record: &DownloadRecord) {
+    if let Some(temp) = record.temp_path.as_deref()
+        && tokio::fs::try_exists(temp).await.unwrap_or(false)
+    {
+        let _ = tokio::fs::remove_file(temp).await;
+    }
+    let dest_dir = PathBuf::from(&record.destination_dir);
+    let stem = record
+        .filename
+        .rsplit_once('.')
+        .map_or(record.filename.as_str(), |(s, _)| s);
+    if stem.is_empty() {
+        return;
+    }
+    let Ok(mut entries) = tokio::fs::read_dir(&dest_dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let belongs_to_stem = name_str
+            .strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with('.'));
+        if belongs_to_stem
+            && (name_str.ends_with(".part")
+                || name_str.contains(".part-")
+                || name_str.ends_with(".ytdl"))
+        {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}

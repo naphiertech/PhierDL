@@ -90,6 +90,8 @@ pub struct BrowserHandoffPayload {
     pub expected_checksum: Option<String>,
     pub queue_id: Option<String>,
     pub source: String,
+    #[serde(default)]
+    pub is_media: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -251,7 +253,9 @@ async fn handle_add_download(
     };
 
     let settings = state.engine.get_settings();
-    let requires_confirmation = body.force_confirm || !settings.auto_start_browser_downloads;
+    let is_media = phierdl_engine::is_media_site_url(&url);
+    let requires_confirmation =
+        body.force_confirm || is_media || !settings.auto_start_browser_downloads;
 
     if requires_confirmation
         && let Some(on_handoff) = &state.on_handoff
@@ -285,6 +289,7 @@ async fn handle_add_download(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "intercept".to_string()),
+            is_media,
         };
 
         on_handoff(payload);
@@ -304,6 +309,11 @@ async fn handle_add_download(
         headers: merged_headers,
         expected_checksum: body.expected_checksum,
         queue_id: body.queue_id,
+        kind: if is_media {
+            phierdl_engine::DownloadKind::Media
+        } else {
+            phierdl_engine::DownloadKind::Http
+        },
         ..AddDownloadRequest::default()
     };
 

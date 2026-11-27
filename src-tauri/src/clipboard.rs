@@ -42,7 +42,10 @@ pub fn extract_downloadable_url(raw: &str) -> Option<String> {
                 && v.to_ascii_lowercase().contains("attachment"))
     });
 
-    if has_download_ext || has_download_query {
+    if has_download_ext
+        || has_download_query
+        || phierdl_engine::is_media_site_url(parsed.as_str())
+    {
         Some(parsed.to_string())
     } else {
         None

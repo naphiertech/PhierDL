@@ -15,6 +15,9 @@ import type {
   DuplicateConflict,
   EngineEvent,
   GlobalSpeedLimit,
+  MediaProbeResult,
+  MediaToolKind,
+  MediaToolsStatus,
   QueueRecord,
   RefreshLinkRequest,
   UpdateCategoryRequest,
@@ -153,6 +156,26 @@ export async function regenerateLoopbackToken(): Promise<AppSettings> {
 export async function testNotificationSound(kind?: ChimeKind): Promise<void> {
   return invoke<void>("test_notification_sound", {
     kind: kind ?? "complete",
+  });
+}
+
+export async function getMediaToolsStatus(): Promise<MediaToolsStatus> {
+  return invoke<MediaToolsStatus>("get_media_tools_status");
+}
+
+export async function installMediaTool(
+  tool: MediaToolKind,
+): Promise<MediaToolsStatus> {
+  return invoke<MediaToolsStatus>("install_media_tool", { tool });
+}
+
+export async function probeMediaUrl(
+  url: string,
+  headers?: Record<string, string>,
+): Promise<MediaProbeResult> {
+  return invoke<MediaProbeResult>("probe_media_url", {
+    url,
+    headers: headers ?? null,
   });
 }
 

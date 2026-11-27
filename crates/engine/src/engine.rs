@@ -16,15 +16,20 @@ use crate::category::{classify_filename, normalize_extensions, resolve_category_
 use crate::checksum::{compute_file_checksum, normalize_expected_checksum};
 use crate::db::{DEFAULT_QUEUE_ID, DbHandle};
 use crate::error::EngineError;
+use crate::media::{
+    cleanup_media_partial_files, ensure_media_filename, probe_media_url, run_media_transfer,
+};
 use crate::model::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus,
-    CreateQueueRequest, DownloadFilter, DownloadRecord, DownloadStatus, DuplicatePolicy,
-    EngineConfig, EngineEvent, GlobalSpeedLimit, ProbeMetadata, QueueRecord, RefreshLinkRequest,
-    UpdateCategoryRequest, UpdateQueueRequest,
+    CreateQueueRequest, DownloadFilter, DownloadKind, DownloadRecord, DownloadStatus,
+    DuplicatePolicy, EngineConfig, EngineEvent, GlobalSpeedLimit, MediaFormatPreset,
+    MediaProbeResult, MediaToolKind, MediaToolsStatus, ProbeMetadata, QueueRecord,
+    RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
 };
 use crate::probe::{build_header_map, probe_url, resolve_filename, sanitize_filename};
 use crate::rate_limit::RateLimiter;
 use crate::scheduler::{Clock, SystemClock, is_within_schedule, validate_schedule};
+use crate::tools::{detect_media_tools, install_or_update_tool, resolve_managed_bin_dir};
 use crate::transfer::{
     MIN_SPLIT_SIZE_BYTES, TransferContext, TransferStop, run_multi_segment, run_single_stream,
 };
@@ -121,6 +126,8 @@ struct EngineInner {
     client: Client,
     events: broadcast::Sender<EngineEvent>,
     clock: Arc<dyn Clock>,
+    managed_bin_dir: PathBuf,
+    tool_config: ToolConfig,
     global_limiter: Arc<RateLimiter>,
     global_limit_state: Mutex<GlobalSpeedLimit>,
     settings: Mutex<AppSettings>,
@@ -138,13 +145,30 @@ pub struct DownloadEngine {
 impl DownloadEngine {
     /// Opens SQLite (running migrations), recovers any interrupted transfers, and initializes HTTP, queues, and settings.
     pub async fn open(config: EngineConfig) -> Result<Self, EngineError> {
-        Self::open_with_clock(config, Arc::new(SystemClock)).await
+        Self::open_with_clock_and_tools(config, Arc::new(SystemClock), ToolConfig::default()).await
     }
 
     /// Opens the engine with a custom [`Clock`] for deterministic schedule-window testing.
     pub async fn open_with_clock(
         config: EngineConfig,
         clock: Arc<dyn Clock>,
+    ) -> Result<Self, EngineError> {
+        Self::open_with_clock_and_tools(config, clock, ToolConfig::default()).await
+    }
+
+    /// Opens the engine with injectable [`ToolConfig`] paths and mirrors for offline media testing.
+    pub async fn open_with_tools(
+        config: EngineConfig,
+        tools: ToolConfig,
+    ) -> Result<Self, EngineError> {
+        Self::open_with_clock_and_tools(config, Arc::new(SystemClock), tools).await
+    }
+
+    /// Opens the engine with both a custom [`Clock`] and injectable [`ToolConfig`].
+    pub async fn open_with_clock_and_tools(
+        config: EngineConfig,
+        clock: Arc<dyn Clock>,
+        tools: ToolConfig,
     ) -> Result<Self, EngineError> {
         tokio::fs::create_dir_all(&config.default_download_dir).await?;
         let db = DbHandle::open(config.db_path.clone()).await?;
@@ -186,12 +210,15 @@ impl DownloadEngine {
         let (events, _) = broadcast::channel(1024);
         let shutdown_token = CancellationToken::new();
         let auto_resume = settings.auto_resume_on_startup;
+        let managed_bin_dir = resolve_managed_bin_dir(&config.db_path, &tools);
 
         let inner = Arc::new(EngineInner {
             db,
             client,
             events,
             clock,
+            managed_bin_dir,
+            tool_config: tools,
             global_limiter: Arc::new(RateLimiter::new(effective_bps)),
             global_limit_state: Mutex::new(persisted_limit),
             settings: Mutex::new(settings),
@@ -233,6 +260,41 @@ impl DownloadEngine {
 
     pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
         self.inner.events.subscribe()
+    }
+
+    /// Detects installation status, source (`managed` / `system` / `missing`), path, and version for `yt-dlp` and `ffmpeg`.
+    pub async fn get_media_tools_status(&self) -> MediaToolsStatus {
+        detect_media_tools(&self.inner.managed_bin_dir, &self.inner.tool_config).await
+    }
+
+    /// Downloads and atomically installs or updates `yt-dlp` or `ffmpeg` into PhierDL's managed `bin` directory.
+    pub async fn install_media_tool(
+        &self,
+        tool: MediaToolKind,
+    ) -> Result<MediaToolsStatus, EngineError> {
+        install_or_update_tool(
+            &self.inner.client,
+            tool,
+            &self.inner.managed_bin_dir,
+            &self.inner.tool_config,
+        )
+        .await
+    }
+
+    /// Probes a video/audio page URL via `yt-dlp --dump-single-json --no-playlist`.
+    pub async fn probe_media_url(
+        &self,
+        url: &str,
+        headers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<MediaProbeResult, EngineError> {
+        let _ = build_header_map(headers)?;
+        probe_media_url(
+            &self.inner.managed_bin_dir,
+            &self.inner.tool_config,
+            url,
+            headers,
+        )
+        .await
     }
 
     pub async fn list_downloads(&self) -> Result<Vec<DownloadRecord>, EngineError> {
@@ -747,20 +809,58 @@ impl DownloadEngine {
         let settings = self.get_settings();
         let categories = self.inner.db.list_categories().await?;
 
+        let is_media = req.kind == DownloadKind::Media;
+        let media_preset = if is_media {
+            Some(req.media_format.unwrap_or(MediaFormatPreset::BestMp4))
+        } else {
+            None
+        };
+        let media_format_label = if is_media {
+            req.media_format_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| media_preset.map(|p| p.label().to_string()))
+        } else {
+            None
+        };
+
         let explicit_filename = req
             .filename
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(sanitize_filename);
+            .map(|name| match media_preset {
+                Some(preset) => ensure_media_filename(name, preset),
+                None => sanitize_filename(name),
+            });
 
-        let initial_filename =
-            resolve_filename(explicit_filename.as_deref(), None, parsed.as_str());
+        let initial_filename = match (explicit_filename.as_deref(), media_preset) {
+            (Some(name), _) => name.to_string(),
+            (None, Some(preset)) => ensure_media_filename(
+                &resolve_filename(None, None, parsed.as_str()),
+                preset,
+            ),
+            (None, None) => resolve_filename(None, None, parsed.as_str()),
+        };
 
         let matched_category = req
             .category_id
             .as_deref()
             .and_then(|cid| categories.iter().find(|c| c.id == cid))
+            .or_else(|| {
+                if let Some(preset) = media_preset {
+                    let target_id = if preset.is_audio_only() {
+                        "audio"
+                    } else {
+                        "video"
+                    };
+                    categories.iter().find(|c| c.id == target_id)
+                } else {
+                    None
+                }
+            })
             .or_else(|| classify_filename(&initial_filename, &categories));
         let category_id = matched_category.map(|c| c.id.clone());
 
@@ -846,6 +946,10 @@ impl DownloadEngine {
             retry_count: 0,
             segments: Vec::new(),
             file_missing: false,
+            kind: req.kind,
+            media_format: media_preset,
+            media_format_label,
+            media_playlist: is_media && req.media_playlist,
             created_at: now.clone(),
             updated_at: now,
             completed_at: None,
@@ -947,11 +1051,15 @@ impl DownloadEngine {
         }
 
         let mut record = self.inner.db.get_download(id.to_string()).await?;
-        if delete_part
-            && let Some(temp) = record.temp_path.take()
-            && tokio::fs::try_exists(&temp).await.unwrap_or(false)
-        {
-            let _ = tokio::fs::remove_file(&temp).await;
+        if delete_part {
+            if record.kind == DownloadKind::Media {
+                cleanup_media_partial_files(&record).await;
+                record.temp_path = None;
+            } else if let Some(temp) = record.temp_path.take()
+                && tokio::fs::try_exists(&temp).await.unwrap_or(false)
+            {
+                let _ = tokio::fs::remove_file(&temp).await;
+            }
         }
         transition_status(
             &self.inner.db,
@@ -978,7 +1086,9 @@ impl DownloadEngine {
             .remove(id);
 
         let record = self.inner.db.get_download(id.to_string()).await?;
-        if let Some(temp) = record.temp_path.as_deref()
+        if record.kind == DownloadKind::Media {
+            cleanup_media_partial_files(&record).await;
+        } else if let Some(temp) = record.temp_path.as_deref()
             && tokio::fs::try_exists(temp).await.unwrap_or(false)
         {
             let _ = tokio::fs::remove_file(temp).await;
@@ -1026,7 +1136,10 @@ impl DownloadEngine {
         let _ = self.pause_download(id).await;
         let mut record = self.inner.db.get_download(id.to_string()).await?;
 
-        if let Some(temp) = record.temp_path.take()
+        if record.kind == DownloadKind::Media {
+            cleanup_media_partial_files(&record).await;
+            record.temp_path = None;
+        } else if let Some(temp) = record.temp_path.take()
             && tokio::fs::try_exists(&temp).await.unwrap_or(false)
         {
             let _ = tokio::fs::remove_file(&temp).await;
@@ -1623,11 +1736,15 @@ async fn run_download_lifecycle(
             let reason = *stop_reason.lock().unwrap_or_else(|e| e.into_inner());
             match reason {
                 Some(StopReason::Cancel { delete_part }) => {
-                    if delete_part
-                        && let Some(temp) = record.temp_path.take()
-                        && tokio::fs::try_exists(&temp).await.unwrap_or(false)
-                    {
-                        let _ = tokio::fs::remove_file(&temp).await;
+                    if delete_part {
+                        if record.kind == DownloadKind::Media {
+                            cleanup_media_partial_files(&record).await;
+                            record.temp_path = None;
+                        } else if let Some(temp) = record.temp_path.take()
+                            && tokio::fs::try_exists(&temp).await.unwrap_or(false)
+                        {
+                            let _ = tokio::fs::remove_file(&temp).await;
+                        }
                     }
                     let _ = transition_status(
                         &ctx.db,
@@ -1713,6 +1830,35 @@ async fn execute_download(
 
     if ctx.cancel.is_cancelled() {
         return Ok(TransferStop::Cancelled);
+    }
+
+    if record.kind == DownloadKind::Media {
+        let global_limit = *inner
+            .global_limit_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let effective_limit = match (
+            global_limit
+                .enabled
+                .then_some(global_limit.limit_bps)
+                .filter(|&v| v > 0),
+            record.speed_limit_bps.filter(|&v| v > 0),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        return run_media_transfer(
+            ctx,
+            &inner.managed_bin_dir,
+            &inner.tool_config,
+            record,
+            effective_limit,
+            launch.duplicate_policy,
+            launch.resume,
+        )
+        .await;
     }
 
     let probe_fut = probe_url(

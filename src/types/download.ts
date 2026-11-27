@@ -39,6 +39,54 @@ export type ThemeMode = "light" | "dark" | "system";
 
 export type ChimeKind = "complete" | "attention";
 
+export type DownloadKind = "http" | "media";
+
+export type MediaFormatPreset =
+  | "best_mp4"
+  | "video_1080p"
+  | "video_720p"
+  | "video_480p"
+  | "audio_mp3"
+  | "audio_m4a";
+
+export type MediaToolKind = "yt_dlp" | "ffmpeg";
+
+export type ToolSource = "managed" | "system" | "missing";
+
+export interface MediaToolInfo {
+  tool: MediaToolKind;
+  installed: boolean;
+  source: ToolSource;
+  path: string | null;
+  version: string | null;
+}
+
+export interface MediaToolsStatus {
+  managedBinDir: string;
+  ytDlp: MediaToolInfo;
+  ffmpeg: MediaToolInfo;
+}
+
+export interface MediaFormatOption {
+  preset: MediaFormatPreset;
+  label: string;
+  resolution: string | null;
+  ext: string;
+  audioOnly: boolean;
+  filesizeApprox: number | null;
+}
+
+export interface MediaProbeResult {
+  url: string;
+  title: string;
+  uploader: string | null;
+  durationSeconds: number | null;
+  thumbnail: string | null;
+  isPlaylist: boolean;
+  playlistCount: number | null;
+  formats: MediaFormatOption[];
+}
+
 export interface AppSettings {
   defaultDownloadDir: string;
   defaultMaxConnections: number;
@@ -74,6 +122,7 @@ export interface BrowserHandoffEvent {
   expectedChecksum: string | null;
   queueId: string | null;
   source: string;
+  isMedia?: boolean;
 }
 
 export interface QueueRecord {
@@ -163,6 +212,10 @@ export interface DownloadRecord {
   retryCount: number;
   segments: SegmentRecord[];
   fileMissing: boolean;
+  kind?: DownloadKind;
+  mediaFormat?: MediaFormatPreset | null;
+  mediaFormatLabel?: string | null;
+  mediaPlaylist?: boolean;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -180,6 +233,10 @@ export interface AddDownloadRequest {
   queueId?: string | null;
   categoryId?: string | null;
   duplicatePolicy?: DuplicatePolicy | null;
+  kind?: DownloadKind;
+  mediaFormat?: MediaFormatPreset | null;
+  mediaFormatLabel?: string | null;
+  mediaPlaylist?: boolean;
 }
 
 export interface RefreshLinkRequest {

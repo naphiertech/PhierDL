@@ -532,7 +532,7 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
         .to_string();
     wait_for_status(&mut rx, &auto_id, DownloadStatus::Completed).await;
 
-    // 4. forceConfirm=true still routes to 202 Accepted even when auto_start is enabled.
+    // 4. forceConfirm=true and media-site URLs still route to 202 Accepted even when auto_start is enabled.
     let force_resp = client
         .post(format!("{bridge_base}/api/v1/downloads"))
         .bearer_auth(&token)
@@ -549,10 +549,26 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
         .await
         .unwrap_or_else(|e| panic!("force req: {e}"));
     assert_eq!(force_resp.status(), StatusCode::ACCEPTED);
-    assert_eq!(
-        handoffs.lock().unwrap_or_else(|e| e.into_inner()).len(),
-        2
-    );
+
+    let yt_resp = client
+        .post(format!("{bridge_base}/api/v1/downloads"))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::json!({
+                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "source": "context_menu",
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("yt req: {e}"));
+    assert_eq!(yt_resp.status(), StatusCode::ACCEPTED);
+    let captured = handoffs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(captured.len(), 3);
+    assert!(!captured[1].is_media);
+    assert!(captured[2].is_media);
 
     engine.shutdown().await;
     bridge_server.abort();
