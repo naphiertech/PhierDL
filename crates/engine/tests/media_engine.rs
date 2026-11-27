@@ -18,8 +18,8 @@ use phierdl_engine::{
     AddDownloadRequest, ChecksumAlgorithm, ChecksumStatus, DownloadEngine, DownloadKind,
     DownloadStatus, EngineConfig, EngineEvent, MediaDownloadArgsSpec, MediaFormatPreset,
     MediaToolKind, ToolConfig, ToolSource, build_download_args, build_probe_args,
-    escape_yt_dlp_template_literal, is_media_site_url, parse_filepath_line, parse_probe_json,
-    parse_progress_line,
+    escape_yt_dlp_template_literal, is_media_site_url, is_youtube_url, parse_filepath_line,
+    parse_probe_json, parse_progress_line,
 };
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -277,6 +277,12 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     assert!(is_media_site_url("https://youtube.com/.zip"));
     assert!(!is_media_site_url("blob:https://www.youtube.com/123"));
 
+    assert!(is_youtube_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    assert!(is_youtube_url("https://music.youtube.com/watch?v=abc&list=PL123"));
+    assert!(is_youtube_url("https://youtu.be/dQw4w9WgXcQ"));
+    assert!(!is_youtube_url("https://vimeo.com/123456"));
+    assert!(!is_youtube_url("https://notyoutube.com/watch?v=123"));
+
     // Template literal escaping protects `%` and `%(extractor)s` from yt-dlp expansion.
     assert_eq!(
         escape_yt_dlp_template_literal("100% %(extractor)s Talk"),
@@ -286,24 +292,43 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     let mut headers = BTreeMap::new();
     headers.insert("Cookie".to_string(), "SID=abc".to_string());
     headers.insert("Authorization".to_string(), "Bearer secret".to_string());
-    headers.insert("Referer".to_string(), "https://www.youtube.com/".to_string());
+    headers.insert("Referer".to_string(), "https://vimeo.com/".to_string());
+    headers.insert("User-Agent".to_string(), "Mozilla/5.0 Chrome/131".to_string());
     headers.insert("X-Bad\r\nKey".to_string(), "evil".to_string());
 
-    let probe_args = build_probe_args(
-        "https://www.youtube.com/watch?v=abc&list=PL1",
+    // Non-YouTube probe preserves safe headers, passes cookies and JS runtime, strips credentials.
+    let vimeo_probe_args = build_probe_args(
+        "https://vimeo.com/123456",
         &headers,
         Some(Path::new("C:/tmp/cookies.txt")),
+        Some(("node", Path::new("C:/Tools/node.exe"))),
     );
-    assert!(probe_args.contains(&"--dump-single-json".to_string()));
-    assert!(probe_args.contains(&"--no-playlist".to_string()));
-    assert!(probe_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
-    assert!(probe_args.contains(&"--add-header=Referer:https://www.youtube.com/".to_string()));
+    assert!(vimeo_probe_args.contains(&"--dump-single-json".to_string()));
+    assert!(vimeo_probe_args.contains(&"--no-playlist".to_string()));
+    assert!(vimeo_probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
+    assert!(vimeo_probe_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
+    assert!(vimeo_probe_args.contains(&"--add-header=Referer:https://vimeo.com/".to_string()));
     assert!(
-        !probe_args.iter().any(|a| a.contains("SID=abc") || a.contains("Bearer secret") || a.contains("evil")),
+        !vimeo_probe_args
+            .iter()
+            .any(|a| a.contains("SID=abc") || a.contains("Bearer secret") || a.contains("evil")),
         "Cookie, Authorization, and malformed headers must never pass via global --add-header"
     );
 
-    // Single video (--no-playlist, --no-simulate, --no-quiet, --continue on resume) + rate limit + ffmpeg.
+    // YouTube/YouTube Music probe omits Chrome User-Agent/Referer overrides so yt-dlp's InnerTube clients work.
+    let yt_probe_args = build_probe_args(
+        "https://music.youtube.com/watch?v=abc&list=PL1",
+        &headers,
+        None,
+        Some(("node", Path::new("C:/Tools/node.exe"))),
+    );
+    assert!(yt_probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
+    assert!(
+        !yt_probe_args.iter().any(|a| a.starts_with("--add-header=")),
+        "YouTube/YouTube Music must not override InnerTube client headers via --add-header"
+    );
+
+    // Single video (--no-playlist, --no-simulate, --no-quiet, --continue on resume) + rate limit + ffmpeg + js_runtime.
     let video_args = build_download_args(&MediaDownloadArgsSpec {
         url: "https://www.youtube.com/watch?v=abc&list=PL1",
         preset: MediaFormatPreset::Video720p,
@@ -316,6 +341,7 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
         rate_limit_bps: Some(262_144),
         headers: &headers,
         cookies_file: Some(Path::new("C:/tmp/cookies.txt")),
+        js_runtime: Some(("node", Path::new("C:/Tools/node.exe"))),
     });
     assert!(video_args.contains(&"--no-simulate".to_string()));
     assert!(video_args.contains(&"--no-quiet".to_string()));
@@ -324,10 +350,15 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     assert!(video_args.contains(&"--merge-output-format".to_string()));
     assert!(video_args.contains(&"--limit-rate".to_string()));
     assert!(video_args.contains(&"262144".to_string()));
+    assert!(video_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
     assert!(video_args.contains(&"--ffmpeg-location=C:/Tools/ffmpeg.exe".to_string()));
     assert!(video_args.contains(&"--paths=C:/Downloads/Video".to_string()));
     assert!(video_args.contains(&"--output=100%% demo.%(ext)s".to_string()));
     assert!(video_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
+    assert!(
+        !video_args.iter().any(|a| a.starts_with("--add-header=")),
+        "YouTube downloads must not override InnerTube headers via --add-header"
+    );
 
     // Audio preset + playlist opt-in (--yes-playlist) + fresh start (--no-continue).
     let audio_args = build_download_args(&MediaDownloadArgsSpec {
@@ -342,6 +373,7 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
         rate_limit_bps: None,
         headers: &BTreeMap::new(),
         cookies_file: None,
+        js_runtime: None,
     });
     assert!(audio_args.contains(&"--yes-playlist".to_string()));
     assert!(audio_args.contains(&"--no-continue".to_string()));
@@ -782,6 +814,321 @@ async fn additive_migration_v2_preserves_existing_v1_downloads() {
     assert_eq!(legacy.kind, DownloadKind::Http);
     assert_eq!(legacy.media_format, None);
     assert!(!legacy.media_playlist);
+
+    engine.shutdown().await;
+}
+
+/// Writes a stub `yt-dlp` that simulates YouTube's real SABR behavior:
+/// - Normal YouTube / YouTube Music videos FAIL with `Requested format is not available` if `--cookies=` is passed.
+/// - Age-gated videos (`age123`) FAIL with `Sign in to confirm your age` if `--cookies=` is NOT passed,
+///   and succeed once `--cookies=` is provided (copying the temp Netscape jar to `cookie_dump` for inspection).
+fn write_sabr_stub_yt_dlp(dir: &Path, args_log: &Path, cookie_dump: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let script_path = dir.join("yt-dlp-sabr.cmd");
+        let content = format!(
+            r#"@echo off
+setlocal enabledelayedexpansion
+set "ARGS_LOG={args_log}"
+set "COOKIE_DUMP={cookie_dump}"
+echo %*>>"%ARGS_LOG%"
+
+set "HAS_COOKIES=0"
+set "IS_AGE_GATED=0"
+set "IS_PROBE=0"
+set "COOKIE_FILE="
+set "DEST_DIR="
+set "OUT_TPL="
+set "AUDIO_EXT="
+
+if "%~1"=="--dump-single-json" set "IS_PROBE=1"
+
+:parse
+if "%~1"=="" goto done_parse
+set "ARG=%~1"
+if "!ARG!"=="--cookies" (
+  set "HAS_COOKIES=1"
+  set "COOKIE_FILE=%~2"
+  shift
+  shift
+  goto parse
+)
+if "!ARG:~0,10!"=="--cookies=" (
+  set "HAS_COOKIES=1"
+  set "COOKIE_FILE=!ARG:~10!"
+  shift
+  goto parse
+)
+if "!ARG!"=="--paths" (
+  set "DEST_DIR=%~2"
+  shift
+  shift
+  goto parse
+)
+if "!ARG:~0,8!"=="--paths=" (
+  set "DEST_DIR=!ARG:~8!"
+  shift
+  goto parse
+)
+if "!ARG!"=="--output" (
+  set "OUT_TPL=%~2"
+  shift
+  shift
+  goto parse
+)
+if "!ARG:~0,9!"=="--output=" (
+  set "OUT_TPL=!ARG:~9!"
+  shift
+  goto parse
+)
+if "!ARG!"=="--audio-format" (
+  set "AUDIO_EXT=%~2"
+  shift
+  shift
+  goto parse
+)
+if not "!ARG:age123=!"=="!ARG!" (
+  set "IS_AGE_GATED=1"
+)
+shift
+goto parse
+:done_parse
+
+if "!HAS_COOKIES!"=="1" if not "!COOKIE_FILE!"=="" if exist "!COOKIE_FILE!" (
+  copy /y "!COOKIE_FILE!" "%COOKIE_DUMP%" >nul
+)
+
+if "!IS_AGE_GATED!"=="1" (
+  if "!HAS_COOKIES!"=="0" (
+    >&2 echo ERROR: [youtube] age123: Sign in to confirm your age. This video may be inappropriate for some users.
+    exit /b 1
+  )
+) else (
+  if "!HAS_COOKIES!"=="1" (
+    >&2 echo ERROR: [youtube] JKmoj3RcnZY: Requested format is not available. Use --list-formats for a list of available formats
+    exit /b 1
+  )
+)
+
+if "!IS_PROBE!"=="1" (
+  echo {{"title":"YouTube Track","uploader":"MusicChannel","duration":198.0,"formats":[{{"height":1080,"vcodec":"avc1","acodec":"none","filesize":9000000}},{{"vcodec":"none","acodec":"mp4a","filesize":2000000}}]}}
+  exit /b 0
+)
+
+set "EXT=mp4"
+if not "%AUDIO_EXT%"=="" set "EXT=%AUDIO_EXT%"
+set "STEM=!OUT_TPL:.%(ext)s=!"
+set "FINAL_PATH=!DEST_DIR!\!STEM!.!EXT!"
+echo media-ok>"!FINAL_PATH!"
+>&2 echo PHIERDL_PROG^|1024^|1024^|1024^|512^|0^|!FINAL_PATH!
+echo PHIERDL_FILE^|!FINAL_PATH!
+exit /b 0
+"#,
+            args_log = args_log.display(),
+            cookie_dump = cookie_dump.display(),
+        );
+        std::fs::write(&script_path, content).unwrap_or_else(|e| panic!("write sabr stub: {e}"));
+        script_path
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script_path = dir.join("yt-dlp-sabr");
+        let content = format!(
+            r#"#!/bin/sh
+echo "$@" >> "{args_log}"
+HAS_COOKIES=0
+IS_AGE_GATED=0
+IS_PROBE=0
+COOKIE_FILE=""
+DEST_DIR=""
+OUT_TPL=""
+EXT="mp4"
+if [ "$1" = "--dump-single-json" ]; then
+  IS_PROBE=1
+fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cookies=*) HAS_COOKIES=1; COOKIE_FILE="${{1#--cookies=}}"; shift ;;
+    --paths=*) DEST_DIR="${{1#--paths=}}"; shift ;;
+    --output=*) OUT_TPL="${{1#--output=}}"; shift ;;
+    --audio-format) EXT="$2"; shift 2 ;;
+    *age123*) IS_AGE_GATED=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ "$HAS_COOKIES" = "1" ] && [ -n "$COOKIE_FILE" ] && [ -f "$COOKIE_FILE" ]; then
+  cp "$COOKIE_FILE" "{cookie_dump}"
+fi
+if [ "$IS_AGE_GATED" = "1" ]; then
+  if [ "$HAS_COOKIES" = "0" ]; then
+    echo "ERROR: [youtube] age123: Sign in to confirm your age. This video may be inappropriate for some users." >&2
+    exit 1
+  fi
+else
+  if [ "$HAS_COOKIES" = "1" ]; then
+    echo "ERROR: [youtube] JKmoj3RcnZY: Requested format is not available. Use --list-formats for a list of available formats" >&2
+    exit 1
+  fi
+fi
+if [ "$IS_PROBE" = "1" ]; then
+  echo '{{"title":"YouTube Track","uploader":"MusicChannel","duration":198.0,"formats":[{{"height":1080,"vcodec":"avc1","acodec":"none","filesize":9000000}},{{"vcodec":"none","acodec":"mp4a","filesize":2000000}}]}}'
+  exit 0
+fi
+STEM="${{OUT_TPL%.%(ext)s}}"
+FINAL_PATH="$DEST_DIR/$STEM.$EXT"
+printf "media-ok" > "$FINAL_PATH"
+echo "PHIERDL_PROG|1024|1024|1024|512|0|$FINAL_PATH" >&2
+echo "PHIERDL_FILE|$FINAL_PATH"
+exit 0
+"#,
+            args_log = args_log.display(),
+            cookie_dump = cookie_dump.display(),
+        );
+        std::fs::write(&script_path, content).unwrap_or_else(|e| panic!("write sabr stub: {e}"));
+        let mut perms = std::fs::metadata(&script_path)
+            .unwrap_or_else(|e| panic!("meta: {e}"))
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap_or_else(|e| panic!("chmod: {e}"));
+        script_path
+    }
+}
+
+#[tokio::test]
+async fn youtube_and_yt_music_cookie_free_primary_with_auth_cookie_fallback_and_js_runtime() {
+    let dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let stub_dir = dir.path().join("stubs");
+    let js_bin_dir = dir.path().join("js-bin");
+    std::fs::create_dir_all(&stub_dir).unwrap_or_else(|e| panic!("mkdir stubs: {e}"));
+    std::fs::create_dir_all(&js_bin_dir).unwrap_or_else(|e| panic!("mkdir js: {e}"));
+
+    #[cfg(target_os = "windows")]
+    let fake_node = js_bin_dir.join("node.exe");
+    #[cfg(not(target_os = "windows"))]
+    let fake_node = js_bin_dir.join("node");
+    std::fs::write(&fake_node, b"fake-node").unwrap_or_else(|e| panic!("write fake node: {e}"));
+
+    let args_log = dir.path().join("sabr_args.log");
+    let cookie_dump = dir.path().join("cookie_dump.txt");
+    let stub_yt_dlp = write_sabr_stub_yt_dlp(&stub_dir, &args_log, &cookie_dump);
+
+    let engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: dir.path().join("sabr.db"),
+            default_download_dir: dir.path().join("downloads"),
+        },
+        ToolConfig {
+            managed_bin_dir: Some(stub_dir.clone()),
+            yt_dlp_override_path: Some(stub_yt_dlp),
+            ffmpeg_override_path: None,
+            search_system_path: Some(true),
+            system_path_dirs: Some(vec![js_bin_dir.clone()]),
+            ..ToolConfig::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open sabr engine: {e}"));
+
+    let mut browser_headers = BTreeMap::new();
+    browser_headers.insert(
+        "Cookie".to_string(),
+        "SAPISID=secret123; SID=abc456".to_string(),
+    );
+    browser_headers.insert(
+        "User-Agent".to_string(),
+        "Mozilla/5.0 Chrome/131".to_string(),
+    );
+    browser_headers.insert(
+        "Referer".to_string(),
+        "https://music.youtube.com/".to_string(),
+    );
+
+    // 1. Standard YouTube & YouTube Music probe with logged-in browser cookies must run cookie-free
+    //    on Attempt 1 (avoiding web-client SABR) and pass auto-detected --js-runtimes=node:...
+    let yt_probe = engine
+        .probe_media_url(
+            "https://www.youtube.com/watch?v=JKmoj3RcnZY",
+            &browser_headers,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("youtube probe should succeed cookie-free: {e}"));
+    assert_eq!(yt_probe.title, "YouTube Track");
+
+    let ytm_probe = engine
+        .probe_media_url(
+            "https://music.youtube.com/watch?v=JKmoj3RcnZY",
+            &browser_headers,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("yt music probe should succeed cookie-free: {e}"));
+    assert_eq!(ytm_probe.title, "YouTube Track");
+    assert!(
+        !cookie_dump.exists(),
+        "normal YouTube/YouTube Music probes must not send browser cookies on Attempt 1"
+    );
+
+    // 2. YouTube Music download with browser cookies succeeds cookie-free on Attempt 1.
+    let mut rx = engine.subscribe();
+    let ytm_rec = engine
+        .add_download(AddDownloadRequest {
+            url: "https://music.youtube.com/watch?v=JKmoj3RcnZY".to_string(),
+            filename: Some("YT Music Song".to_string()),
+            kind: DownloadKind::Media,
+            media_format: Some(MediaFormatPreset::AudioMp3),
+            headers: browser_headers.clone(),
+            ..AddDownloadRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("add yt music download: {e}"));
+    wait_for_status(&mut rx, &ytm_rec.id, DownloadStatus::Completed).await;
+    assert!(
+        !cookie_dump.exists(),
+        "normal YouTube Music download must succeed cookie-free without hitting web-client SABR"
+    );
+
+    // 3. Age-gated video fails cookie-free on Attempt 1 and automatically retries WITH `.youtube.com` cookies.
+    let age_probe = engine
+        .probe_media_url(
+            "https://music.youtube.com/watch?v=age123",
+            &browser_headers,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("age-gated probe should auto-retry with cookies: {e}"));
+    assert_eq!(age_probe.title, "YouTube Track");
+
+    let dumped_cookies =
+        std::fs::read_to_string(&cookie_dump).unwrap_or_else(|e| panic!("read cookie dump: {e}"));
+    assert!(
+        dumped_cookies.contains(".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tsecret123"),
+        "YouTube auth retry must scope cookies to .youtube.com with subdomain flag TRUE; got: {dumped_cookies}"
+    );
+
+    let age_rec = engine
+        .add_download(AddDownloadRequest {
+            url: "https://www.youtube.com/watch?v=age123".to_string(),
+            filename: Some("Age Gated Clip".to_string()),
+            kind: DownloadKind::Media,
+            media_format: Some(MediaFormatPreset::BestMp4),
+            headers: browser_headers,
+            ..AddDownloadRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("add age-gated download: {e}"));
+    wait_for_status(&mut rx, &age_rec.id, DownloadStatus::Completed).await;
+
+    let logged =
+        std::fs::read_to_string(&args_log).unwrap_or_else(|e| panic!("read sabr args: {e}"));
+    let expected_js_flag = format!("--js-runtimes=node:{}", fake_node.display());
+    assert!(
+        logged.contains(&expected_js_flag),
+        "yt-dlp invocations must include auto-detected JS runtime ({expected_js_flag}); log:\n{logged}"
+    );
+    assert!(
+        !logged.contains("--add-header="),
+        "YouTube/YouTube Music invocations must never override InnerTube headers with Chrome UA/Referer; log:\n{logged}"
+    );
 
     engine.shutdown().await;
 }

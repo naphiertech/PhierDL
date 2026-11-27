@@ -17,7 +17,7 @@ pub use error::EngineError;
 pub use media::{
     MediaDownloadArgsSpec, MediaProgressLine, build_download_args, build_probe_args,
     cleanup_media_partial_files, escape_yt_dlp_template_literal, is_media_site_url,
-    parse_filepath_line, parse_probe_json, parse_progress_line,
+    is_youtube_url, parse_filepath_line, parse_probe_json, parse_progress_line,
 };
 pub use model::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus,

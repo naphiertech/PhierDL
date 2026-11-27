@@ -17,7 +17,10 @@ use crate::model::{
     MediaFormatOption, MediaFormatPreset, MediaProbeResult, MediaToolKind, ToolConfig,
 };
 use crate::probe::sanitize_filename;
-use crate::tools::{configure_background_command, kill_child_tree, resolve_tool_path_async};
+use crate::tools::{
+    configure_background_command, detect_js_runtime_async, kill_child_tree,
+    resolve_tool_path_async,
+};
 use crate::transfer::{TransferContext, TransferStop};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,27 +86,69 @@ pub fn is_media_site_url(raw: &str) -> bool {
     true
 }
 
+/// Returns `true` if `raw` targets YouTube or YouTube Music (`youtube.com`, `youtu.be`, `music.youtube.com`, etc.).
+pub fn is_youtube_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtu.be"
+        || host.ends_with(".youtu.be")
+}
+
+/// Returns `true` if a `yt-dlp` error indicates authentication/age-gating where retrying with
+/// browser cookies can unlock the stream.
+fn error_requires_auth_cookies(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("sign in")
+        || lower.contains("confirm your age")
+        || lower.contains("age-restricted")
+        || lower.contains("members-only")
+        || lower.contains("premium members")
+        || lower.contains("private video")
+        || lower.contains("login required")
+        || lower.contains("use --cookies")
+}
+
+/// Returns `true` if a `yt-dlp` error with cookies indicates SABR/web-client format exhaustion
+/// where retrying without cookies lets unauthenticated clients succeed.
+fn error_suggests_cookie_free_retry(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("requested format is not available")
+        || lower.contains("only images are available")
+}
+
 /// Escapes `%` as `%%` so literal filenames/titles never trigger `yt-dlp` output template expansion.
 pub fn escape_yt_dlp_template_literal(raw: &str) -> String {
     raw.replace('%', "%%")
 }
 
 /// Builds deterministic `yt-dlp` probe CLI arguments for a URL, safe non-credential headers,
-/// and an optional domain-scoped Netscape cookie file.
+/// an optional JS runtime (`deno`/`node`/`bun`), and an optional domain-scoped Netscape cookie file.
 pub fn build_probe_args(
     url: &str,
     headers: &BTreeMap<String, String>,
     cookies_file: Option<&Path>,
+    js_runtime: Option<(&str, &Path)>,
 ) -> Vec<String> {
     let mut args = vec![
         "--dump-single-json".to_string(),
         "--no-warnings".to_string(),
         "--no-playlist".to_string(),
     ];
+    if let Some((runtime, path)) = js_runtime {
+        args.push(format!("--js-runtimes={runtime}:{}", path.to_string_lossy()));
+    }
     if let Some(cookie_path) = cookies_file {
         args.push(format!("--cookies={}", cookie_path.to_string_lossy()));
     }
-    append_safe_header_args(&mut args, headers);
+    if !is_youtube_url(url) {
+        append_safe_header_args(&mut args, headers);
+    }
     args.push("--".to_string());
     args.push(url.trim().to_string());
     args
@@ -123,6 +168,7 @@ pub struct MediaDownloadArgsSpec<'a> {
     pub rate_limit_bps: Option<u64>,
     pub headers: &'a BTreeMap<String, String>,
     pub cookies_file: Option<&'a Path>,
+    pub js_runtime: Option<(&'a str, &'a Path)>,
 }
 
 /// Builds deterministic `yt-dlp` download CLI arguments.
@@ -168,6 +214,10 @@ pub fn build_download_args(spec: &MediaDownloadArgsSpec<'_>) -> Vec<String> {
         args.push("--no-overwrites".to_string());
     }
 
+    if let Some((runtime, path)) = spec.js_runtime {
+        args.push(format!("--js-runtimes={runtime}:{}", path.to_string_lossy()));
+    }
+
     if let Some(ffmpeg) = spec.ffmpeg_path {
         args.push(format!("--ffmpeg-location={}", ffmpeg.to_string_lossy()));
     }
@@ -186,7 +236,11 @@ pub fn build_download_args(spec: &MediaDownloadArgsSpec<'_>) -> Vec<String> {
     args.push(format!("--paths={}", spec.dest_dir.to_string_lossy()));
     args.push(format!("--output={}", spec.output_template));
 
-    append_safe_header_args(&mut args, spec.headers);
+    // For YouTube/YouTube Music, let yt-dlp manage its own InnerTube per-client User-Agent
+    // and Referer headers rather than overriding them with Chrome's desktop UA.
+    if !is_youtube_url(spec.url) {
+        append_safe_header_args(&mut args, spec.headers);
+    }
 
     args.push("--".to_string());
     args.push(spec.url.trim().to_string());
@@ -275,8 +329,13 @@ async fn create_scoped_cookie_file(
         {
             continue;
         }
-        // Scope strictly to the exact target host (`include_subdomains = FALSE`).
-        content.push_str(&format!("{host}\tFALSE\t/\t{secure_flag}\t0\t{n}\t{v}\n"));
+        // YouTube shares auth cookies (SAPISID/SID) across `.youtube.com` subdomains
+        // (`www.youtube.com`, `music.youtube.com`); scope other hosts strictly to exact host.
+        if is_youtube_url(url) {
+            content.push_str(&format!(".youtube.com\tTRUE\t/\t{secure_flag}\t0\t{n}\t{v}\n"));
+        } else {
+            content.push_str(&format!("{host}\tFALSE\t/\t{secure_flag}\t0\t{n}\t{v}\n"));
+        }
         count += 1;
     }
     if count == 0 {
@@ -483,6 +542,8 @@ fn estimate_video_preset_size(
 }
 
 /// Probes a video/audio page URL via `yt-dlp --dump-single-json --no-playlist`.
+/// On YouTube/YouTube Music, probes without cookies first (avoiding YouTube's `web`-client SABR
+/// format restriction) and retries with browser cookies automatically if auth/age-gating is hit.
 pub async fn probe_media_url(
     managed_bin_dir: &Path,
     tool_config: &ToolConfig,
@@ -497,12 +558,14 @@ pub async fn probe_media_url(
         ));
     }
 
-    let (_, yt_dlp_opt) = resolve_tool_path_async(
-        MediaToolKind::YtDlp,
-        managed_bin_dir.to_path_buf(),
-        tool_config.clone(),
-    )
-    .await;
+    let ((_, yt_dlp_opt), js_runtime) = tokio::join!(
+        resolve_tool_path_async(
+            MediaToolKind::YtDlp,
+            managed_bin_dir.to_path_buf(),
+            tool_config.clone(),
+        ),
+        detect_js_runtime_async(tool_config.clone()),
+    );
     let yt_dlp = yt_dlp_opt.ok_or_else(|| {
         EngineError::ToolMissing(
             "yt-dlp is not installed. Install it from Settings → Media tools or click Install yt-dlp."
@@ -510,13 +573,59 @@ pub async fn probe_media_url(
         )
     })?;
 
+    let js_ref = js_runtime
+        .as_ref()
+        .map(|(name, path)| (name.as_str(), path.as_path()));
+    let has_cookies = headers
+        .iter()
+        .any(|(k, v)| k.trim().eq_ignore_ascii_case("cookie") && !v.trim().is_empty());
+
+    if is_youtube_url(parsed_url.as_str()) {
+        // Primary: cookie-free so yt-dlp can use unauthenticated multi-client extraction (avoids web SABR).
+        match run_probe_once(&yt_dlp, parsed_url.as_str(), headers, None, js_ref).await {
+            Ok(result) => return Ok(result),
+            Err(err) if has_cookies && error_requires_auth_cookies(&err.to_string()) => {
+                let cookie_file = create_scoped_cookie_file(parsed_url.as_str(), headers).await;
+                return run_probe_once(
+                    &yt_dlp,
+                    parsed_url.as_str(),
+                    headers,
+                    cookie_file.as_ref().map(TempCookieFile::path),
+                    js_ref,
+                )
+                .await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
     let cookie_file = create_scoped_cookie_file(parsed_url.as_str(), headers).await;
-    let args = build_probe_args(
+    match run_probe_once(
+        &yt_dlp,
         parsed_url.as_str(),
         headers,
         cookie_file.as_ref().map(TempCookieFile::path),
-    );
-    let mut cmd = Command::new(&yt_dlp);
+        js_ref,
+    )
+    .await
+    {
+        Ok(result) => Ok(result),
+        Err(err) if cookie_file.is_some() && error_suggests_cookie_free_retry(&err.to_string()) => {
+            run_probe_once(&yt_dlp, parsed_url.as_str(), headers, None, js_ref).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn run_probe_once(
+    yt_dlp: &Path,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    cookies_file: Option<&Path>,
+    js_runtime: Option<(&str, &Path)>,
+) -> Result<MediaProbeResult, EngineError> {
+    let args = build_probe_args(url, headers, cookies_file, js_runtime);
+    let mut cmd = Command::new(yt_dlp);
     cmd.args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -587,7 +696,7 @@ pub async fn probe_media_url(
         .find(|l| l.trim_start().starts_with('{'))
         .unwrap_or(stdout_str.trim());
 
-    parse_probe_json(parsed_url.as_str(), json_line)
+    parse_probe_json(url, json_line)
 }
 
 /// Ensures `filename` has the expected extension for `preset` (e.g., `.mp4`, `.mp3`, `.m4a`).
@@ -678,7 +787,7 @@ pub async fn run_media_transfer(
     duplicate_policy: DuplicatePolicy,
     resume: bool,
 ) -> Result<TransferStop, EngineError> {
-    let ((_, yt_dlp_opt), (_, ffmpeg_opt)) = tokio::join!(
+    let ((_, yt_dlp_opt), (_, ffmpeg_opt), js_runtime) = tokio::join!(
         resolve_tool_path_async(
             MediaToolKind::YtDlp,
             managed_bin_dir.to_path_buf(),
@@ -689,6 +798,7 @@ pub async fn run_media_transfer(
             managed_bin_dir.to_path_buf(),
             tool_config.clone(),
         ),
+        detect_js_runtime_async(tool_config.clone()),
     );
     let yt_dlp = yt_dlp_opt.ok_or_else(|| {
         EngineError::ToolMissing(
@@ -747,22 +857,192 @@ pub async fn run_media_transfer(
         return Ok(TransferStop::Cancelled);
     }
 
-    let cookie_file = create_scoped_cookie_file(&record.url, &record.headers).await;
+    let js_ref = js_runtime
+        .as_ref()
+        .map(|(name, path)| (name.as_str(), path.as_path()));
+    let has_cookies = record
+        .headers
+        .iter()
+        .any(|(k, v)| k.trim().eq_ignore_ascii_case("cookie") && !v.trim().is_empty());
+
+    let primary_use_cookies = !is_youtube_url(&record.url) && has_cookies;
+    let first_cookie = if primary_use_cookies {
+        create_scoped_cookie_file(&record.url, &record.headers).await
+    } else {
+        None
+    };
+
+    let first_attempt = execute_yt_dlp_attempt(
+        ctx,
+        &yt_dlp,
+        ffmpeg_opt.as_deref(),
+        js_ref,
+        &dest_dir,
+        &output_template,
+        preset,
+        force_overwrite,
+        resume,
+        effective_rate_limit_bps,
+        first_cookie.as_ref().map(TempCookieFile::path),
+        record,
+    )
+    .await;
+    drop(first_cookie);
+
+    let reported_final_path = match first_attempt {
+        Ok(AttemptOutcome::Cancelled) => return Ok(TransferStop::Cancelled),
+        Ok(AttemptOutcome::Completed(fp)) => fp,
+        Err(err)
+            if !primary_use_cookies
+                && has_cookies
+                && error_requires_auth_cookies(&err.to_string()) =>
+        {
+            let auth_cookie = create_scoped_cookie_file(&record.url, &record.headers).await;
+            match execute_yt_dlp_attempt(
+                ctx,
+                &yt_dlp,
+                ffmpeg_opt.as_deref(),
+                js_ref,
+                &dest_dir,
+                &output_template,
+                preset,
+                force_overwrite,
+                resume,
+                effective_rate_limit_bps,
+                auth_cookie.as_ref().map(TempCookieFile::path),
+                record,
+            )
+            .await?
+            {
+                AttemptOutcome::Cancelled => return Ok(TransferStop::Cancelled),
+                AttemptOutcome::Completed(fp) => fp,
+            }
+        }
+        Err(err)
+            if primary_use_cookies && error_suggests_cookie_free_retry(&err.to_string()) =>
+        {
+            match execute_yt_dlp_attempt(
+                ctx,
+                &yt_dlp,
+                ffmpeg_opt.as_deref(),
+                js_ref,
+                &dest_dir,
+                &output_template,
+                preset,
+                force_overwrite,
+                resume,
+                effective_rate_limit_bps,
+                None,
+                record,
+            )
+            .await?
+            {
+                AttemptOutcome::Cancelled => return Ok(TransferStop::Cancelled),
+                AttemptOutcome::Completed(fp) => fp,
+            }
+        }
+        Err(err) => return Err(err),
+    };
+
+    let final_path = reported_final_path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dest_dir.join(&resolved_filename));
+
+    if let Some(name) = final_path.file_name().and_then(|n| n.to_str())
+        && !name.trim().is_empty()
+    {
+        record.filename = name.to_string();
+    }
+    let final_size = tokio::fs::metadata(&final_path)
+        .await
+        .map(|m| m.len())
+        .ok();
+    if let Some(size) = final_size {
+        record.total_bytes = Some(size);
+        record.downloaded_bytes = size;
+    } else if let Some(total) = record.total_bytes {
+        record.downloaded_bytes = total;
+    }
+
+    record.final_path = Some(final_path.to_string_lossy().into_owned());
+    record.temp_path = None;
+    record.speed_bps = 0;
+    record.eta_seconds = Some(0);
+
+    if let (Some(algo), Some(expected_hex)) = (
+        record.expected_checksum_algo,
+        record.expected_checksum_hex.clone(),
+    ) && tokio::fs::try_exists(&final_path).await.unwrap_or(false)
+    {
+        record.status = DownloadStatus::Verifying;
+        record.checksum_status = ChecksumStatus::Verifying;
+        record.updated_at = Utc::now().to_rfc3339();
+        ctx.db.update_download(record.clone()).await?;
+        let _ = ctx.events.send(EngineEvent::StatusChanged {
+            id: record.id.clone(),
+            status: DownloadStatus::Verifying,
+            error_message: None,
+            download: record.clone(),
+        });
+
+        let computed = compute_file_checksum(&final_path, algo).await?;
+        record.computed_checksum_algo = Some(algo);
+        record.computed_checksum_hex = Some(computed.clone());
+        record.checksum_status = if computed.eq_ignore_ascii_case(&expected_hex) {
+            ChecksumStatus::Verified
+        } else {
+            ChecksumStatus::Mismatch
+        };
+    }
+
+    let now = Utc::now().to_rfc3339();
+    record.status = DownloadStatus::Completed;
+    record.completed_at = Some(now.clone());
+    record.updated_at = now;
+    ctx.db.update_download(record.clone()).await?;
+    let _ = ctx.events.send(EngineEvent::Completed {
+        download: record.clone(),
+    });
+
+    Ok(TransferStop::Completed)
+}
+
+enum AttemptOutcome {
+    Completed(Option<String>),
+    Cancelled,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_yt_dlp_attempt(
+    ctx: &TransferContext,
+    yt_dlp: &Path,
+    ffmpeg_path: Option<&Path>,
+    js_runtime: Option<(&str, &Path)>,
+    dest_dir: &Path,
+    output_template: &str,
+    preset: MediaFormatPreset,
+    force_overwrite: bool,
+    resume: bool,
+    effective_rate_limit_bps: Option<u64>,
+    cookies_file: Option<&Path>,
+    record: &mut DownloadRecord,
+) -> Result<AttemptOutcome, EngineError> {
     let args = build_download_args(&MediaDownloadArgsSpec {
         url: &record.url,
         preset,
         media_playlist: record.media_playlist,
-        dest_dir: &dest_dir,
-        output_template: &output_template,
+        dest_dir,
+        output_template,
         force_overwrite,
         resume,
-        ffmpeg_path: ffmpeg_opt.as_deref(),
+        ffmpeg_path,
         rate_limit_bps: effective_rate_limit_bps,
         headers: &record.headers,
-        cookies_file: cookie_file.as_ref().map(TempCookieFile::path),
+        cookies_file,
+        js_runtime,
     });
 
-    let mut cmd = Command::new(&yt_dlp);
+    let mut cmd = Command::new(yt_dlp);
     cmd.args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -818,7 +1098,7 @@ pub async fn run_media_transfer(
                 record.eta_seconds = None;
                 record.updated_at = Utc::now().to_rfc3339();
                 let _ = ctx.db.update_download(record.clone()).await;
-                return Ok(TransferStop::Cancelled);
+                return Ok(AttemptOutcome::Cancelled);
             }
             msg = line_rx.recv() => msg,
         };
@@ -885,7 +1165,7 @@ pub async fn run_media_transfer(
             record.eta_seconds = None;
             record.updated_at = Utc::now().to_rfc3339();
             let _ = ctx.db.update_download(record.clone()).await;
-            return Ok(TransferStop::Cancelled);
+            return Ok(AttemptOutcome::Cancelled);
         }
         res = child.wait() => res?,
     };
@@ -900,67 +1180,7 @@ pub async fn run_media_transfer(
         return Err(EngineError::MediaTool(detail.to_string()));
     }
 
-    let final_path = reported_final_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dest_dir.join(&resolved_filename));
-
-    if let Some(name) = final_path.file_name().and_then(|n| n.to_str())
-        && !name.trim().is_empty()
-    {
-        record.filename = name.to_string();
-    }
-    let final_size = tokio::fs::metadata(&final_path)
-        .await
-        .map(|m| m.len())
-        .ok();
-    if let Some(size) = final_size {
-        record.total_bytes = Some(size);
-        record.downloaded_bytes = size;
-    } else if let Some(total) = record.total_bytes {
-        record.downloaded_bytes = total;
-    }
-
-    record.final_path = Some(final_path.to_string_lossy().into_owned());
-    record.temp_path = None;
-    record.speed_bps = 0;
-    record.eta_seconds = Some(0);
-
-    if let (Some(algo), Some(expected_hex)) = (
-        record.expected_checksum_algo,
-        record.expected_checksum_hex.clone(),
-    ) && tokio::fs::try_exists(&final_path).await.unwrap_or(false)
-    {
-        record.status = DownloadStatus::Verifying;
-        record.checksum_status = ChecksumStatus::Verifying;
-        record.updated_at = Utc::now().to_rfc3339();
-        ctx.db.update_download(record.clone()).await?;
-        let _ = ctx.events.send(EngineEvent::StatusChanged {
-            id: record.id.clone(),
-            status: DownloadStatus::Verifying,
-            error_message: None,
-            download: record.clone(),
-        });
-
-        let computed = compute_file_checksum(&final_path, algo).await?;
-        record.computed_checksum_algo = Some(algo);
-        record.computed_checksum_hex = Some(computed.clone());
-        record.checksum_status = if computed.eq_ignore_ascii_case(&expected_hex) {
-            ChecksumStatus::Verified
-        } else {
-            ChecksumStatus::Mismatch
-        };
-    }
-
-    let now = Utc::now().to_rfc3339();
-    record.status = DownloadStatus::Completed;
-    record.completed_at = Some(now.clone());
-    record.updated_at = now;
-    ctx.db.update_download(record.clone()).await?;
-    let _ = ctx.events.send(EngineEvent::Completed {
-        download: record.clone(),
-    });
-
-    Ok(TransferStop::Completed)
+    Ok(AttemptOutcome::Completed(reported_final_path))
 }
 
 /// Cleans up `.part` / `.ytdl` sidecar files belonging strictly to `record` (requiring a `.`

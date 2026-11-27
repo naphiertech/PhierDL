@@ -109,6 +109,55 @@ pub async fn resolve_tool_path_async(
         .unwrap_or((ToolSource::Missing, None))
 }
 
+/// Auto-detects a supported JavaScript runtime (`deno`, `node`, or `bun`) on `PATH` so `yt-dlp`
+/// can solve YouTube's JS challenges without requiring `deno` exclusively.
+pub fn detect_js_runtime(config: &ToolConfig) -> Option<(String, PathBuf)> {
+    if !config.search_system_path.unwrap_or(true) {
+        return None;
+    }
+    let candidates: &[(&str, &str)] = {
+        #[cfg(target_os = "windows")]
+        {
+            &[("deno", "deno.exe"), ("node", "node.exe"), ("bun", "bun.exe")]
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            &[("deno", "deno"), ("node", "node"), ("bun", "bun")]
+        }
+    };
+
+    if let Some(dirs) = config.system_path_dirs.as_deref() {
+        for &(runtime, exe) in candidates {
+            for dir in dirs {
+                let path = dir.join(exe);
+                if path.is_file() {
+                    return Some((runtime.to_string(), path));
+                }
+            }
+        }
+        return None;
+    }
+
+    let path_var = std::env::var_os("PATH")?;
+    for &(runtime, exe) in candidates {
+        for dir in std::env::split_paths(&path_var) {
+            let path = dir.join(exe);
+            if path.is_file() {
+                return Some((runtime.to_string(), path));
+            }
+        }
+    }
+    None
+}
+
+/// Async wrapper around [`detect_js_runtime`].
+pub async fn detect_js_runtime_async(config: ToolConfig) -> Option<(String, PathBuf)> {
+    tokio::task::spawn_blocking(move || detect_js_runtime(&config))
+        .await
+        .ok()
+        .flatten()
+}
+
 fn find_on_path(tool: MediaToolKind, override_dirs: Option<&[PathBuf]>) -> Option<PathBuf> {
     let exe_name = tool.executable_name();
     if let Some(dirs) = override_dirs {
