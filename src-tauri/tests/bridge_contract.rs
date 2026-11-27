@@ -7,7 +7,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use phierdl_desktop_lib::bridge::build_bridge_router;
+use phierdl_desktop_lib::bridge::{
+    BrowserHandoffPayload, build_bridge_router, build_bridge_router_with_handoff,
+};
 use phierdl_engine::{
     AddDownloadRequest, CreateQueueRequest, DownloadEngine, DownloadStatus, EngineConfig,
     EngineEvent,
@@ -348,6 +350,209 @@ async fn bridge_contract_health_auth_cors_add_and_refresh() {
     .await
     .unwrap_or_else(|e| panic!("read final: {e}"));
     assert_eq!(final_bytes, payload);
+
+    engine.shutdown().await;
+    bridge_server.abort();
+    file_server.abort();
+}
+
+#[tokio::test]
+async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
+    let dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let engine = Arc::new(
+        DownloadEngine::open(EngineConfig {
+            db_path: dir.path().join("handoff.db"),
+            default_download_dir: dir.path().join("downloads"),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("open engine: {e}")),
+    );
+    let settings = engine.get_settings();
+    assert!(
+        !settings.auto_start_browser_downloads,
+        "auto_start_browser_downloads must default to false"
+    );
+    assert!(
+        settings.notification_sounds_enabled,
+        "notification_sounds_enabled must default to true"
+    );
+    let token = settings.loopback_auth_token.clone();
+
+    let payload_bytes = b"mediafire-binary-content".to_vec();
+    let payload_clone = payload_bytes.clone();
+    let file_router = Router::new().route(
+        "/dl/token-abc",
+        get(move || {
+            let data = payload_clone.clone();
+            async move {
+                let mut resp = Response::new(Body::from(data.clone()));
+                resp.headers_mut().insert(
+                    header::CONTENT_LENGTH,
+                    data.len()
+                        .to_string()
+                        .parse()
+                        .unwrap_or_else(|_| unreachable!()),
+                );
+                resp
+            }
+        }),
+    );
+    let (file_base, file_server) = spawn_router(file_router).await;
+
+    let handoffs: Arc<Mutex<Vec<BrowserHandoffPayload>>> = Arc::new(Mutex::new(Vec::new()));
+    let handoffs_sink = Arc::clone(&handoffs);
+    let router = build_bridge_router_with_handoff(
+        Arc::clone(&engine),
+        Some(Arc::new(move |payload| {
+            handoffs_sink
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(payload);
+        })),
+    );
+    let (bridge_base, bridge_server) = spawn_router(router).await;
+    let client = Client::new();
+
+    // 1. Invalid URLs and malformed/forbidden headers still fail with 400 in confirm mode.
+    let bad_url = client
+        .post(format!("{bridge_base}/api/v1/downloads"))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(serde_json::json!({ "url": "blob:https://example.com/123" }).to_string())
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("bad url req: {e}"));
+    assert_eq!(bad_url.status(), StatusCode::BAD_REQUEST);
+
+    let bad_header_val = client
+        .post(format!("{bridge_base}/api/v1/downloads"))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::json!({
+                "url": format!("{file_base}/dl/token-abc"),
+                "cookies": "a=1\r\nInjected: bad",
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("bad header req: {e}"));
+    assert_eq!(bad_header_val.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Default (auto_start = false): returns 202 Accepted and emits BrowserHandoffPayload without starting.
+    let confirm_resp = client
+        .post(format!("{bridge_base}/api/v1/downloads"))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::json!({
+                "url": format!("{file_base}/dl/token-abc"),
+                "filename": "archive.7z",
+                "fileSize": 12582912,
+                "mime": "application/x-7z-compressed",
+                "cookies": "mf=ok",
+                "referer": "https://www.mediafire.com/file/abc",
+                "userAgent": "Chrome/130",
+                "source": "intercept",
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("confirm req: {e}"));
+    assert_eq!(confirm_resp.status(), StatusCode::ACCEPTED);
+    let confirm_body: Value = serde_json::from_slice(
+        &confirm_resp
+            .bytes()
+            .await
+            .unwrap_or_else(|e| panic!("confirm bytes: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("confirm json: {e}"));
+    assert_eq!(confirm_body["accepted"], Value::Bool(true));
+    assert_eq!(confirm_body["mode"], Value::String("confirm".to_string()));
+
+    let received = handoffs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].filename.as_deref(), Some("archive.7z"));
+    assert_eq!(received[0].file_size, Some(12_582_912));
+    assert_eq!(
+        received[0].headers.get("Cookie").map(String::as_str),
+        Some("mf=ok")
+    );
+    assert_eq!(
+        received[0].headers.get("Referer").map(String::as_str),
+        Some("https://www.mediafire.com/file/abc")
+    );
+    assert!(
+        engine
+            .list_downloads()
+            .await
+            .unwrap_or_else(|e| panic!("list: {e}"))
+            .is_empty(),
+        "confirm mode must not auto-start downloads"
+    );
+
+    // 3. Enable auto_start_browser_downloads: direct handoff returns 201 Created and starts immediately.
+    let mut updated_settings = engine.get_settings();
+    updated_settings.auto_start_browser_downloads = true;
+    engine
+        .update_settings(updated_settings)
+        .await
+        .unwrap_or_else(|e| panic!("update_settings: {e}"));
+
+    let mut rx = engine.subscribe();
+    let auto_resp = client
+        .post(format!("{bridge_base}/api/v1/downloads"))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::json!({
+                "url": format!("{file_base}/dl/token-abc"),
+                "filename": "silent.bin",
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("auto req: {e}"));
+    assert_eq!(auto_resp.status(), StatusCode::CREATED);
+    let auto_body: Value = serde_json::from_slice(
+        &auto_resp
+            .bytes()
+            .await
+            .unwrap_or_else(|e| panic!("auto bytes: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("auto json: {e}"));
+    assert_eq!(auto_body["accepted"], Value::Bool(true));
+    assert_eq!(auto_body["mode"], Value::String("started".to_string()));
+    let auto_id = auto_body["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing id"))
+        .to_string();
+    wait_for_status(&mut rx, &auto_id, DownloadStatus::Completed).await;
+
+    // 4. forceConfirm=true still routes to 202 Accepted even when auto_start is enabled.
+    let force_resp = client
+        .post(format!("{bridge_base}/api/v1/downloads"))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::json!({
+                "url": format!("{file_base}/dl/token-abc"),
+                "filename": "forced.bin",
+                "forceConfirm": true,
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("force req: {e}"));
+    assert_eq!(force_resp.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        handoffs.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        2
+    );
 
     engine.shutdown().await;
     bridge_server.abort();

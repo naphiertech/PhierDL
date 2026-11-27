@@ -40,6 +40,8 @@ const SETTING_NOTIFY_ON_COMPLETE: &str = "notify_on_complete";
 const SETTING_NOTIFY_ON_FAILURE: &str = "notify_on_failure";
 const SETTING_NOTIFY_ON_NEEDS_REFRESH: &str = "notify_on_needs_refresh";
 const SETTING_NOTIFY_ON_QUEUE_COMPLETE: &str = "notify_on_queue_complete";
+const SETTING_NOTIFICATION_SOUNDS_ENABLED: &str = "notification_sounds_enabled";
+const SETTING_AUTO_START_BROWSER_DOWNLOADS: &str = "auto_start_browser_downloads";
 const SETTING_CLIPBOARD_MONITOR_ENABLED: &str = "clipboard_monitor_enabled";
 const SETTING_LOOPBACK_PORT: &str = "loopback_port";
 const SETTING_LOOPBACK_AUTH_TOKEN: &str = "loopback_auth_token";
@@ -1055,6 +1057,12 @@ fn get_settings(conn: &Connection, fallback_dir: &Path) -> Result<AppSettings, E
     if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_QUEUE_COMPLETE)? {
         s.notify_on_queue_complete = val == "true" || val == "1";
     }
+    if let Some(val) = get_setting(conn, SETTING_NOTIFICATION_SOUNDS_ENABLED)? {
+        s.notification_sounds_enabled = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_AUTO_START_BROWSER_DOWNLOADS)? {
+        s.auto_start_browser_downloads = val == "true" || val == "1";
+    }
     if let Some(val) = get_setting(conn, SETTING_CLIPBOARD_MONITOR_ENABLED)? {
         s.clipboard_monitor_enabled = val == "true" || val == "1";
     }
@@ -1110,6 +1118,16 @@ fn save_settings(conn: &Connection, s: &AppSettings) -> Result<(), EngineError> 
         &tx,
         SETTING_NOTIFY_ON_QUEUE_COMPLETE,
         bool_str(s.notify_on_queue_complete),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_NOTIFICATION_SOUNDS_ENABLED,
+        bool_str(s.notification_sounds_enabled),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_AUTO_START_BROWSER_DOWNLOADS,
+        bool_str(s.auto_start_browser_downloads),
     )?;
     set_setting(
         &tx,

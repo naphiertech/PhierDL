@@ -37,6 +37,8 @@ export type DuplicatePolicy = "auto_rename" | "overwrite" | "prompt";
 
 export type ThemeMode = "light" | "dark" | "system";
 
+export type ChimeKind = "complete" | "attention";
+
 export interface AppSettings {
   defaultDownloadDir: string;
   defaultMaxConnections: number;
@@ -51,6 +53,8 @@ export interface AppSettings {
   notifyOnFailure: boolean;
   notifyOnNeedsRefresh: boolean;
   notifyOnQueueComplete: boolean;
+  notificationSoundsEnabled: boolean;
+  autoStartBrowserDownloads: boolean;
   clipboardMonitorEnabled: boolean;
   loopbackPort: number;
   loopbackAuthToken: string;
@@ -58,6 +62,18 @@ export interface AppSettings {
 
 export interface ClipboardUrlEvent {
   url: string;
+}
+
+export interface BrowserHandoffEvent {
+  url: string;
+  filename: string | null;
+  fileSize: number | null;
+  mime: string | null;
+  referer: string | null;
+  headers: Record<string, string>;
+  expectedChecksum: string | null;
+  queueId: string | null;
+  source: string;
 }
 
 export interface QueueRecord {

@@ -34,6 +34,11 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
+windows = { version = "0.62", features = ["Foundation", "Media_Core", "Media_Playback"] }
+winreg = "0.56"
+
 [dev-dependencies]
 reqwest.workspace = true
 tempfile = "3"

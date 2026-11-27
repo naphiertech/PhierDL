@@ -1,117 +1,19 @@
-const DEFAULT_CONFIG = {
-  enabled: true,
-  port: 47832,
-  token: "",
-  minSizeKb: 1024,
-  extensions: [
-    "zip",
-    "tar",
-    "gz",
-    "tgz",
-    "7z",
-    "rar",
-    "xz",
-    "iso",
-    "img",
-    "exe",
-    "msi",
-    "dmg",
-    "pkg",
-    "deb",
-    "rpm",
-    "mp4",
-    "mkv",
-    "webm",
-    "pdf",
-    "bin",
-  ],
-  excludedDomains: [],
-  queueId: "default",
-};
+import {
+  DEFAULT_CONFIG,
+  extractBasename,
+  isHttpUrl,
+  normalizeConfig,
+  shouldInterceptDownload,
+} from "./filter.js";
 
 const CONTEXT_MENU_ID = "phierdl-download-link";
 const HEALTH_TIMEOUT_MS = 1200;
 const HANDOFF_TIMEOUT_MS = 3500;
+const inFlightDownloadIds = new Set();
 
 async function getConfig() {
   const stored = await chrome.storage.local.get(DEFAULT_CONFIG);
-  return {
-    ...DEFAULT_CONFIG,
-    ...stored,
-    port: Number(stored.port) >= 1024 ? Number(stored.port) : DEFAULT_CONFIG.port,
-    minSizeKb: Math.max(0, Number(stored.minSizeKb) || 0),
-    extensions: Array.isArray(stored.extensions)
-      ? stored.extensions.map((e) => String(e).trim().replace(/^\./, "").toLowerCase()).filter(Boolean)
-      : DEFAULT_CONFIG.extensions,
-    excludedDomains: Array.isArray(stored.excludedDomains)
-      ? stored.excludedDomains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
-      : [],
-  };
-}
-
-function isHttpUrl(raw) {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function isDomainExcluded(rawUrl, excludedDomains) {
-  if (!excludedDomains.length) return false;
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    return excludedDomains.some(
-      (domain) => host === domain || host.endsWith(`.${domain}`),
-    );
-  } catch {
-    return false;
-  }
-}
-
-function extractExtension(filename, rawUrl) {
-  const candidate = filename && filename.trim() ? filename.trim() : (() => {
-    try {
-      const path = new URL(rawUrl).pathname;
-      return path.slice(path.lastIndexOf("/") + 1);
-    } catch {
-      return "";
-    }
-  })();
-  const dotIdx = candidate.lastIndexOf(".");
-  if (dotIdx <= 0 || dotIdx === candidate.length - 1) return "";
-  return candidate.slice(dotIdx + 1).toLowerCase();
-}
-
-function extractBasename(path) {
-  if (!path) return null;
-  const normalized = path.replace(/\\/g, "/");
-  const idx = normalized.lastIndexOf("/");
-  const name = idx >= 0 ? normalized.slice(idx + 1) : normalized;
-  return name.trim() || null;
-}
-
-function shouldInterceptDownload(item, config) {
-  if (!config.enabled) return false;
-  const url = item.finalUrl || item.url;
-  if (!url || !isHttpUrl(url)) return false;
-  if (isDomainExcluded(url, config.excludedDomains)) return false;
-
-  const minBytes = config.minSizeKb * 1024;
-  const knownSize = typeof item.fileSize === "number" && item.fileSize >= 0;
-  if (knownSize && minBytes > 0 && item.fileSize < minBytes) {
-    return false;
-  }
-
-  if (config.extensions.length > 0) {
-    const ext = extractExtension(extractBasename(item.filename) || "", url);
-    if (!ext || !config.extensions.includes(ext)) {
-      return false;
-    }
-  }
-
-  return true;
+  return normalizeConfig(stored);
 }
 
 async function fetchWithTimeout(url, options, timeoutMs) {
@@ -139,8 +41,19 @@ async function isPhierDLOnline(port) {
   }
 }
 
-async function readCookieHeader(url) {
+async function readCookieHeader(url, incognito) {
   try {
+    if (incognito) {
+      if (typeof chrome.cookies.getAllCookieStores !== "function") {
+        return null;
+      }
+      const stores = await chrome.cookies.getAllCookieStores();
+      const incogStore = stores.find((s) => s.id && s.id !== "0" && s.id !== "firefox-default");
+      if (!incogStore) return null;
+      const cookies = await chrome.cookies.getAll({ url, storeId: incogStore.id });
+      if (!cookies || cookies.length === 0) return null;
+      return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    }
     const cookies = await chrome.cookies.getAll({ url });
     if (!cookies || cookies.length === 0) return null;
     return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
@@ -149,21 +62,34 @@ async function readCookieHeader(url) {
   }
 }
 
-async function handoffToPhierDL({ url, filename, referer, config }) {
+async function handoffToPhierDL({
+  url,
+  filename,
+  fileSize,
+  mime,
+  referer,
+  source,
+  incognito,
+  config,
+}) {
   const token = (config.token || "").trim();
   if (!token) return false;
 
   const online = await isPhierDLOnline(config.port);
   if (!online) return false;
 
-  const cookies = await readCookieHeader(url);
+  const cookies = await readCookieHeader(url, Boolean(incognito));
   const payload = {
     url,
     filename: filename || null,
+    fileSize:
+      typeof fileSize === "number" && fileSize >= 0 ? fileSize : null,
+    mime: mime || null,
     cookies: cookies || null,
     referer: referer || null,
     userAgent: navigator.userAgent || null,
     queueId: config.queueId || "default",
+    source: source || "intercept",
   };
 
   try {
@@ -181,9 +107,34 @@ async function handoffToPhierDL({ url, filename, referer, config }) {
     );
     if (!res.ok) return false;
     const data = await res.json();
-    return Boolean(data && typeof data.id === "string" && data.id.length > 0);
+    return Boolean(
+      data &&
+        (data.accepted === true ||
+          (typeof data.id === "string" && data.id.length > 0)),
+    );
   } catch {
     return false;
+  }
+}
+
+function safeSuggest(suggest) {
+  try {
+    suggest();
+  } catch {
+    // Download may already have been cancelled or finalized.
+  }
+}
+
+async function cancelAndEraseBrowserDownload(downloadId) {
+  try {
+    await chrome.downloads.cancel(downloadId);
+  } catch {
+    // Download may have already finished before cancel arrived.
+  }
+  try {
+    await chrome.downloads.erase({ id: downloadId });
+  } catch {
+    // Ignore erase errors if the entry was already removed.
   }
 }
 
@@ -211,7 +162,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await handoffToPhierDL({
       url: targetUrl,
       filename: null,
+      fileSize: null,
+      mime: null,
       referer: info.pageUrl || tab?.url || null,
+      source: "context_menu",
+      incognito: Boolean(tab?.incognito),
       config,
     });
   } catch {
@@ -219,31 +174,80 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-chrome.downloads.onCreated.addListener(async (item) => {
-  try {
-    const config = await getConfig();
-    if (!shouldInterceptDownload(item, config)) {
-      return;
+if (chrome.downloads.onDeterminingFilename) {
+  // Chromium pre-Save-As interception: runs after server headers resolve filename/MIME
+  // and before the browser opens its native File Explorer prompt.
+  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    if (inFlightDownloadIds.has(item.id)) {
+      safeSuggest(suggest);
+      return false;
     }
+    inFlightDownloadIds.add(item.id);
 
-    const url = item.finalUrl || item.url;
-    const accepted = await handoffToPhierDL({
-      url,
-      filename: extractBasename(item.filename),
-      referer: item.referrer || null,
-      config,
-    });
-
-    // Cancel browser download ONLY after PhierDL confirms acceptance.
-    if (accepted) {
+    void (async () => {
+      let intercepted = false;
       try {
-        await chrome.downloads.cancel(item.id);
-        await chrome.downloads.erase({ id: item.id });
+        const config = await getConfig();
+        if (!shouldInterceptDownload(item, config)) {
+          return;
+        }
+
+        const url = item.finalUrl || item.url;
+        const accepted = await handoffToPhierDL({
+          url,
+          filename: extractBasename(item.filename),
+          fileSize: item.fileSize,
+          mime: item.mime,
+          referer: item.referrer || null,
+          source: "intercept",
+          incognito: Boolean(item.incognito),
+          config,
+        });
+
+        // Cancel browser download ONLY after PhierDL confirms acceptance (201/202).
+        if (accepted) {
+          intercepted = true;
+          await cancelAndEraseBrowserDownload(item.id);
+        }
       } catch {
-        // Download may have already finished before cancel arrived.
+        // Silent fallback: hand control cleanly back to the browser.
+      } finally {
+        inFlightDownloadIds.delete(item.id);
+        if (!intercepted) {
+          safeSuggest(suggest);
+        }
       }
+    })();
+
+    // Return true to handle suggest() asynchronously.
+    return true;
+  });
+} else {
+  // Firefox fallback (onDeterminingFilename is Chromium-only).
+  chrome.downloads.onCreated.addListener(async (item) => {
+    try {
+      const config = await getConfig();
+      if (!shouldInterceptDownload(item, config)) {
+        return;
+      }
+
+      const url = item.finalUrl || item.url;
+      const accepted = await handoffToPhierDL({
+        url,
+        filename: extractBasename(item.filename),
+        fileSize: item.fileSize,
+        mime: item.mime,
+        referer: item.referrer || null,
+        source: "intercept",
+        incognito: Boolean(item.incognito),
+        config,
+      });
+
+      if (accepted) {
+        await cancelAndEraseBrowserDownload(item.id);
+      }
+    } catch {
+      // Silent fallback: never interrupt browser downloads if handoff fails.
     }
-  } catch {
-    // Silent fallback: never interrupt browser downloads if handoff fails.
-  }
-});
+  });
+}

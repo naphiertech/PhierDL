@@ -224,7 +224,7 @@ export function InspectorDrawer({
         </button>
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto p-4">
+      <div className="phier-scroll flex-1 space-y-6 overflow-y-auto p-4">
         {download.status === "failed" && download.errorMessage ? (
           <section
             role="alert"

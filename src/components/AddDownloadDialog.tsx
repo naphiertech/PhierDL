@@ -2,10 +2,12 @@ import { useRef, useState, type FormEvent } from "react";
 import { FolderOpen, X } from "lucide-react";
 
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
+import { formatBytes } from "../lib/format";
 import { parseHeaderLines } from "../lib/headers";
 import { parseDuplicateError } from "../lib/ipc";
 import type {
   AddDownloadRequest,
+  BrowserHandoffEvent,
   DuplicateConflict,
   DuplicatePolicy,
   QueueRecord,
@@ -18,6 +20,7 @@ interface AddDownloadDialogProps {
   queues: QueueRecord[];
   initialQueueId?: string;
   initialUrl?: string;
+  handoff?: BrowserHandoffEvent | null;
   onClose: () => void;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
   onSubmit: (request: AddDownloadRequest) => Promise<void>;
@@ -28,6 +31,37 @@ const LABEL_CLASS =
 const INPUT_CLASS =
   "w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
 
+function sameUrlOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a.trim()).origin === new URL(b.trim()).origin;
+  } catch {
+    return false;
+  }
+}
+
+function mergeHeadersCaseInsensitive(
+  base: Record<string, string>,
+  overrides: Record<string, string>,
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  const keyByLower = new Map<string, string>();
+  for (const [k, v] of Object.entries(base)) {
+    const lower = k.toLowerCase();
+    keyByLower.set(lower, k);
+    merged[k] = v;
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    const lower = k.toLowerCase();
+    const prevKey = keyByLower.get(lower);
+    if (prevKey && prevKey !== k) {
+      delete merged[prevKey];
+    }
+    keyByLower.set(lower, k);
+    merged[k] = v;
+  }
+  return merged;
+}
+
 export function AddDownloadDialog({
   defaultDir,
   defaultMaxConnections,
@@ -35,6 +69,7 @@ export function AddDownloadDialog({
   queues,
   initialQueueId,
   initialUrl,
+  handoff,
   onClose,
   onPickFolder,
   onSubmit,
@@ -42,25 +77,46 @@ export function AddDownloadDialog({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useModalFocusTrap(dialogRef);
 
-  const [url, setUrl] = useState(initialUrl ?? "");
-  const [filename, setFilename] = useState("");
+  const isConfirmMode = Boolean(handoff);
+  const resolvedInitialQueue =
+    handoff?.queueId && queues.some((q) => q.id === handoff.queueId)
+      ? handoff.queueId
+      : (initialQueueId ?? "default");
+
+  const [url, setUrl] = useState(handoff?.url ?? initialUrl ?? "");
+  const [filename, setFilename] = useState(handoff?.filename ?? "");
   const [destinationDir, setDestinationDir] = useState("");
-  const [queueId, setQueueId] = useState(initialQueueId ?? "default");
+  const [queueId, setQueueId] = useState(resolvedInitialQueue);
   const [maxConnections, setMaxConnections] = useState(
     String(defaultMaxConnections || 8),
   );
   const [speedLimitKb, setSpeedLimitKb] = useState("");
-  const [expectedChecksum, setExpectedChecksum] = useState("");
+  const [expectedChecksum, setExpectedChecksum] = useState(
+    handoff?.expectedChecksum ?? "",
+  );
   const [headersRaw, setHeadersRaw] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [duplicateConflict, setDuplicateConflict] =
     useState<DuplicateConflict | null>(null);
 
+  const originMatchesHandoff = handoff
+    ? sameUrlOrigin(url, handoff.url)
+    : false;
+  const attachedHeaderCount =
+    handoff && originMatchesHandoff ? Object.keys(handoff.headers).length : 0;
+  const handoffOriginChanged =
+    Boolean(handoff && Object.keys(handoff.headers).length > 0) &&
+    !originMatchesHandoff;
+
   function buildRequest(
     duplicatePolicyOverride?: DuplicatePolicy,
   ): AddDownloadRequest {
-    const headers = parseHeaderLines(headersRaw);
+    const manualHeaders = parseHeaderLines(headersRaw);
+    const headers: Record<string, string> =
+      handoff && originMatchesHandoff
+        ? mergeHeadersCaseInsensitive(handoff.headers, manualHeaders)
+        : manualHeaders;
     const parsedConn = Number.parseInt(maxConnections, 10);
     const parsedLimitKb = Number.parseInt(speedLimitKb, 10);
     const req: AddDownloadRequest = {
@@ -132,25 +188,38 @@ export function AddDownloadDialog({
       aria-labelledby="add-download-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4"
     >
-      <div className="w-full max-w-lg rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
-        <div className="flex items-center justify-between border-b border-[var(--color-hairline)] px-6 py-4">
-          <h2
-            id="add-download-title"
-            className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
-          >
-            New download
-          </h2>
+      <div className="flex max-h-[calc(100vh-32px)] w-full max-w-lg flex-col rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-hairline)] px-6 py-4">
+          <div className="min-w-0">
+            {isConfirmMode ? (
+              <p className="font-mono-tabular mb-1 text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                Browser handoff
+                {handoff && handoff.fileSize !== null && handoff.fileSize > 0
+                  ? ` · ${formatBytes(handoff.fileSize)}`
+                  : ""}
+              </p>
+            ) : null}
+            <h2
+              id="add-download-title"
+              className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
+            >
+              {isConfirmMode ? "Confirm download" : "New download"}
+            </h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
           >
             <X size={16} strokeWidth={1.5} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+        <form
+          onSubmit={handleSubmit}
+          className="phier-scroll space-y-4 overflow-y-auto p-6"
+        >
           <div>
             <label htmlFor="dl-url" className={LABEL_CLASS}>
               URL
@@ -158,7 +227,7 @@ export function AddDownloadDialog({
             <input
               id="dl-url"
               type="url"
-              autoFocus
+              autoFocus={!isConfirmMode}
               required
               value={url}
               onChange={(e) => setUrl(e.target.value)}
@@ -175,6 +244,7 @@ export function AddDownloadDialog({
               <input
                 id="dl-filename"
                 type="text"
+                autoFocus={isConfirmMode}
                 value={filename}
                 onChange={(e) => setFilename(e.target.value)}
                 placeholder="Auto-detected"
@@ -277,9 +347,24 @@ export function AddDownloadDialog({
           </div>
 
           <div>
-            <label htmlFor="dl-headers" className={LABEL_CLASS}>
-              Custom headers
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label
+                htmlFor="dl-headers"
+                className="block text-[14px] font-medium text-[var(--color-ink)]"
+              >
+                Custom headers
+              </label>
+              {attachedHeaderCount > 0 ? (
+                <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+                  {attachedHeaderCount} browser{" "}
+                  {attachedHeaderCount === 1 ? "header" : "headers"} attached
+                </span>
+              ) : handoffOriginChanged ? (
+                <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+                  Browser headers cleared (URL origin changed)
+                </span>
+              ) : null}
+            </div>
             <textarea
               id="dl-headers"
               rows={2}

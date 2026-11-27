@@ -88,7 +88,7 @@ export function Sidebar({
 
       <nav
         aria-label="Download navigation"
-        className="flex-1 space-y-6 overflow-y-auto px-3 py-4"
+        className="phier-scroll flex-1 space-y-6 overflow-y-auto px-3 py-4"
       >
         <div>
           <p className="font-mono-tabular mb-2 px-2 text-[12px] font-medium uppercase text-[var(--color-mute)]">

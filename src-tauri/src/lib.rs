@@ -1,7 +1,9 @@
+pub mod aumid;
 pub mod bridge;
 pub mod clipboard;
+pub mod sound;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -17,14 +19,16 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
+#[cfg(not(target_os = "windows"))]
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
-use crate::bridge::BridgeController;
+use crate::bridge::{BridgeController, HandoffCallback};
 use crate::clipboard::ClipboardUrlWatcher;
+use crate::sound::ChimeKind;
 
 const TRAY_ID: &str = "phierdl-tray";
 const MENU_SHOW_HIDE: &str = "tray_show_hide";
@@ -42,6 +46,7 @@ struct ClipboardUrlPayload {
 struct AppState {
     engine: Arc<DownloadEngine>,
     bridge: Arc<BridgeController>,
+    data_dir: PathBuf,
     quitting: Arc<AtomicBool>,
     shutdown_token: CancellationToken,
 }
@@ -259,6 +264,18 @@ async fn regenerate_loopback_token(state: State<'_, AppState>) -> Result<AppSett
         .regenerate_loopback_token()
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_notification_sound(
+    kind: Option<ChimeKind>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    sound::play_chime_async(
+        state.data_dir.clone(),
+        kind.unwrap_or(ChimeKind::Complete),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -519,7 +536,16 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn dispatch_desktop_notification(app: &AppHandle, settings: &AppSettings, event: &EngineEvent) {
+fn dispatch_desktop_notification(
+    app: &AppHandle,
+    data_dir: &Path,
+    settings: &AppSettings,
+    event: &EngineEvent,
+) {
+    if let Some(chime) = sound::chime_for_event(settings, event) {
+        sound::play_chime_async(data_dir.to_path_buf(), chime);
+    }
+
     let payload = match event {
         EngineEvent::Completed { download } if settings.notify_on_complete => Some((
             "Download complete".to_string(),
@@ -557,18 +583,39 @@ fn dispatch_desktop_notification(app: &AppHandle, settings: &AppSettings, event:
     };
 
     if let Some((title, body)) = payload {
-        let app_clone = app.clone();
-        drop(tokio::task::spawn_blocking(move || {
-            if let Err(err) = app_clone
-                .notification()
-                .builder()
-                .title(title)
-                .body(body)
-                .show()
-            {
-                warn!("failed to show desktop notification: {err}");
-            }
-        }));
+        #[cfg(target_os = "windows")]
+        {
+            let _ = app;
+            drop(tokio::task::spawn_blocking(move || {
+                // Explicitly target our registered HKCU AUMID (`dev.phierdl.app`) so standalone
+                // portable runs show PhierDL + the PhierDL icon rather than Windows PowerShell,
+                // and keep the toast silent so only PhierDL's built-in Rust chime plays when enabled.
+                if let Err(err) = tauri_winrt_notification::Toast::new(aumid::APP_USER_MODEL_ID)
+                    .title(&title)
+                    .text1(&body)
+                    .sound(None)
+                    .show()
+                {
+                    warn!("failed to show Windows toast notification: {err}");
+                }
+            }));
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let app_clone = app.clone();
+            drop(tokio::task::spawn_blocking(move || {
+                if let Err(err) = app_clone
+                    .notification()
+                    .builder()
+                    .title(title)
+                    .body(body)
+                    .show()
+                {
+                    warn!("failed to show desktop notification: {err}");
+                }
+            }));
+        }
     }
 }
 
@@ -606,6 +653,10 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            if let Err(err) = aumid::register_windows_aumid(&data_dir) {
+                warn!("failed to register Windows notification identity: {err}");
+            }
+
             let config = EngineConfig {
                 db_path: db_path.clone(),
                 default_download_dir: default_download_dir.clone(),
@@ -615,7 +666,20 @@ pub fn run() {
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
             let engine = Arc::new(engine);
 
-            let bridge = Arc::new(BridgeController::new(Arc::clone(&engine)));
+            let handoff_app = app.handle().clone();
+            let on_handoff: HandoffCallback = Arc::new(move |payload| {
+                if let Err(err) = handoff_app.emit("phierdl://browser-handoff", &payload) {
+                    warn!("failed to emit browser handoff event: {err}");
+                }
+                let win_app = handoff_app.clone();
+                if let Err(err) = handoff_app.run_on_main_thread(move || {
+                    show_main_window(&win_app);
+                }) {
+                    warn!("failed to schedule window focus on main thread: {err}");
+                }
+            });
+
+            let bridge = Arc::new(BridgeController::new(Arc::clone(&engine), Some(on_handoff)));
             let initial_port = engine.get_settings().loopback_port;
             if let Err(err) = tauri::async_runtime::block_on(bridge.start_or_restart(initial_port))
             {
@@ -627,6 +691,7 @@ pub fn run() {
             app.manage(AppState {
                 engine: Arc::clone(&engine),
                 bridge,
+                data_dir: data_dir.clone(),
                 quitting: Arc::clone(&quitting),
                 shutdown_token: shutdown_token.clone(),
             });
@@ -635,10 +700,11 @@ pub fn run() {
                 warn!("failed to initialize system tray: {err}");
             }
 
-            // Engine event forwarder + native desktop notifications.
+            // Engine event forwarder + native desktop notifications + built-in chimes.
             let mut rx = engine.subscribe();
             let app_handle = app.handle().clone();
             let notif_engine = Arc::clone(&engine);
+            let notif_data_dir = data_dir;
             tauri::async_runtime::spawn(async move {
                 loop {
                     match rx.recv().await {
@@ -647,7 +713,12 @@ pub fn run() {
                                 error!("failed to emit engine event: {err}");
                             }
                             let settings = notif_engine.get_settings();
-                            dispatch_desktop_notification(&app_handle, &settings, &event);
+                            dispatch_desktop_notification(
+                                &app_handle,
+                                &notif_data_dir,
+                                &settings,
+                                &event,
+                            );
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -711,6 +782,7 @@ pub fn run() {
             get_settings,
             update_settings,
             regenerate_loopback_token,
+            test_notification_sound,
             list_queues,
             create_queue,
             update_queue,

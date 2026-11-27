@@ -121,7 +121,7 @@ export function DownloadList({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6">
+    <div className="phier-scroll flex-1 overflow-y-auto p-6">
       <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)]">
         <ul
           role="listbox"

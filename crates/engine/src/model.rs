@@ -295,6 +295,10 @@ pub struct AppSettings {
     pub notify_on_needs_refresh: bool,
     #[serde(default = "default_true")]
     pub notify_on_queue_complete: bool,
+    #[serde(default = "default_true")]
+    pub notification_sounds_enabled: bool,
+    #[serde(default)]
+    pub auto_start_browser_downloads: bool,
     #[serde(default)]
     pub clipboard_monitor_enabled: bool,
     #[serde(default = "default_loopback_port")]
@@ -329,6 +333,8 @@ impl AppSettings {
             notify_on_failure: true,
             notify_on_needs_refresh: true,
             notify_on_queue_complete: true,
+            notification_sounds_enabled: true,
+            auto_start_browser_downloads: false,
             clipboard_monitor_enabled: false,
             loopback_port: DEFAULT_LOOPBACK_PORT,
             loopback_auth_token: String::new(),

@@ -1,32 +1,4 @@
-const DEFAULTS = {
-  enabled: true,
-  port: 47832,
-  token: "",
-  minSizeKb: 1024,
-  extensions: [
-    "zip",
-    "tar",
-    "gz",
-    "tgz",
-    "7z",
-    "rar",
-    "xz",
-    "iso",
-    "img",
-    "exe",
-    "msi",
-    "dmg",
-    "pkg",
-    "deb",
-    "rpm",
-    "mp4",
-    "mkv",
-    "webm",
-    "pdf",
-    "bin",
-  ],
-  excludedDomains: [],
-};
+import { DEFAULT_CONFIG, normalizeConfig } from "./filter.js";
 
 const statusBadge = document.getElementById("status-badge");
 const form = document.getElementById("config-form");
@@ -66,14 +38,15 @@ async function checkBridge(port) {
 
 async function load() {
   try {
-    const stored = await chrome.storage.local.get(DEFAULTS);
-    enabledEl.checked = Boolean(stored.enabled);
-    portEl.value = String(stored.port || DEFAULTS.port);
-    minSizeEl.value = String(stored.minSizeKb ?? DEFAULTS.minSizeKb);
-    tokenEl.value = stored.token || "";
-    extensionsEl.value = (stored.extensions || []).join(", ");
-    excludedEl.value = (stored.excludedDomains || []).join(", ");
-    await checkBridge(Number(stored.port) || DEFAULTS.port);
+    const stored = await chrome.storage.local.get(DEFAULT_CONFIG);
+    const config = normalizeConfig(stored);
+    enabledEl.checked = config.enabled;
+    portEl.value = String(config.port);
+    minSizeEl.value = String(config.minSizeKb);
+    tokenEl.value = config.token;
+    extensionsEl.value = config.extensions.join(", ");
+    excludedEl.value = config.excludedDomains.join(", ");
+    await checkBridge(config.port);
   } catch {
     feedbackEl.textContent = "Failed to load settings";
   }
@@ -84,7 +57,7 @@ form.addEventListener("submit", async (event) => {
   try {
     const port = Math.max(
       1024,
-      Math.min(65535, Number.parseInt(portEl.value, 10) || 47832),
+      Math.min(65535, Number.parseInt(portEl.value, 10) || DEFAULT_CONFIG.port),
     );
     const minSizeKb = Math.max(0, Number.parseInt(minSizeEl.value, 10) || 0);
     const extensions = extensionsEl.value

@@ -25,7 +25,7 @@ interface ToolbarProps {
 }
 
 const GHOST_BTN =
-  "inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
 
 export function Toolbar({
   title,
@@ -91,14 +91,14 @@ export function Toolbar({
   }
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-6">
-      <div className="flex min-w-0 items-center gap-3">
-        <h1 className="truncate text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
+    <header className="@container flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-4">
+      <div className="flex min-w-0 shrink items-center gap-2">
+        <h1 className="truncate whitespace-nowrap text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
           {title}
         </h1>
         {activeQueue ? (
-          <div className="flex items-center gap-2">
-            <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="font-mono-tabular hidden text-[12px] text-[var(--color-mute)] @[960px]:inline">
               Max {activeQueue.maxConcurrent}
               {activeQueue.scheduleEnabled &&
               activeQueue.scheduleStartTime &&
@@ -108,26 +108,30 @@ export function Toolbar({
             </span>
             <button
               type="button"
+              aria-label="Start queue"
+              title="Start queue"
               onClick={() => void onStartQueue(activeQueue.id)}
-              className={GHOST_BTN}
+              className={`${GHOST_BTN} @[760px]:px-3`}
             >
               <Play size={16} strokeWidth={1.5} />
-              <span>Start queue</span>
+              <span className="hidden @[760px]:inline">Start queue</span>
             </button>
             <button
               type="button"
+              aria-label="Pause queue"
+              title="Pause queue"
               onClick={() => void onPauseQueue(activeQueue.id)}
-              className={GHOST_BTN}
+              className={`${GHOST_BTN} @[760px]:px-3`}
             >
               <Pause size={16} strokeWidth={1.5} />
-              <span>Pause queue</span>
+              <span className="hidden @[760px]:inline">Pause queue</span>
             </button>
           </div>
         ) : null}
       </div>
 
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="relative flex min-w-[120px] items-center">
+      <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className="relative flex min-w-[112px] max-w-[220px] flex-1 items-center">
           <Search
             size={16}
             strokeWidth={1.5}
@@ -140,8 +144,8 @@ export function Toolbar({
             aria-label="Search downloads"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search filename or URL"
-            className="h-8 w-44 min-w-[120px] rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] pl-8 pr-7 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
+            placeholder="Search..."
+            className="h-8 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] pl-8 pr-7 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]"
           />
           {searchQuery ? (
             <button
@@ -176,7 +180,9 @@ export function Toolbar({
             }`}
           >
             <Gauge size={16} strokeWidth={1.5} />
-            <span>{globalLimit.enabled ? "Limit" : "Unlimited"}</span>
+            <span className="hidden @[640px]:inline">
+              {globalLimit.enabled ? "Limit" : "Unlimited"}
+            </span>
           </button>
           <input
             type="number"
@@ -184,12 +190,12 @@ export function Toolbar({
             aria-label="Global speed limit in KB/s"
             value={kbInput}
             onChange={(e) => setKbInput(e.target.value)}
-            placeholder="Unlimited"
-            className="font-mono-tabular h-6 w-20 rounded-[var(--radius-sm)] bg-transparent px-1 text-right text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-mute)]"
+            placeholder="KB/s"
+            className="font-mono-tabular h-6 w-14 rounded-[var(--radius-sm)] bg-transparent px-1 text-right text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-mute)]"
           />
           {globalLimit.enabled ? (
             <>
-              <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+              <span className="font-mono-tabular hidden text-[12px] text-[var(--color-mute)] @[640px]:inline">
                 KB/s
               </span>
               <button
@@ -202,38 +208,40 @@ export function Toolbar({
                 <X size={16} strokeWidth={1.5} />
               </button>
             </>
-          ) : (
-            <span className="font-mono-tabular pr-1 text-[12px] text-[var(--color-mute)]">
-              KB/s
-            </span>
-          )}
+          ) : null}
         </form>
 
         <button
           type="button"
+          aria-label="Pause all"
+          title="Pause all"
           onClick={() => void onPauseAll()}
-          className={GHOST_BTN}
+          className={`${GHOST_BTN} @[920px]:px-3`}
         >
           <Pause size={16} strokeWidth={1.5} />
-          <span>Pause all</span>
+          <span className="hidden @[920px]:inline">Pause all</span>
         </button>
 
         <button
           type="button"
+          aria-label="Resume all"
+          title="Resume all"
           onClick={() => void onResumeAll()}
-          className={GHOST_BTN}
+          className={`${GHOST_BTN} @[920px]:px-3`}
         >
           <Play size={16} strokeWidth={1.5} />
-          <span>Resume all</span>
+          <span className="hidden @[920px]:inline">Resume all</span>
         </button>
 
         <button
           type="button"
+          aria-label="New download"
+          title="New download"
           onClick={onOpenAddDialog}
-          className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
+          className="inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 @[560px]:px-3"
         >
           <Plus size={16} strokeWidth={1.5} />
-          <span>New download</span>
+          <span className="hidden @[560px]:inline">New download</span>
         </button>
       </div>
     </header>

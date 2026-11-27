@@ -5,7 +5,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { Check, Copy, FolderOpen, RefreshCw } from "lucide-react";
+import { Check, Copy, FolderOpen, RefreshCw, Volume2 } from "lucide-react";
 
 import {
   ACCENT_PRESETS,
@@ -15,6 +15,7 @@ import {
 import type {
   AppSettings,
   CategoryRecord,
+  ChimeKind,
   DuplicatePolicy,
   ThemeMode,
   UpdateCategoryRequest,
@@ -25,6 +26,7 @@ interface SettingsViewProps {
   categories: CategoryRecord[];
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onRegenerateToken: () => Promise<void>;
+  onTestSound: (kind?: ChimeKind) => Promise<void>;
   onSaveCategory: (id: string, req: UpdateCategoryRequest) => Promise<void>;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
 }
@@ -40,6 +42,7 @@ export function SettingsView({
   categories,
   onSaveSettings,
   onRegenerateToken,
+  onTestSound,
   onSaveCategory,
   onPickFolder,
 }: SettingsViewProps) {
@@ -125,6 +128,7 @@ export function SettingsView({
         | "notifyOnFailure"
         | "notifyOnNeedsRefresh"
         | "notifyOnQueueComplete"
+        | "notificationSoundsEnabled"
         | "clipboardMonitorEnabled"
       >
     >,
@@ -140,6 +144,33 @@ export function SettingsView({
       setDesktopError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function commitBridgePatch(
+    patch: Partial<Pick<AppSettings, "autoStartBrowserDownloads">>,
+  ) {
+    setSaving(true);
+    setBridgeError(null);
+    setBridgeMessage(null);
+    const next = { ...settings, ...patch };
+    setDraft(next);
+    try {
+      await onSaveSettings(next);
+    } catch (err) {
+      setDraft(settings);
+      setBridgeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleTestSound() {
+    setDesktopError(null);
+    try {
+      await onTestSound("complete");
+    } catch (err) {
+      setDesktopError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -298,7 +329,7 @@ export function SettingsView({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6">
+    <div className="phier-scroll flex-1 overflow-y-auto p-6">
       <div className="mx-auto max-w-3xl space-y-6">
         {/* General & Transfers */}
         <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
@@ -691,6 +722,30 @@ export function SettingsView({
                 />
                 <span>Notify when a queue finishes all downloads</span>
               </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.notificationSoundsEnabled}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        notificationSoundsEnabled: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Enable notification sounds</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => void handleTestSound()}
+                  className={GHOST_BTN}
+                >
+                  <Volume2 size={16} strokeWidth={1.5} />
+                  <span>Test sound</span>
+                </button>
+              </div>
             </div>
 
             {desktopError ? (
@@ -723,6 +778,19 @@ export function SettingsView({
               </span>{" "}
               for the PhierDL Manifest V3 companion extension.
             </p>
+
+            <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+              <input
+                type="checkbox"
+                checked={settings.autoStartBrowserDownloads}
+                onChange={(e) =>
+                  void commitBridgePatch({
+                    autoStartBrowserDownloads: e.target.checked,
+                  })
+                }
+              />
+              <span>Auto-start browser downloads silently</span>
+            </label>
 
             <form
               onSubmit={handleSaveLoopbackPort}

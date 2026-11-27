@@ -4,8 +4,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AddDownloadRequest,
   AppSettings,
+  BrowserHandoffEvent,
   CategoryRecord,
   ChecksumAlgorithm,
+  ChimeKind,
   ClipboardUrlEvent,
   CreateQueueRequest,
   DownloadFilter,
@@ -21,6 +23,7 @@ import type {
 
 export const ENGINE_EVENT_CHANNEL = "phierdl://event";
 export const CLIPBOARD_URL_CHANNEL = "phierdl://clipboard-url";
+export const BROWSER_HANDOFF_CHANNEL = "phierdl://browser-handoff";
 
 export function parseDuplicateError(err: unknown): DuplicateConflict | null {
   const msg = err instanceof Error ? err.message : String(err);
@@ -147,6 +150,12 @@ export async function regenerateLoopbackToken(): Promise<AppSettings> {
   return invoke<AppSettings>("regenerate_loopback_token");
 }
 
+export async function testNotificationSound(kind?: ChimeKind): Promise<void> {
+  return invoke<void>("test_notification_sound", {
+    kind: kind ?? "complete",
+  });
+}
+
 export async function listQueues(): Promise<QueueRecord[]> {
   return invoke<QueueRecord[]>("list_queues");
 }
@@ -229,6 +238,14 @@ export async function subscribeClipboardUrls(
   handler: (event: ClipboardUrlEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<ClipboardUrlEvent>(CLIPBOARD_URL_CHANNEL, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function subscribeBrowserHandoffs(
+  handler: (event: BrowserHandoffEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<BrowserHandoffEvent>(BROWSER_HANDOFF_CHANNEL, (event) => {
     handler(event.payload);
   });
 }

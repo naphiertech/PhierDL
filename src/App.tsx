@@ -44,8 +44,10 @@ import {
   setDownloadSpeedLimit,
   setGlobalSpeedLimit,
   startQueue,
+  subscribeBrowserHandoffs,
   subscribeClipboardUrls,
   subscribeEngineEvents,
+  testNotificationSound,
   updateCategory,
   updateQueue,
   updateSettings,
@@ -55,6 +57,7 @@ import { applyThemeAndAccent } from "./lib/theme";
 import type {
   AddDownloadRequest,
   AppSettings,
+  BrowserHandoffEvent,
   CategoryRecord,
   ChecksumAlgorithm,
   CreateQueueRequest,
@@ -81,6 +84,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifyOnFailure: true,
   notifyOnNeedsRefresh: true,
   notifyOnQueueComplete: true,
+  notificationSoundsEnabled: true,
+  autoStartBrowserDownloads: false,
   clipboardMonitorEnabled: false,
   loopbackPort: 47832,
   loopbackAuthToken: "",
@@ -212,6 +217,10 @@ export default function App() {
   const [addInitialUrl, setAddInitialUrl] = useState<string | undefined>(
     undefined,
   );
+  const [handoffQueue, setHandoffQueue] = useState<
+    Array<{ payload: BrowserHandoffEvent; seq: number }>
+  >([]);
+  const handoffSeqRef = useRef(0);
   const [queueDialogState, setQueueDialogState] = useState<{
     open: boolean;
     queue: QueueRecord | null;
@@ -228,6 +237,23 @@ export default function App() {
     let active = true;
     let unlisten: (() => void) | null = null;
     let unlistenClipboard: (() => void) | null = null;
+    let unlistenHandoff: (() => void) | null = null;
+
+    void subscribeBrowserHandoffs((payload) => {
+      if (!active) return;
+      const nextSeq = ++handoffSeqRef.current;
+      setAddInitialUrl(undefined);
+      setHandoffQueue((prev) => [...prev, { payload, seq: nextSeq }]);
+      setAddOpen(true);
+    })
+      .then((fn) => {
+        if (active) {
+          unlistenHandoff = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
 
     void subscribeClipboardUrls((event) => {
       if (!active) return;
@@ -348,6 +374,7 @@ export default function App() {
       active = false;
       unlisten?.();
       unlistenClipboard?.();
+      unlistenHandoff?.();
     };
   }, []);
 
@@ -564,7 +591,14 @@ export default function App() {
           return;
         }
         if (addOpen) {
-          setAddOpen(false);
+          setAddInitialUrl(undefined);
+          setHandoffQueue((prev) => {
+            if (prev.length > 1) {
+              return prev.slice(1);
+            }
+            setAddOpen(false);
+            return [];
+          });
           return;
         }
         if (selectedId) {
@@ -944,6 +978,7 @@ export default function App() {
             categories={categories}
             onSaveSettings={handleSaveSettings}
             onRegenerateToken={handleRegenerateToken}
+            onTestSound={testNotificationSound}
             onSaveCategory={handleSaveCategory}
             onPickFolder={pickFolder}
           />
@@ -1011,8 +1046,13 @@ export default function App() {
         />
       ) : null}
 
-      {addOpen ? (
+      {addOpen || handoffQueue.length > 0 ? (
         <AddDownloadDialog
+          key={
+            handoffQueue[0]
+              ? `handoff-${handoffQueue[0].seq}`
+              : `new-${addInitialUrl ?? ""}`
+          }
           defaultDir={settings.defaultDownloadDir}
           defaultMaxConnections={settings.defaultMaxConnections}
           autoCategorize={settings.autoCategorize}
@@ -1021,9 +1061,16 @@ export default function App() {
             activeNav.kind === "queue" ? activeNav.queueId : "default"
           }
           {...(addInitialUrl ? { initialUrl: addInitialUrl } : {})}
+          {...(handoffQueue[0] ? { handoff: handoffQueue[0].payload } : {})}
           onClose={() => {
-            setAddOpen(false);
             setAddInitialUrl(undefined);
+            setHandoffQueue((prev) => {
+              if (prev.length > 1) {
+                return prev.slice(1);
+              }
+              setAddOpen(false);
+              return [];
+            });
           }}
           onPickFolder={pickFolder}
           onSubmit={handleAddDownload}

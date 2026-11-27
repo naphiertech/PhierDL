@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type {
   AppSettings,
+  BrowserHandoffEvent,
   CategoryRecord,
   ClipboardUrlEvent,
   DownloadRecord,
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
   regenerateLoopbackToken: vi.fn(),
+  testNotificationSound: vi.fn(),
   listQueues: vi.fn(),
   createQueue: vi.fn(),
   updateQueue: vi.fn(),
@@ -48,8 +50,10 @@ const mocks = vi.hoisted(() => ({
   revealInFileManager: vi.fn(),
   subscribeEngineEvents: vi.fn(),
   subscribeClipboardUrls: vi.fn(),
+  subscribeBrowserHandoffs: vi.fn(),
   emit: null as ((event: EngineEvent) => void) | null,
   emitClipboard: null as ((event: ClipboardUrlEvent) => void) | null,
+  emitHandoff: null as ((event: BrowserHandoffEvent) => void) | null,
 }));
 
 vi.mock("./lib/ipc", async (importOriginal) => {
@@ -76,6 +80,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     getSettings: mocks.getSettings,
     updateSettings: mocks.updateSettings,
     regenerateLoopbackToken: mocks.regenerateLoopbackToken,
+    testNotificationSound: mocks.testNotificationSound,
     listQueues: mocks.listQueues,
     createQueue: mocks.createQueue,
     updateQueue: mocks.updateQueue,
@@ -91,6 +96,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     revealInFileManager: mocks.revealInFileManager,
     subscribeEngineEvents: mocks.subscribeEngineEvents,
     subscribeClipboardUrls: mocks.subscribeClipboardUrls,
+    subscribeBrowserHandoffs: mocks.subscribeBrowserHandoffs,
   };
 });
 
@@ -108,6 +114,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifyOnFailure: true,
   notifyOnNeedsRefresh: true,
   notifyOnQueueComplete: true,
+  notificationSoundsEnabled: true,
+  autoStartBrowserDownloads: false,
   clipboardMonitorEnabled: false,
   loopbackPort: 47832,
   loopbackAuthToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -203,6 +211,7 @@ describe("PhierDL App", () => {
     document.documentElement.style.removeProperty("--color-accent");
     mocks.emit = null;
     mocks.emitClipboard = null;
+    mocks.emitHandoff = null;
     mocks.listDownloads.mockResolvedValue([]);
     mocks.queryDownloads.mockResolvedValue(undefined);
     mocks.getDefaultDownloadDir.mockResolvedValue("C:/Downloads");
@@ -213,6 +222,7 @@ describe("PhierDL App", () => {
       loopbackAuthToken:
         "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
     });
+    mocks.testNotificationSound.mockResolvedValue(undefined);
     mocks.listQueues.mockResolvedValue([...DEFAULT_QUEUES]);
     mocks.listCategories.mockResolvedValue([...DEFAULT_CATEGORIES]);
     mocks.getGlobalSpeedLimit.mockResolvedValue({
@@ -240,6 +250,14 @@ describe("PhierDL App", () => {
         mocks.emitClipboard = handler;
         return () => {
           mocks.emitClipboard = null;
+        };
+      },
+    );
+    mocks.subscribeBrowserHandoffs.mockImplementation(
+      async (handler: (event: BrowserHandoffEvent) => void) => {
+        mocks.emitHandoff = handler;
+        return () => {
+          mocks.emitHandoff = null;
         };
       },
     );
@@ -940,5 +958,142 @@ describe("PhierDL App", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(newDlBtn).toHaveFocus();
+  });
+
+  it("persists notification sounds toggle, triggers Test sound, and toggles silent browser auto-start", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+
+    // Toggle notification sounds off.
+    await user.click(screen.getByLabelText(/enable notification sounds/i));
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ notificationSoundsEnabled: false }),
+      );
+    });
+
+    // Click Test sound -> invokes IPC.
+    await user.click(screen.getByRole("button", { name: /test sound/i }));
+    expect(mocks.testNotificationSound).toHaveBeenCalledWith("complete");
+
+    // Toggle silent browser auto-start on.
+    await user.click(
+      screen.getByLabelText(/auto-start browser downloads silently/i),
+    );
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ autoStartBrowserDownloads: true }),
+      );
+    });
+  });
+
+  it("opens pre-filled Confirm Download dialog on browser handoff, discards on Cancel, and submits with preserved headers on Download", async () => {
+    const user = userEvent.setup();
+    mocks.addDownload.mockResolvedValue(
+      makeRecord({
+        id: "dl-mf",
+        filename: "modpack.7z",
+        url: "https://download123.mediafire.com/abc/token",
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(mocks.subscribeBrowserHandoffs).toHaveBeenCalledTimes(1);
+    });
+
+    const handoff: BrowserHandoffEvent = {
+      url: "https://download123.mediafire.com/abc/token",
+      filename: "modpack.7z",
+      fileSize: 12 * 1024 * 1024,
+      mime: "application/x-7z-compressed",
+      referer: "https://www.mediafire.com/file/abc",
+      headers: {
+        Cookie: "mf=session123",
+        Referer: "https://www.mediafire.com/file/abc",
+      },
+      expectedChecksum: null,
+      queueId: "default",
+      source: "intercept",
+    };
+
+    // First handoff: verify pre-filled Confirm modal, then Cancel cleanly discards.
+    act(() => {
+      mocks.emitHandoff?.(handoff);
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: /confirm download/i }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/12\.0 MB/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^url$/i)).toHaveValue(handoff.url);
+    expect(within(dialog).getByLabelText(/filename/i)).toHaveValue(
+      "modpack.7z",
+    );
+    expect(
+      within(dialog).getByText(/2 browser headers attached/i),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: /^cancel$/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mocks.addDownload).not.toHaveBeenCalled();
+
+    // Second handoff: queue two rapid handoffs FIFO, verify first submits with preserved headers,
+    // then second opens cleanly and strips browser cookies if user changes URL origin.
+    const secondHandoff: BrowserHandoffEvent = {
+      ...handoff,
+      url: "https://download123.mediafire.com/xyz/second",
+      filename: "second.zip",
+    };
+    act(() => {
+      mocks.emitHandoff?.(handoff);
+      mocks.emitHandoff?.(secondHandoff);
+    });
+    const secondDialog = await screen.findByRole("dialog");
+    expect(within(secondDialog).getByLabelText(/filename/i)).toHaveValue(
+      "modpack.7z",
+    );
+    await user.click(
+      within(secondDialog).getByRole("button", { name: /^download$/i }),
+    );
+    await waitFor(() => {
+      expect(mocks.addDownload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: handoff.url,
+          filename: "modpack.7z",
+          headers: {
+            Cookie: "mf=session123",
+            Referer: "https://www.mediafire.com/file/abc",
+          },
+          queueId: "default",
+        }),
+      );
+    });
+
+    // Queued second handoff automatically appears next; changing URL to another origin clears cookies.
+    const queuedDialog = await screen.findByRole("dialog");
+    expect(within(queuedDialog).getByLabelText(/filename/i)).toHaveValue(
+      "second.zip",
+    );
+    const urlInput = within(queuedDialog).getByLabelText(/^url$/i);
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://other-host.example/file.zip");
+    expect(
+      within(queuedDialog).getByText(/browser headers cleared/i),
+    ).toBeInTheDocument();
+    await user.click(
+      within(queuedDialog).getByRole("button", { name: /^download$/i }),
+    );
+    await waitFor(() => {
+      expect(mocks.addDownload).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          url: "https://other-host.example/file.zip",
+          filename: "second.zip",
+          headers: {},
+        }),
+      );
+    });
   });
 });

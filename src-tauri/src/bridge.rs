@@ -31,9 +31,13 @@ const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
     "range",
 ];
 
+/// Callback invoked when the loopback bridge receives a handoff that requires UI confirmation.
+pub type HandoffCallback = Arc<dyn Fn(BrowserHandoffPayload) + Send + Sync>;
+
 #[derive(Clone)]
 struct BridgeState {
     engine: Arc<DownloadEngine>,
+    on_handoff: Option<HandoffCallback>,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +52,8 @@ struct HealthResponse {
 pub struct BridgeAddDownloadRequest {
     pub url: String,
     pub filename: Option<String>,
+    pub file_size: Option<u64>,
+    pub mime: Option<String>,
     pub cookies: Option<String>,
     pub referer: Option<String>,
     pub user_agent: Option<String>,
@@ -55,6 +61,9 @@ pub struct BridgeAddDownloadRequest {
     pub headers: BTreeMap<String, String>,
     pub expected_checksum: Option<String>,
     pub queue_id: Option<String>,
+    pub source: Option<String>,
+    #[serde(default)]
+    pub force_confirm: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,12 +77,36 @@ pub struct BridgeRefreshRequest {
     pub headers: BTreeMap<String, String>,
 }
 
+/// Typed browser handoff payload forwarded to the desktop UI for confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserHandoffPayload {
+    pub url: String,
+    pub filename: Option<String>,
+    pub file_size: Option<u64>,
+    pub mime: Option<String>,
+    pub referer: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub expected_checksum: Option<String>,
+    pub queue_id: Option<String>,
+    pub source: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BridgeDownloadResponse {
+    accepted: bool,
+    mode: &'static str,
     id: String,
     status: DownloadStatus,
     filename: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeAcceptedResponse {
+    accepted: bool,
+    mode: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,9 +114,21 @@ struct BridgeErrorBody {
     error: String,
 }
 
-/// Builds the authenticated `127.0.0.1` loopback HTTP router for browser extension handoff.
+/// Builds the authenticated `127.0.0.1` loopback HTTP router without a UI confirmation handler
+/// (all valid requests enqueue directly via the engine).
 pub fn build_bridge_router(engine: Arc<DownloadEngine>) -> Router {
-    let state = BridgeState { engine };
+    build_bridge_router_with_handoff(engine, None)
+}
+
+/// Builds the authenticated `127.0.0.1` loopback HTTP router with an optional confirmation handler.
+/// When `on_handoff` is provided and confirmation is required (`forceConfirm` or
+/// `!settings.auto_start_browser_downloads`), `POST /api/v1/downloads` returns `202 Accepted`
+/// and invokes `on_handoff` instead of starting the download immediately.
+pub fn build_bridge_router_with_handoff(
+    engine: Arc<DownloadEngine>,
+    on_handoff: Option<HandoffCallback>,
+) -> Router {
+    let state = BridgeState { engine, on_handoff };
 
     let authed_api = Router::new()
         .route("/api/v1/downloads", post(handle_add_download))
@@ -174,10 +219,27 @@ async fn handle_health() -> Json<HealthResponse> {
     })
 }
 
+fn validate_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed).map_err(|_| "invalid HTTP or HTTPS URL".to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("only http and https URLs are supported".to_string());
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("URL must include a valid host".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 async fn handle_add_download(
     State(state): State<BridgeState>,
     Json(body): Json<BridgeAddDownloadRequest>,
 ) -> Response {
+    let url = match validate_http_url(&body.url) {
+        Ok(valid) => valid,
+        Err(msg) => return error_response(StatusCode::BAD_REQUEST, &msg),
+    };
+
     let merged_headers = match merge_browser_headers(
         body.headers,
         body.cookies.as_deref(),
@@ -188,8 +250,56 @@ async fn handle_add_download(
         Err(msg) => return error_response(StatusCode::BAD_REQUEST, &msg),
     };
 
+    let settings = state.engine.get_settings();
+    let requires_confirmation = body.force_confirm || !settings.auto_start_browser_downloads;
+
+    if requires_confirmation
+        && let Some(on_handoff) = &state.on_handoff
+    {
+        let payload = BrowserHandoffPayload {
+            url,
+            filename: body
+                .filename
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            file_size: body.file_size,
+            mime: body
+                .mime
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            referer: body
+                .referer
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            headers: merged_headers,
+            expected_checksum: body
+                .expected_checksum
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            queue_id: body
+                .queue_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            source: body
+                .source
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "intercept".to_string()),
+        };
+
+        on_handoff(payload);
+        return (
+            StatusCode::ACCEPTED,
+            Json(BridgeAcceptedResponse {
+                accepted: true,
+                mode: "confirm",
+            }),
+        )
+            .into_response();
+    }
+
     let req = AddDownloadRequest {
-        url: body.url,
+        url,
         filename: body.filename,
         headers: merged_headers,
         expected_checksum: body.expected_checksum,
@@ -201,6 +311,8 @@ async fn handle_add_download(
         Ok(record) => (
             StatusCode::CREATED,
             Json(BridgeDownloadResponse {
+                accepted: true,
+                mode: "started",
                 id: record.id,
                 status: record.status,
                 filename: record.filename,
@@ -235,6 +347,8 @@ async fn handle_refresh_link(
         Ok(record) => (
             StatusCode::OK,
             Json(BridgeDownloadResponse {
+                accepted: true,
+                mode: "started",
                 id: record.id,
                 status: record.status,
                 filename: record.filename,
@@ -246,28 +360,46 @@ async fn handle_refresh_link(
 }
 
 fn merge_browser_headers(
-    mut headers: BTreeMap<String, String>,
+    headers: BTreeMap<String, String>,
     cookies: Option<&str>,
     referer: Option<&str>,
     user_agent: Option<&str>,
 ) -> Result<BTreeMap<String, String>, String> {
-    for key in headers.keys() {
-        let lower = key.trim().to_ascii_lowercase();
+    let mut validated = BTreeMap::new();
+    for (key, value) in headers {
+        let trimmed_key = key.trim();
+        let lower = trimmed_key.to_ascii_lowercase();
         if FORBIDDEN_REQUEST_HEADERS.contains(&lower.as_str()) {
             return Err(format!("header '{key}' is not allowed"));
         }
+        if HeaderName::from_bytes(trimmed_key.as_bytes()).is_err() {
+            return Err(format!("invalid header name '{key}'"));
+        }
+        if HeaderValue::from_str(&value).is_err() {
+            return Err(format!("invalid header value for '{key}'"));
+        }
+        upsert_header_case_insensitive(&mut validated, trimmed_key, &value);
     }
 
     if let Some(c) = cookies.map(str::trim).filter(|s| !s.is_empty()) {
-        upsert_header_case_insensitive(&mut headers, "Cookie", c);
+        if HeaderValue::from_str(c).is_err() {
+            return Err("invalid Cookie header value".to_string());
+        }
+        upsert_header_case_insensitive(&mut validated, "Cookie", c);
     }
     if let Some(r) = referer.map(str::trim).filter(|s| !s.is_empty()) {
-        upsert_header_case_insensitive(&mut headers, "Referer", r);
+        if HeaderValue::from_str(r).is_err() {
+            return Err("invalid Referer header value".to_string());
+        }
+        upsert_header_case_insensitive(&mut validated, "Referer", r);
     }
     if let Some(ua) = user_agent.map(str::trim).filter(|s| !s.is_empty()) {
-        upsert_header_case_insensitive(&mut headers, "User-Agent", ua);
+        if HeaderValue::from_str(ua).is_err() {
+            return Err("invalid User-Agent header value".to_string());
+        }
+        upsert_header_case_insensitive(&mut validated, "User-Agent", ua);
     }
-    Ok(headers)
+    Ok(validated)
 }
 
 fn upsert_header_case_insensitive(map: &mut BTreeMap<String, String>, name: &str, value: &str) {
@@ -339,13 +471,15 @@ struct RunningBridge {
 /// Manages the lifecycle of the `127.0.0.1` loopback HTTP server, supporting live port changes.
 pub struct BridgeController {
     engine: Arc<DownloadEngine>,
+    on_handoff: Option<HandoffCallback>,
     running: AsyncMutex<Option<RunningBridge>>,
 }
 
 impl BridgeController {
-    pub fn new(engine: Arc<DownloadEngine>) -> Self {
+    pub fn new(engine: Arc<DownloadEngine>, on_handoff: Option<HandoffCallback>) -> Self {
         Self {
             engine,
+            on_handoff,
             running: AsyncMutex::new(None),
         }
     }
@@ -369,7 +503,8 @@ impl BridgeController {
         }
         drop(guard);
 
-        let router = build_bridge_router(Arc::clone(&self.engine));
+        let router =
+            build_bridge_router_with_handoff(Arc::clone(&self.engine), self.on_handoff.clone());
         info!(port, "loopback HTTP bridge listening on 127.0.0.1:{port}");
 
         tokio::spawn(async move {
