@@ -20,7 +20,7 @@ export function Navbar({ release }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[var(--color-hairline)] bg-[var(--color-canvas)]">
+    <header className="sticky top-0 z-40 border-b border-[var(--color-hairline)] bg-white/95 backdrop-blur-sm">
       <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-4 px-4 sm:px-6">
         <a
           href="#"

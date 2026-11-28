@@ -218,7 +218,7 @@ export function AsciiHeroCanvas() {
         className="absolute inset-x-0 bottom-0 h-32"
         style={{
           background:
-            "linear-gradient(to bottom, rgba(250, 250, 250, 0) 0%, #fafafa 100%)",
+            "linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, #ffffff 100%)",
         }}
       />
     </div>

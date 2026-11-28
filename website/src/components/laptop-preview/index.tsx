@@ -84,49 +84,66 @@ export function LaptopPreview() {
       data-ui="phierdl-desktop"
       className="relative mx-auto mt-14 w-full max-w-[1060px]"
     >
-      {/* Precision anodized laptop bezel */}
-      <div
-        className="rounded-t-[16px] rounded-b-[12px] border border-[#262626] bg-[#111112] p-2.5 sm:p-3.5"
-        style={{ boxShadow: "var(--shadow-floating)" }}
-      >
-        <div className="mb-2 flex items-center justify-between px-2 text-[12px] text-[#8f8f8f]">
-          <div className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-white/15" />
-            <span className="h-2 w-2 rounded-full bg-white/15" />
-            <span className="h-2 w-2 rounded-full bg-white/15" />
-          </div>
-          <span className="text-[12px] text-[#a1a1a1]">
-            Interactive preview
-          </span>
-          <button
-            type="button"
-            onClick={() => setDarkTheme((d) => !d)}
-            aria-pressed={darkTheme}
-            aria-label={
-              darkTheme
-                ? "Switch preview to light theme"
-                : "Switch preview to dark theme"
-            }
-            className="phier-press inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-white/15 bg-white/5 px-2 text-[12px] font-medium text-[#ededed] hover:bg-white/10"
-          >
-            {darkTheme ? (
-              <>
-                <Sun size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>Light</span>
-              </>
-            ) : (
-              <>
-                <Moon size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>Dark</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* Inner PhierDL Desktop Application Window */}
+      {/* Mobbin-style soft light pearl showcase frame */}
+      <div className="rounded-[24px] border border-black/[0.06] bg-[#efefef]/90 p-2.5 sm:p-4">
         <div
-          className={`overflow-hidden rounded-[12px] border ${surface.border} ${surface.canvas} ${surface.ink} text-left transition-colors duration-200`}
+          className={`overflow-hidden rounded-[16px] border ${surface.border} ${surface.canvas} ${surface.ink} text-left transition-colors duration-200`}
+          style={{
+            boxShadow:
+              "0 20px 50px -20px rgba(0, 0, 0, 0.14), 0 4px 12px -4px rgba(0, 0, 0, 0.05)",
+          }}
         >
+          {/* Minimal integrated window chrome bar */}
+          <div
+            className={`flex h-10 items-center justify-between border-b ${surface.border} ${surface.elevated} px-3.5`}
+          >
+            <div className="flex items-center gap-1.5" aria-hidden="true">
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  darkTheme ? "bg-white/15" : "bg-black/10"
+                }`}
+              />
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  darkTheme ? "bg-white/15" : "bg-black/10"
+                }`}
+              />
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  darkTheme ? "bg-white/15" : "bg-black/10"
+                }`}
+              />
+            </div>
+
+            <span className={`text-[12px] ${surface.mute}`}>
+              PhierDL — Interactive preview
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setDarkTheme((d) => !d)}
+              aria-pressed={darkTheme}
+              aria-label={
+                darkTheme
+                  ? "Switch preview to light theme"
+                  : "Switch preview to dark theme"
+              }
+              className={`phier-press inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border px-2 text-[12px] font-medium ${surface.border} ${surface.canvas} ${surface.ink} hover:opacity-80`}
+            >
+              {darkTheme ? (
+                <>
+                  <Sun size={12} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Light</span>
+                </>
+              ) : (
+                <>
+                  <Moon size={12} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Dark</span>
+                </>
+              )}
+            </button>
+          </div>
+
           <div className="grid min-h-[430px] grid-cols-1 md:grid-cols-[196px_minmax(0,1fr)] lg:grid-cols-[196px_minmax(0,1fr)_248px]">
             <PreviewSidebar
               surface={surface}
@@ -390,14 +407,6 @@ export function LaptopPreview() {
             ) : null}
           </div>
         </div>
-      </div>
-
-      {/* Minimal laptop chassis base lip */}
-      <div
-        aria-hidden="true"
-        className="mx-auto h-3 w-[96%] rounded-b-[12px] border-x border-b border-[#d4d4d4] bg-gradient-to-b from-[#e9e9e9] to-[#d9d9d9]"
-      >
-        <div className="mx-auto h-1 w-24 rounded-b-full bg-[#bdbdbd]" />
       </div>
     </section>
   );

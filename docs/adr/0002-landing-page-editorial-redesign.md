@@ -1,16 +1,15 @@
-# 0002 — Editorial Light & Obsidian Contrast Chapters for the Landing Page
+# 0002 — Light Monochrome Visual Editorial Direction for the Landing Page
 
 Status: accepted
 
-While the PhierDL desktop application (`src/`) strictly follows `DESIGN.md`'s uniform light/dark chrome and compact uppercase sidebar labels, the public marketing site (`website/`) adopts an editorial 5-chapter layout alternating Geist Light (`#fafafa`) and Deep Obsidian (`#0c0c0d`) surfaces, removing decorative eyebrow labels, hero pill badges, and multi-card icon bento grids. Keeping the desktop app's utilitarian tokens untouched while letting the landing page rely on larger Geist Sans display scale, structured monochrome ASCII framing, and open unboxed visual sections prevents the site from reading like a dense dashboard and improves first-screen clarity.
+While the PhierDL desktop application (`src/`) uses utilitarian Geist chrome and compact uppercase sidebar labels, the public marketing site (`website/`) adopts a serene light-monochrome visual-first gallery layout (pure white `#ffffff` and soft pearl `#f4f4f4` surfaces, `#171717` ink, zero eyebrows or hero pill badges). Rather than dense text-heavy card walls or a heavy black laptop bezel, the hero frames the live interactive PhierDL desktop UI inside a soft pearl gallery showcase (`rounded-[24px] bg-[#efefef]`), pairs four bespoke monochrome 3D studio illustrations (`website/public/images/`) with single-line captions in a 2×2 grid, trims Browser Companion onboarding to three scannable rows beside the interactive MV3 popup, and closes with a fine-art monochrome mist CTA banner and airy light footer.
 
 ## Considered Options
 
-- **Uniform `#fafafa` light page with 6-card bento grid (v1)**: Strictest match to `DESIGN.md` marketing examples, but produced excessive card borders and copy density across 7 sections.
-- **Full Obsidian dark page (Griffin-style)**: High visual drama, but diverged too far from PhierDL's default Geist light desktop identity.
-- **External component library (`@uiarc/*` via shadcn)**: Adds registry configuration and component overhead unnecessary for a 5-section single-route site.
+- **6-card text bento + SpecStrip (v1)**: Too text-heavy and cluttered with eyebrow pills and nested borders.
+- **Alternating Light + Deep Obsidian text chapters (v2)**: Improved contrast rhythm, but the dark engine columns and Companion section still relied heavily on prose instead of visual storytelling, and the black laptop bezel felt heavier than a pearl gallery frame.
 
 ## Consequences
 
-- `website/` stays zero-extra-dependency (pure Tailwind CSS v4 + Geist Sans / Geist Mono) while adopting Arc / editorial restraint (no eyebrows, no card walls, short copy).
-- `DESIGN.md` continues to govern the desktop app (`src/`) and the live interactive PhierDL UI preview inside `LaptopPreview` unchanged.
+- Five static monochrome assets (`feature-speed.jpg`, `feature-sniffer.jpg`, `feature-audio.jpg`, `feature-local.jpg`, `cta-backdrop.jpg`) live in `website/public/images/` and ship with zero runtime dependencies.
+- `DESIGN.md` continues to govern the desktop app (`src/`) and the live interactive PhierDL UI inside `LaptopPreview` unchanged.

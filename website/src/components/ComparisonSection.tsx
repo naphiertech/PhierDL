@@ -11,67 +11,63 @@ interface ComparisonRow {
 const ROWS: ComparisonRow[] = [
   {
     feature: "Multi-segment HTTP",
-    phierdl: "8 parallel byte ranges in Rust",
-    browser: "Single connection",
+    phierdl: "8 lanes in Rust",
+    browser: "Single stream",
     legacy: "Proprietary",
   },
   {
-    feature: "Universal Stream Sniffer",
-    phierdl: "HLS, DASH, MP4, subtitles",
+    feature: "Stream Sniffer",
+    phierdl: "HLS, DASH, MP4, subs",
     browser: "None",
     browserUnsupported: true,
     legacy: "Paid add-on",
   },
   {
     feature: "Demuxed HLS audio",
-    phierdl: "Auto-upgraded master playlist",
+    phierdl: "Master auto-upgrade",
     browser: "None",
     browserUnsupported: true,
     legacy: "Often silent",
   },
   {
-    feature: "Price and privacy",
-    phierdl: "100% Free, open source, local",
+    feature: "Price & privacy",
+    phierdl: "Free, OSS, local",
     browser: "Free, vendor profile",
-    legacy: "$25+ license nags",
+    legacy: "$25+ license",
   },
 ];
 
 export function ComparisonSection() {
   return (
-    <section
-      id="compare"
-      className="bg-[var(--color-canvas)] py-24 sm:py-32"
-    >
-      <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
-        <div className="max-w-[560px]">
-          <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--color-ink)] sm:text-[48px]">
+    <section id="compare" className="bg-white py-20 sm:py-28">
+      <div className="mx-auto max-w-[1000px] px-4 sm:px-6">
+        <div className="text-center">
+          <h2 className="text-[32px] font-semibold leading-[1.1] tracking-[-0.04em] text-[var(--color-ink)] sm:text-[42px]">
             Free and open source.
           </h2>
-          <p className="mt-4 text-[17px] leading-[1.55] text-[var(--color-body)]">
-            Every capability ships in the standalone binary with zero paywalls
-            or telemetry.
+          <p className="mt-2.5 text-[15px] text-[var(--color-body)]">
+            Every feature ships in the standalone binary.
           </p>
         </div>
 
-        <div className="mt-12 overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-left text-[15px]">
+        <div className="mt-10 overflow-x-auto">
+          <table className="w-full min-w-[600px] border-collapse text-left text-[14px]">
             <thead>
               <tr className="border-b border-[var(--color-hairline)] text-[13px] text-[var(--color-mute)]">
-                <th scope="col" className="pb-4 pr-6 font-medium">
+                <th scope="col" className="pb-3.5 pr-6 font-medium">
                   Capability
                 </th>
                 <th
                   scope="col"
-                  className="px-6 pb-4 font-semibold text-[var(--color-ink)]"
+                  className="px-6 pb-3.5 font-semibold text-[var(--color-ink)]"
                 >
                   PhierDL
                 </th>
-                <th scope="col" className="px-6 pb-4 font-medium">
-                  Browser Default
+                <th scope="col" className="px-6 pb-3.5 font-medium">
+                  Browser
                 </th>
-                <th scope="col" className="pb-4 pl-6 font-medium">
-                  Legacy Paid Managers
+                <th scope="col" className="pb-3.5 pl-6 font-medium">
+                  Paid Managers
                 </th>
               </tr>
             </thead>
@@ -80,11 +76,11 @@ export function ComparisonSection() {
                 <tr key={row.feature}>
                   <th
                     scope="row"
-                    className="py-5 pr-6 font-medium text-[var(--color-ink)]"
+                    className="py-4 pr-6 font-medium text-[var(--color-ink)]"
                   >
                     {row.feature}
                   </th>
-                  <td className="px-6 py-5 font-medium text-[var(--color-ink)]">
+                  <td className="px-6 py-4 font-medium text-[var(--color-ink)]">
                     <span className="inline-flex items-center gap-2">
                       <Check
                         size={15}
@@ -95,7 +91,7 @@ export function ComparisonSection() {
                       <span>{row.phierdl}</span>
                     </span>
                   </td>
-                  <td className="px-6 py-5 text-[var(--color-body)]">
+                  <td className="px-6 py-4 text-[var(--color-body)]">
                     <span className="inline-flex items-center gap-1.5">
                       {row.browserUnsupported ? (
                         <Minus
@@ -108,7 +104,7 @@ export function ComparisonSection() {
                       <span>{row.browser}</span>
                     </span>
                   </td>
-                  <td className="py-5 pl-6 text-[var(--color-body)]">
+                  <td className="py-4 pl-6 text-[var(--color-body)]">
                     {row.legacy}
                   </td>
                 </tr>

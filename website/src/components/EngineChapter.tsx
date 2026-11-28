@@ -1,107 +1,72 @@
-const SEGMENT_LANES = [94, 86, 72, 91, 64, 79, 58, 83] as const;
+const FEATURE_TILES = [
+  {
+    id: "speed",
+    title: "Parallel Rust Engine",
+    caption: "Eight byte-range connections saturate your link.",
+    image: "/images/feature-speed.jpg",
+    alt: "Monochrome 3D illustration of eight parallel obsidian and frosted glass data rails converging into a silver collector block",
+  },
+  {
+    id: "sniffer",
+    title: "Universal Stream Sniffer",
+    caption: "Catches HLS, DASH, MP4, and subtitles automatically.",
+    image: "/images/feature-sniffer.jpg",
+    alt: "Monochrome 3D illustration of frosted glass orbital rings capturing floating media frames around an obsidian optical lens",
+  },
+  {
+    id: "audio",
+    title: "Demuxed Audio Preserved",
+    caption: "Auto-upgrades HLS playlists so video keeps sound.",
+    image: "/images/feature-audio.jpg",
+    alt: "Monochrome 3D illustration of a film ribbon and acoustic wave merging cleanly inside a frosted crystal prism",
+  },
+  {
+    id: "local",
+    title: "100% Local & Private",
+    caption: "Local SQLite queues, loopback bridge, zero telemetry.",
+    image: "/images/feature-local.jpg",
+    alt: "Monochrome 3D illustration of a matte black vault cube and silver storage discs resting in a frosted glass tray",
+  },
+] as const;
 
 export function EngineChapter() {
   return (
-    <section
-      id="engine"
-      className="bg-[#0c0c0d] py-28 text-[#ededed] sm:py-36"
-    >
+    <section id="engine" className="bg-white py-24 sm:py-32">
       <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
-        <div className="max-w-[660px]">
-          <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[#ededed] sm:text-[48px]">
-            Built for speed. Honest about progress.
+        <div className="max-w-[560px]">
+          <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--color-ink)] sm:text-[48px]">
+            Built for speed. Simple by default.
           </h2>
-          <p className="mt-4 text-[17px] leading-[1.55] text-[#a1a1a1]">
-            Zero telemetry, local SQLite persistence, and a native Rust engine
-            that never guesses silently.
+          <p className="mt-3 text-[16px] leading-[1.55] text-[var(--color-body)]">
+            Native Rust performance, clean media handoff, and zero clutter.
           </p>
         </div>
 
-        {/* 3 open, unboxed visual-first columns separated by whitespace and top hairlines */}
-        <div className="mt-16 grid grid-cols-1 gap-14 lg:grid-cols-3 lg:gap-10">
-          {/* Pillar 1: Parallel HTTP */}
-          <div className="border-t border-white/10 pt-8">
-            <div className="rounded-[12px] bg-[#141416] p-5">
-              <div className="font-mono-tabular flex items-baseline justify-between text-[12px] text-[#8f8f8f]">
-                <span>8 byte ranges</span>
-                <span className="text-[#ededed]">46.8 MB/s</span>
+        {/* Scribblit-inspired 2x2 monochrome visual showcase — images do the talking */}
+        <div className="mt-12 grid grid-cols-1 gap-6 md:grid-cols-2">
+          {FEATURE_TILES.map((tile) => (
+            <article
+              key={tile.id}
+              className="group overflow-hidden rounded-[20px] border border-black/[0.06] bg-[#f4f4f4]"
+            >
+              <div className="aspect-[16/10] w-full overflow-hidden bg-[#f4f4f4]">
+                <img
+                  src={tile.image}
+                  alt={tile.alt}
+                  loading="lazy"
+                  className="h-full w-full object-cover transition-transform duration-500 ease-[var(--ease-out-smooth)] group-hover:scale-[1.02]"
+                />
               </div>
-              <div className="mt-4 grid grid-cols-4 gap-2">
-                {SEGMENT_LANES.map((pct, index) => (
-                  <div key={index} className="space-y-1.5">
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                      <div
-                        className="h-full rounded-full bg-[#ededed]"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    <p className="font-mono-tabular text-[11px] text-[#8f8f8f]">
-                      {pct}%
-                    </p>
-                  </div>
-                ))}
+              <div className="border-t border-black/[0.05] bg-white px-6 py-5">
+                <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--color-ink)]">
+                  {tile.title}
+                </h3>
+                <p className="mt-1 text-[14px] text-[var(--color-body)]">
+                  {tile.caption}
+                </p>
               </div>
-            </div>
-
-            <h3 className="mt-6 text-[20px] font-semibold tracking-[-0.02em] text-[#ededed]">
-              Parallel HTTP engine
-            </h3>
-            <p className="mt-2 text-[15px] leading-[1.55] text-[#a1a1a1]">
-              Splits large archives across 8 range connections with resumable
-              ETags and SHA-256 checks.
-            </p>
-          </div>
-
-          {/* Pillar 2: Demuxed HLS Safeguard */}
-          <div className="border-t border-white/10 pt-8">
-            <div className="font-mono-tabular space-y-2.5 rounded-[12px] bg-[#141416] p-5 text-[12px]">
-              <div className="flex items-center justify-between text-[#8f8f8f]">
-                <span className="truncate">.../1080p/playlist.m3u8</span>
-                <span>leaf</span>
-              </div>
-              <div className="border-l-2 border-[#ededed] pl-3 text-[#ededed]">
-                ↑ Upgraded to master.m3u8
-              </div>
-              <div className="flex items-center justify-between text-[#a1a1a1]">
-                <span>+ EXT-X-MEDIA:AUDIO</span>
-                <span className="text-[#00dfd8]">muxed mp4</span>
-              </div>
-            </div>
-
-            <h3 className="mt-6 text-[20px] font-semibold tracking-[-0.02em] text-[#ededed]">
-              Demuxed HLS audio safeguard
-            </h3>
-            <p className="mt-2 text-[15px] leading-[1.55] text-[#a1a1a1]">
-              Auto-upgrades leaf video playlists back to verified master
-              manifests so downloads keep audio.
-            </p>
-          </div>
-
-          {/* Pillar 3: Local Loopback, Queues & Honest VBR */}
-          <div className="border-t border-white/10 pt-8">
-            <div className="font-mono-tabular space-y-2.5 rounded-[12px] bg-[#141416] p-5 text-[12px]">
-              <div className="flex items-center justify-between">
-                <span className="text-[#8f8f8f]">Loopback bridge</span>
-                <span className="text-[#ededed]">127.0.0.1:47832</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[#8f8f8f]">HLS progress</span>
-                <span className="text-[#ededed]">~166.2 MB · seg 48/142</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[#8f8f8f]">Storage</span>
-                <span className="text-[#a1a1a1]">Local SQLite</span>
-              </div>
-            </div>
-
-            <h3 className="mt-6 text-[20px] font-semibold tracking-[-0.02em] text-[#ededed]">
-              Local queues and honest math
-            </h3>
-            <p className="mt-2 text-[15px] leading-[1.55] text-[#a1a1a1]">
-              Scheduled queues, clipboard links, clickable alerts, and
-              fragment-driven progress bars.
-            </p>
-          </div>
+            </article>
+          ))}
         </div>
       </div>
     </section>
