@@ -21,6 +21,8 @@ Hands off matching downloads from Chrome, Edge, Brave, and Firefox to the PhierD
 
 ## Features & Fallback Behavior
 - Toggle **Intercept downloads** in the popup to pause or resume pre-Save-As capture immediately.
-- Click **Download current tab** in the popup (or right-click any link/video/page and choose **Download with PhierDL**) to hand off the active page or media URL directly with session cookies (short links such as `fb.watch`, `youtu.be`, `redd.it`, and `vm.tiktok.com` automatically attach their parent platform's cookies).
+- **Universal media stream detection (`webRequest`)**: Passively detects playing HLS (`.m3u8`), DASH (`.mpd`), progressive `.mp4`/`.webm` streams, and external subtitle tracks (`.vtt`/`.srt`/`.ass`) across streaming sites (including embedded players like Plyr/Video.js/hls.js), captures their `Referer` and `Origin` headers, displays a numeric toolbar badge, and lists them under **Detected media** in the popup. *(Unencrypted streams only — Widevine/PlayReady DRM is never bypassed.)*
+- **Smart right-click & tab handoff**: Right-clicking a playing video (or clicking **Download current tab** in the popup) sends the canonical page URL on major extractor sites (YouTube, Facebook, TikTok, Instagram, X, etc., attaching parent-domain cookies for short links like `fb.watch`, `youtu.be`, `redd.it`, `vm.tiktok.com`) or hands off the top detected video stream on general streaming sites—always opening PhierDL's Confirm/Media dialog instead of silently saving HTML pages.
 - Browser downloads are only cancelled after PhierDL confirms acceptance (`201 Created` or `202 Accepted`).
 - If PhierDL is closed, unreachable, or rejects the handoff, the browser continues the download normally with zero interruption.
+- After updating the extension, click **Reload** in `chrome://extensions` / `edge://extensions` and refresh open video tabs so the `webRequest` stream sniffer registers.

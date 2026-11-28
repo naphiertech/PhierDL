@@ -33,7 +33,42 @@ export declare function extractExtension(
 ): string;
 export declare function resolveCookieLookupUrls(rawUrl: unknown): string[];
 export declare function normalizeMime(rawMime: unknown): string;
+export interface MediaCandidateClassification {
+  kind: "hls" | "dash" | "video" | "audio" | "subtitle";
+  badge: string;
+  ext: string;
+  isMedia: boolean;
+  isMaster: boolean;
+}
+
+export interface DetectedStreamEntry extends MediaCandidateClassification {
+  url: string;
+  referer?: string | null;
+  origin?: string | null;
+  mime?: string | null;
+  contentLength?: number | null;
+  title?: string;
+  seenAt?: number;
+}
+
 export declare function shouldInterceptDownload(
   item: BrowserDownloadItemLike,
   config: ExtensionConfig,
 ): boolean;
+export declare function isCanonicalMediaPage(rawUrl: unknown): boolean;
+export declare function classifyMediaCandidate(input: {
+  url: string;
+  mime?: string | null;
+  contentLength?: number | null;
+}): MediaCandidateClassification | null;
+export declare function upsertDetectedStream(
+  existingList: DetectedStreamEntry[],
+  entry: DetectedStreamEntry,
+  maxMedia?: number,
+  maxSubtitles?: number,
+): DetectedStreamEntry[];
+export declare function buildStreamFilename(
+  tabTitle: string | null | undefined,
+  rawUrl: string,
+  ext: string,
+): string;

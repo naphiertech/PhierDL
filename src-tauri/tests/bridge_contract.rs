@@ -565,10 +565,43 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
         .await
         .unwrap_or_else(|e| panic!("yt req: {e}"));
     assert_eq!(yt_resp.status(), StatusCode::ACCEPTED);
+
+    // 5. Sniffed HLS (.m3u8) manifest handoff forwards Origin + Referer and routes as media (202 Accepted).
+    let hls_resp = client
+        .post(format!("{bridge_base}/api/v1/downloads"))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::json!({
+                "url": "https://cdn-stream.example.net/ep4/master.m3u8?token=abc",
+                "filename": "Episode 4.mp4",
+                "referer": "https://www.miruro.tv/",
+                "headers": { "Origin": "https://www.miruro.tv" },
+                "source": "sniffer",
+                "forceConfirm": true,
+                "isMedia": true,
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("hls req: {e}"));
+    assert_eq!(hls_resp.status(), StatusCode::ACCEPTED);
+
     let captured = handoffs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    assert_eq!(captured.len(), 3);
+    assert_eq!(captured.len(), 4);
     assert!(!captured[1].is_media);
     assert!(captured[2].is_media);
+    assert!(captured[3].is_media);
+    assert_eq!(captured[3].filename.as_deref(), Some("Episode 4.mp4"));
+    assert_eq!(
+        captured[3].headers.get("Origin").map(String::as_str),
+        Some("https://www.miruro.tv")
+    );
+    assert_eq!(
+        captured[3].headers.get("Referer").map(String::as_str),
+        Some("https://www.miruro.tv/")
+    );
 
     engine.shutdown().await;
     bridge_server.abort();

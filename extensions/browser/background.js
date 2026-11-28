@@ -1,16 +1,74 @@
 import {
   DEFAULT_CONFIG,
+  buildStreamFilename,
+  classifyMediaCandidate,
   extractBasename,
+  isCanonicalMediaPage,
   isHttpUrl,
   normalizeConfig,
   resolveCookieLookupUrls,
   shouldInterceptDownload,
+  upsertDetectedStream,
 } from "./filter.js";
 
 const CONTEXT_MENU_ID = "phierdl-download-link";
 const HEALTH_TIMEOUT_MS = 1200;
 const HANDOFF_TIMEOUT_MS = 3500;
+const MAX_PENDING_REQUEST_HEADERS = 250;
 const inFlightDownloadIds = new Set();
+const pendingRequestHeaders = new Map();
+const tabStreams = new Map();
+const tabPageUrl = new Map();
+
+function updateTabBadge(tabId) {
+  if (typeof tabId !== "number" || tabId < 0 || !chrome.action?.setBadgeText) {
+    return;
+  }
+  const list = tabStreams.get(tabId) || [];
+  const primaryCount = list.filter((item) => item.kind !== "subtitle").length;
+  const count = primaryCount > 0 ? primaryCount : list.length;
+  try {
+    void chrome.action.setBadgeText({
+      tabId,
+      text: count > 0 ? String(count) : "",
+    });
+    if (count > 0 && chrome.action.setBadgeBackgroundColor) {
+      void chrome.action.setBadgeBackgroundColor({ tabId, color: "#171717" });
+    }
+    if (count > 0 && chrome.action.setBadgeTextColor) {
+      void chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" });
+    }
+  } catch {
+    // Ignore badge updates for closed tabs.
+  }
+}
+
+function clearTabStreams(tabId) {
+  tabStreams.delete(tabId);
+  updateTabBadge(tabId);
+}
+
+function readHeaderValue(headers, targetName) {
+  if (!Array.isArray(headers)) return null;
+  const lower = targetName.toLowerCase();
+  for (const h of headers) {
+    if (h && typeof h.name === "string" && h.name.toLowerCase() === lower) {
+      return typeof h.value === "string" ? h.value.trim() : null;
+    }
+  }
+  return null;
+}
+
+function sameTabDocument(prevUrl, nextUrl) {
+  if (!prevUrl || !nextUrl) return false;
+  try {
+    const a = new URL(prevUrl);
+    const b = new URL(nextUrl);
+    return a.origin === b.origin && a.pathname === b.pathname && a.search === b.search;
+  } catch {
+    return prevUrl === nextUrl;
+  }
+}
 
 async function getConfig() {
   const stored = await chrome.storage.local.get(DEFAULT_CONFIG);
@@ -87,8 +145,11 @@ async function handoffToPhierDL({
   fileSize,
   mime,
   referer,
+  origin,
   source,
   incognito,
+  forceConfirm,
+  isMedia,
   config,
 }) {
   const token = (config.token || "").trim();
@@ -98,6 +159,11 @@ async function handoffToPhierDL({
   if (!online) return false;
 
   const cookies = await readCookieHeader(url, Boolean(incognito));
+  const extraHeaders = {};
+  if (typeof origin === "string" && origin.trim()) {
+    extraHeaders.Origin = origin.trim();
+  }
+
   const payload = {
     url,
     filename: filename || null,
@@ -107,9 +173,14 @@ async function handoffToPhierDL({
     cookies: cookies || null,
     referer: referer || null,
     userAgent: navigator.userAgent || null,
+    headers: extraHeaders,
     queueId: config.queueId || "default",
     source: source || "intercept",
+    forceConfirm: Boolean(forceConfirm),
   };
+  if (typeof isMedia === "boolean") {
+    payload.isMedia = isMedia;
+  }
 
   try {
     const res = await fetchWithTimeout(
@@ -175,20 +246,57 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     if (info.menuItemId !== CONTEXT_MENU_ID) return;
-    // Prefer linkUrl, then an HTTP(S) srcUrl (skipping YouTube blob: video src),
-    // falling back to the active page/tab URL so right-clicking a YouTube video or watch page works.
+    const config = await getConfig();
+    const pageUrl = info.pageUrl || tab?.url || "";
+
+    // On non-canonical streaming pages (e.g., Miruro, Plyr/hls.js embeds), when the user
+    // right-clicks the video or page (not an explicit hyperlink), prefer the top detected
+    // media stream captured by our passive webRequest sniffer over the HTML page URL.
+    if (
+      !info.linkUrl &&
+      typeof tab?.id === "number" &&
+      tab.id >= 0 &&
+      !isCanonicalMediaPage(pageUrl)
+    ) {
+      const streams = tabStreams.get(tab.id) || [];
+      const primary = streams.find((s) => s.kind !== "subtitle");
+      if (primary) {
+        await handoffToPhierDL({
+          url: primary.url,
+          filename: buildStreamFilename(
+            primary.title || tab?.title || "",
+            primary.url,
+            primary.ext,
+          ),
+          fileSize: primary.contentLength ?? null,
+          mime: primary.mime ?? null,
+          referer: primary.referer || pageUrl || null,
+          origin: primary.origin || null,
+          source: "sniffer",
+          incognito: Boolean(tab?.incognito),
+          forceConfirm: true,
+          isMedia: primary.isMedia,
+          config,
+        });
+        return;
+      }
+    }
+
+    // Prefer linkUrl, then an HTTP(S) srcUrl (skipping blob: video src),
+    // falling back to the active page/tab URL so right-clicking a YouTube/Facebook page works.
     const candidates = [info.linkUrl, info.srcUrl, info.pageUrl, tab?.url];
     const targetUrl = candidates.find((u) => isHttpUrl(u));
     if (!targetUrl) return;
-    const config = await getConfig();
     await handoffToPhierDL({
       url: targetUrl,
       filename: null,
       fileSize: null,
       mime: null,
-      referer: info.pageUrl || tab?.url || null,
+      referer: pageUrl || null,
+      origin: null,
       source: "context_menu",
       incognito: Boolean(tab?.incognito),
+      forceConfirm: true,
       config,
     });
   } catch {
@@ -197,7 +305,66 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || message.type !== "phierdl-handoff-tab") {
+  if (!message || typeof message.type !== "string") {
+    return false;
+  }
+
+  if (message.type === "phierdl-get-tab-media") {
+    const tabId = typeof message.tabId === "number" ? message.tabId : -1;
+    sendResponse({ streams: tabId >= 0 ? tabStreams.get(tabId) || [] : [] });
+    return false;
+  }
+
+  if (message.type === "phierdl-handoff-stream") {
+    void (async () => {
+      try {
+        const stream = message.stream;
+        if (!stream || !isHttpUrl(stream.url)) {
+          sendResponse({ ok: false, reason: "invalid_url" });
+          return;
+        }
+        const config = await getConfig();
+        if (!(config.token || "").trim()) {
+          sendResponse({ ok: false, reason: "missing_token" });
+          return;
+        }
+        const online = await isPhierDLOnline(config.port);
+        if (!online) {
+          sendResponse({ ok: false, reason: "offline" });
+          return;
+        }
+        const accepted = await handoffToPhierDL({
+          url: stream.url,
+          filename: buildStreamFilename(
+            stream.title || message.tabTitle || "",
+            stream.url,
+            stream.ext || "mp4",
+          ),
+          fileSize:
+            typeof stream.contentLength === "number"
+              ? stream.contentLength
+              : null,
+          mime: stream.mime || null,
+          referer: stream.referer || message.pageUrl || null,
+          origin: stream.origin || null,
+          source: "sniffer",
+          incognito: Boolean(message.incognito),
+          forceConfirm: true,
+          isMedia: Boolean(stream.isMedia),
+          config,
+        });
+        sendResponse({
+          ok: accepted,
+          reason: accepted ? "accepted" : "rejected",
+        });
+      } catch {
+        sendResponse({ ok: false, reason: "error" });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type !== "phierdl-handoff-tab") {
     return false;
   }
   void (async () => {
@@ -223,8 +390,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         fileSize: null,
         mime: null,
         referer: targetUrl,
+        origin: null,
         source: "popup",
         incognito: Boolean(message.incognito),
+        forceConfirm: true,
         config,
       });
       sendResponse({
@@ -237,6 +406,148 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   })();
   return true;
 });
+
+// Passive read-only media stream sniffer (HLS, DASH, progressive video/audio, subtitles).
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    tabPageUrl.delete(tabId);
+    tabStreams.delete(tabId);
+  });
+}
+
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (typeof changeInfo.url === "string") {
+      const prev = tabPageUrl.get(tabId);
+      if (prev && !sameTabDocument(prev, changeInfo.url)) {
+        clearTabStreams(tabId);
+      }
+      tabPageUrl.set(tabId, changeInfo.url);
+    }
+  });
+}
+
+if (chrome.webRequest?.onBeforeSendHeaders) {
+  const onBeforeSend = (details) => {
+    if (details.tabId < 0 || !isHttpUrl(details.url)) return;
+    const referer = readHeaderValue(details.requestHeaders, "referer");
+    const origin = readHeaderValue(details.requestHeaders, "origin");
+    if (!referer && !origin) return;
+    if (pendingRequestHeaders.size >= MAX_PENDING_REQUEST_HEADERS) {
+      const oldestKey = pendingRequestHeaders.keys().next().value;
+      if (oldestKey !== undefined) pendingRequestHeaders.delete(oldestKey);
+    }
+    pendingRequestHeaders.set(details.requestId, { referer, origin });
+  };
+  try {
+    chrome.webRequest.onBeforeSendHeaders.addListener(
+      onBeforeSend,
+      { urls: ["http://*/*", "https://*/*"] },
+      ["requestHeaders", "extraHeaders"],
+    );
+  } catch {
+    chrome.webRequest.onBeforeSendHeaders.addListener(
+      onBeforeSend,
+      { urls: ["http://*/*", "https://*/*"] },
+      ["requestHeaders"],
+    );
+  }
+}
+
+if (chrome.webRequest?.onHeadersReceived) {
+  chrome.webRequest.onHeadersReceived.addListener(
+    (details) => {
+      if (details.tabId < 0) return;
+      if (details.type === "main_frame") {
+        const prev = tabPageUrl.get(details.tabId);
+        if (prev && !sameTabDocument(prev, details.url)) {
+          clearTabStreams(details.tabId);
+        }
+        tabPageUrl.set(details.tabId, details.url);
+        return;
+      }
+      if (details.statusCode !== 200 && details.statusCode !== 206) return;
+
+      const mime = readHeaderValue(details.responseHeaders, "content-type");
+      const rawLen = readHeaderValue(details.responseHeaders, "content-length");
+      const contentLength = rawLen ? Number.parseInt(rawLen, 10) : null;
+
+      const classified = classifyMediaCandidate({
+        url: details.url,
+        mime,
+        contentLength: Number.isFinite(contentLength) ? contentLength : null,
+      });
+      if (!classified) return;
+
+      const reqHdrs = pendingRequestHeaders.get(details.requestId) || {};
+      const fallbackReferer =
+        reqHdrs.referer || details.initiator || details.documentUrl || null;
+      let fallbackOrigin = reqHdrs.origin || null;
+      if (!fallbackOrigin && fallbackReferer) {
+        try {
+          fallbackOrigin = new URL(fallbackReferer).origin;
+        } catch {
+          fallbackOrigin = null;
+        }
+      }
+
+      const tabId = details.tabId;
+      void (async () => {
+        let tabTitle = "";
+        let pageUrl = tabPageUrl.get(tabId) || "";
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          tabTitle = tab?.title || "";
+          if (tab?.url) {
+            pageUrl = tab.url;
+            tabPageUrl.set(tabId, tab.url);
+          }
+        } catch {
+          // Tab may have closed.
+        }
+
+        // Skip sniffing low-level CDN chunks on canonical yt-dlp sites (YouTube/Facebook/TikTok)
+        // so the toolbar badge stays clean and native extractors handle them.
+        if (isCanonicalMediaPage(pageUrl)) {
+          return;
+        }
+
+        const nextList = upsertDetectedStream(tabStreams.get(tabId) || [], {
+          ...classified,
+          url: details.url,
+          mime,
+          contentLength: Number.isFinite(contentLength) ? contentLength : null,
+          referer: fallbackReferer || pageUrl || null,
+          origin: fallbackOrigin,
+          title: tabTitle,
+          seenAt: Date.now(),
+        });
+        tabStreams.set(tabId, nextList);
+        updateTabBadge(tabId);
+      })();
+    },
+    { urls: ["http://*/*", "https://*/*"] },
+    ["responseHeaders"],
+  );
+}
+
+if (chrome.webRequest?.onCompleted) {
+  chrome.webRequest.onCompleted.addListener(
+    (details) => {
+      pendingRequestHeaders.delete(details.requestId);
+    },
+    { urls: ["http://*/*", "https://*/*"] },
+  );
+}
+
+if (chrome.webRequest?.onErrorOccurred) {
+  chrome.webRequest.onErrorOccurred.addListener(
+    (details) => {
+      pendingRequestHeaders.delete(details.requestId);
+    },
+    { urls: ["http://*/*", "https://*/*"] },
+  );
+}
 
 if (chrome.downloads.onDeterminingFilename) {
   // Chromium pre-Save-As interception: runs after server headers resolve filename/MIME

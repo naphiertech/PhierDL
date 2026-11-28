@@ -58,6 +58,8 @@ const NON_MEDIA_EXTENSIONS = new Set([
   "bin",
 ]);
 
+const STREAM_MANIFEST_EXTENSIONS = new Set(["m3u8", "mpd"]);
+
 export function isLikelyMediaUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
@@ -66,19 +68,24 @@ export function isLikelyMediaUrl(raw: string): boolean {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       return false;
     }
+    const lastSegment = parsed.pathname.split("/").pop() ?? "";
+    const dotIdx = lastSegment.lastIndexOf(".");
+    const ext =
+      dotIdx > 0 && dotIdx < lastSegment.length - 1
+        ? lastSegment.slice(dotIdx + 1).toLowerCase()
+        : "";
+    if (ext && STREAM_MANIFEST_EXTENSIONS.has(ext)) {
+      return true;
+    }
+
     const host = parsed.hostname.toLowerCase();
     const hostMatch = MEDIA_SITE_HOSTS.some(
       (domain) => host === domain || host.endsWith(`.${domain}`),
     );
     if (!hostMatch) return false;
 
-    const lastSegment = parsed.pathname.split("/").pop() ?? "";
-    const dotIdx = lastSegment.lastIndexOf(".");
-    if (dotIdx > 0 && dotIdx < lastSegment.length - 1) {
-      const ext = lastSegment.slice(dotIdx + 1).toLowerCase();
-      if (NON_MEDIA_EXTENSIONS.has(ext)) {
-        return false;
-      }
+    if (ext && NON_MEDIA_EXTENSIONS.has(ext)) {
+      return false;
     }
     return true;
   } catch {

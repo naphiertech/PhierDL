@@ -19,9 +19,137 @@ const feedbackEl = document.getElementById("feedback");
 const sendTabBtn = document.getElementById("send-tab-btn");
 const sendTabLabel = document.getElementById("send-tab-label");
 const tabHostEl = document.getElementById("tab-host");
+const detectedSection = document.getElementById("detected-section");
+const detectedCountEl = document.getElementById("detected-count");
+const detectedListEl = document.getElementById("detected-list");
 
 let activeTabInfo = null;
+let detectedStreams = [];
 let bridgeOnline = false;
+
+function formatStreamSize(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return null;
+  }
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value >= 10 || idx === 0 ? Math.round(value) : value.toFixed(1)} ${units[idx]}`;
+}
+
+function streamSubtitle(stream) {
+  let host = "";
+  try {
+    host = new URL(stream.url).host;
+  } catch {
+    host = stream.url;
+  }
+  const size = formatStreamSize(stream.contentLength);
+  const parts = [];
+  if (stream.isMaster && (stream.kind === "hls" || stream.kind === "dash")) {
+    parts.push("Master playlist");
+  }
+  if (size) parts.push(size);
+  if (host) parts.push(host);
+  return parts.join(" · ");
+}
+
+function renderDetectedStreams() {
+  const hasToken = tokenEl.value.trim().length > 0;
+  const canSend = Boolean(activeTabInfo && bridgeOnline && hasToken);
+
+  detectedListEl.replaceChildren();
+  if (!detectedStreams.length) {
+    detectedSection.hidden = true;
+    return;
+  }
+
+  detectedSection.hidden = false;
+  detectedCountEl.textContent = String(detectedStreams.length);
+
+  const primary = detectedStreams.filter((s) => s.kind !== "subtitle");
+  const subtitles = detectedStreams.filter((s) => s.kind === "subtitle");
+
+  const appendRow = (stream) => {
+    const row = document.createElement("div");
+    row.className = "stream-row";
+
+    const meta = document.createElement("div");
+    meta.className = "stream-meta";
+
+    const top = document.createElement("div");
+    top.className = "stream-top";
+
+    const pill = document.createElement("span");
+    pill.className = "stream-pill mono";
+    pill.textContent = stream.badge || "MEDIA";
+
+    const name = document.createElement("span");
+    name.className = "stream-name";
+    let fallbackName = stream.title || activeTabInfo?.title || "";
+    if (!fallbackName) {
+      try {
+        fallbackName = new URL(stream.url).pathname.split("/").pop() || stream.url;
+      } catch {
+        fallbackName = stream.url;
+      }
+    }
+    name.textContent = fallbackName;
+    name.title = stream.url;
+
+    top.append(pill, name);
+
+    const sub = document.createElement("span");
+    sub.className = "stream-sub mono";
+    sub.textContent = streamSubtitle(stream);
+
+    meta.append(top, sub);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "stream-dl-btn";
+    btn.textContent = "Download";
+    btn.disabled = !canSend;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: "phierdl-handoff-stream",
+          stream,
+          tabTitle: activeTabInfo?.title || "",
+          pageUrl: activeTabInfo?.url || "",
+          incognito: Boolean(activeTabInfo?.incognito),
+        });
+        btn.textContent = res && res.ok ? "Sent" : "Failed";
+      } catch {
+        btn.textContent = "Failed";
+      }
+      setTimeout(() => {
+        btn.textContent = "Download";
+        btn.disabled = !(bridgeOnline && tokenEl.value.trim().length > 0);
+      }, 1800);
+    });
+
+    row.append(meta, btn);
+    detectedListEl.append(row);
+  };
+
+  primary.forEach(appendRow);
+  if (subtitles.length > 0) {
+    if (primary.length > 0) {
+      const subLabel = document.createElement("p");
+      subLabel.className = "detected-sub-label";
+      subLabel.textContent = "Subtitles";
+      detectedListEl.append(subLabel);
+    }
+    subtitles.forEach(appendRow);
+  }
+}
 
 function updateClearExtVisibility() {
   clearExtBtn.hidden = extensionsEl.value.trim().length === 0;
@@ -41,6 +169,7 @@ function updateCallout() {
     setupCallout.hidden = true;
   }
   sendTabBtn.disabled = !activeTabInfo || !bridgeOnline || !hasToken;
+  renderDetectedStreams();
 }
 
 async function checkBridge(port) {
@@ -80,6 +209,7 @@ async function inspectActiveTab() {
     const tab = tabs && tabs[0];
     if (tab && isHttpUrl(tab.url)) {
       activeTabInfo = {
+        id: tab.id,
         url: tab.url,
         title: tab.title || "",
         incognito: Boolean(tab.incognito),
@@ -87,8 +217,22 @@ async function inspectActiveTab() {
       const host = new URL(tab.url).host;
       tabHostEl.textContent = host;
       tabHostEl.title = tab.url;
+      if (typeof tab.id === "number" && tab.id >= 0) {
+        try {
+          const mediaRes = await chrome.runtime.sendMessage({
+            type: "phierdl-get-tab-media",
+            tabId: tab.id,
+          });
+          detectedStreams = Array.isArray(mediaRes?.streams)
+            ? mediaRes.streams
+            : [];
+        } catch {
+          detectedStreams = [];
+        }
+      }
     } else {
       activeTabInfo = null;
+      detectedStreams = [];
       tabHostEl.textContent = "Open an http(s) page to send to PhierDL";
       tabHostEl.title = "";
     }

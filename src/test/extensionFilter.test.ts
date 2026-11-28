@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_CONFIG,
+  buildStreamFilename,
+  classifyMediaCandidate,
+  isCanonicalMediaPage,
   normalizeConfig,
   resolveCookieLookupUrls,
   shouldInterceptDownload,
+  upsertDetectedStream,
 } from "../../extensions/browser/filter.js";
 
 describe("Browser extension interception filter", () => {
@@ -219,5 +223,171 @@ describe("Browser extension interception filter", () => {
       "https://www.facebook.com/reel/123",
     ]);
     expect(resolveCookieLookupUrls("blob:https://www.facebook.com/123")).toEqual([]);
+  });
+
+  it("classifies HLS/DASH manifests, progressive videos, and subtitles while ignoring segments and tiny assets", () => {
+    // Master HLS manifest on arbitrary streaming CDN (Miruro-style).
+    expect(
+      classifyMediaCandidate({
+        url: "https://cdn-stream.example.net/ep4/master.m3u8?token=abc",
+        mime: "application/vnd.apple.mpegurl",
+        contentLength: 1420,
+      }),
+    ).toEqual({
+      kind: "hls",
+      badge: "HLS",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: true,
+    });
+
+    // Variant HLS sub-playlist is classified as non-master.
+    expect(
+      classifyMediaCandidate({
+        url: "https://cdn-stream.example.net/ep4/1080p/index.m3u8",
+        mime: "application/x-mpegurl",
+        contentLength: 8500,
+      }),
+    ).toEqual({
+      kind: "hls",
+      badge: "HLS",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: false,
+    });
+
+    // DASH manifest.
+    expect(
+      classifyMediaCandidate({
+        url: "https://video.example.org/stream/manifest.mpd",
+        mime: "application/dash+xml",
+        contentLength: 3200,
+      }),
+    ).toEqual({
+      kind: "dash",
+      badge: "DASH",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: true,
+    });
+
+    // Progressive MP4 above 256 KB threshold -> accepted; tiny 20 KB clip -> ignored.
+    expect(
+      classifyMediaCandidate({
+        url: "https://cdn.example.org/watch/episode04.mp4",
+        mime: "video/mp4",
+        contentLength: 18 * 1024 * 1024,
+      }),
+    ).toEqual({
+      kind: "video",
+      badge: "MP4",
+      ext: "mp4",
+      isMedia: false,
+      isMaster: false,
+    });
+    expect(
+      classifyMediaCandidate({
+        url: "https://cdn.example.org/ads/ping.mp4",
+        mime: "video/mp4",
+        contentLength: 20 * 1024,
+      }),
+    ).toBeNull();
+
+    // External subtitles (.vtt / .ass) detected.
+    expect(
+      classifyMediaCandidate({
+        url: "https://subs.example.net/ep4/en-US.vtt",
+        mime: "text/vtt; charset=utf-8",
+        contentLength: 24_000,
+      }),
+    ).toEqual({
+      kind: "subtitle",
+      badge: "SUB",
+      ext: "vtt",
+      isMedia: false,
+      isMaster: false,
+    });
+
+    // Individual HLS/DASH chunk segments and HTML pages must be ignored.
+    expect(
+      classifyMediaCandidate({
+        url: "https://cdn-stream.example.net/ep4/seg-001.ts",
+        mime: "video/mp2t",
+        contentLength: 1_200_000,
+      }),
+    ).toBeNull();
+    expect(
+      classifyMediaCandidate({
+        url: "https://cdn-stream.example.net/ep4/chunk_42.m4s",
+        mime: "video/iso.segment",
+        contentLength: 900_000,
+      }),
+    ).toBeNull();
+    expect(
+      classifyMediaCandidate({
+        url: "https://www.miruro.tv/watch/abc/dogul-wang?ep=4",
+        mime: "text/html; charset=utf-8",
+        contentLength: 35_600,
+      }),
+    ).toBeNull();
+  });
+
+  it("ranks master playlists above variants and subtitles, builds clean filenames, and preserves canonical sites", () => {
+    let list = upsertDetectedStream([], {
+      url: "https://subs.example.net/ep4/en.vtt",
+      kind: "subtitle",
+      badge: "SUB",
+      ext: "vtt",
+      isMedia: false,
+      isMaster: false,
+      seenAt: 100,
+    });
+    list = upsertDetectedStream(list, {
+      url: "https://cdn.example.net/ep4/720p/index.m3u8",
+      kind: "hls",
+      badge: "HLS",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: false,
+      seenAt: 200,
+    });
+    list = upsertDetectedStream(list, {
+      url: "https://cdn.example.net/ep4/master.m3u8",
+      kind: "hls",
+      badge: "HLS",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: true,
+      seenAt: 150,
+    });
+    // Duplicate URL updates metadata without duplicating rows.
+    list = upsertDetectedStream(list, {
+      url: "https://cdn.example.net/ep4/master.m3u8",
+      kind: "hls",
+      badge: "HLS",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: true,
+      referer: "https://www.miruro.tv/",
+      seenAt: 250,
+    });
+
+    expect(list).toHaveLength(3);
+    expect(list[0]?.url).toBe("https://cdn.example.net/ep4/master.m3u8");
+    expect(list[0]?.referer).toBe("https://www.miruro.tv/");
+    expect(list[1]?.url).toBe("https://cdn.example.net/ep4/720p/index.m3u8");
+    expect(list[2]?.kind).toBe("subtitle");
+
+    expect(
+      buildStreamFilename(
+        "Episode 4: One Who Stole the Future | Miruro",
+        "https://cdn.example.net/master.m3u8",
+        "mp4",
+      ),
+    ).toBe("Episode 4 One Who Stole the Future.mp4");
+
+    expect(isCanonicalMediaPage("https://www.youtube.com/watch?v=abc")).toBe(true);
+    expect(isCanonicalMediaPage("https://www.facebook.com/reel/123")).toBe(true);
+    expect(isCanonicalMediaPage("https://www.miruro.tv/watch/abc/ep-4")).toBe(false);
   });
 });

@@ -286,9 +286,13 @@ export function InspectorDrawer({
                   width:
                     download.status === "completed"
                       ? "100%"
-                      : totalBytes > 0
-                        ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
-                        : "0%",
+                      : download.fragmentCount &&
+                          download.fragmentCount > 0 &&
+                          download.fragmentIndex != null
+                        ? `${Math.min(100, Math.max(0, (download.fragmentIndex / download.fragmentCount) * 100))}%`
+                        : totalBytes > 0
+                          ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
+                          : "0%",
                   backgroundColor: isActiveTransfer
                     ? "var(--color-accent)"
                     : "var(--color-ink)",
@@ -296,12 +300,20 @@ export function InspectorDrawer({
               />
             </div>
 
-            <div className="font-mono-tabular mt-2 flex items-center justify-between text-[12px] text-[var(--color-mute)]">
-              <span>
+            <div className="font-mono-tabular mt-2 flex items-center justify-between gap-2 text-[12px] text-[var(--color-mute)]">
+              <span className="truncate">
                 {formatBytes(download.downloadedBytes)}
-                {totalBytes > 0 ? ` / ${formatBytes(totalBytes)}` : ""}
+                {totalBytes > 0
+                  ? ` / ${download.totalBytesIsEstimate && download.status !== "completed" ? "~" : ""}${formatBytes(totalBytes)}`
+                  : ""}
+                {download.status !== "completed" &&
+                download.fragmentCount &&
+                download.fragmentCount > 0 &&
+                download.fragmentIndex != null
+                  ? ` · seg ${download.fragmentIndex}/${download.fragmentCount}`
+                  : ""}
               </span>
-              <span>
+              <span className="shrink-0">
                 {download.status === "downloading"
                   ? formatSpeed(download.speedBps)
                   : download.status}

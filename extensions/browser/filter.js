@@ -185,3 +185,326 @@ export function shouldInterceptDownload(item, config) {
 
   return true;
 }
+
+const CANONICAL_MEDIA_HOSTS = [
+  "youtube.com",
+  "youtu.be",
+  "vimeo.com",
+  "twitch.tv",
+  "tiktok.com",
+  "dailymotion.com",
+  "dai.ly",
+  "soundcloud.com",
+  "x.com",
+  "twitter.com",
+  "instagram.com",
+  "threads.net",
+  "threads.com",
+  "reddit.com",
+  "redd.it",
+  "bilibili.com",
+  "b23.tv",
+  "rumble.com",
+  "bandcamp.com",
+  "facebook.com",
+  "fb.watch",
+  "fb.gg",
+  "streamable.com",
+  "kick.com",
+  "pinterest.com",
+  "pin.it",
+  "linkedin.com",
+  "loom.com",
+  "odysee.com",
+];
+
+const SEGMENT_EXTENSIONS = new Set([
+  "ts",
+  "m4s",
+  "m4f",
+  "cmfv",
+  "cmfa",
+  "cmft",
+  "f4f",
+]);
+
+const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mkv", "m4v", "mov", "flv"]);
+const AUDIO_EXTENSIONS = new Set(["m4a", "mp3", "ogg", "opus", "flac", "wav"]);
+const SUBTITLE_EXTENSIONS = new Set(["vtt", "srt", "ass", "ssa"]);
+
+const HLS_MIMES = new Set([
+  "application/vnd.apple.mpegurl",
+  "application/x-mpegurl",
+  "audio/mpegurl",
+  "audio/x-mpegurl",
+]);
+const DASH_MIMES = new Set(["application/dash+xml"]);
+const SUBTITLE_MIMES = new Set([
+  "text/vtt",
+  "application/x-subrip",
+  "text/srt",
+  "text/x-ssa",
+]);
+const SEGMENT_MIMES = new Set(["video/mp2t", "video/iso.segment", "audio/iso.segment"]);
+
+const MIN_PROGRESSIVE_VIDEO_BYTES = 256 * 1024;
+const MIN_PROGRESSIVE_AUDIO_BYTES = 128 * 1024;
+
+export function isCanonicalMediaPage(rawUrl) {
+  if (!isHttpUrl(rawUrl)) return false;
+  try {
+    const host = new URL(rawUrl.trim()).hostname.toLowerCase();
+    return CANONICAL_MEDIA_HOSTS.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLocalLoopbackUrl(rawUrl) {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return true;
+  }
+}
+
+function looksLikeMediaSegmentUrl(urlObj, ext) {
+  if (ext && SEGMENT_EXTENSIONS.has(ext)) return true;
+  const pathLower = urlObj.pathname.toLowerCase();
+  const queryLower = urlObj.search.toLowerCase();
+  if (
+    /(?:^|[/_-])(?:seg|segment|chunk|frag|part|init)[_-]?\d*\./i.test(
+      pathLower,
+    ) ||
+    pathLower.endsWith("/init.mp4") ||
+    pathLower.endsWith("/init.m4s")
+  ) {
+    return true;
+  }
+  if (queryLower.includes("bytestart=") || queryLower.includes("range=")) {
+    return true;
+  }
+  return false;
+}
+
+function looksLikeVariantPlaylist(urlObj) {
+  const pathLower = urlObj.pathname.toLowerCase();
+  if (pathLower.includes("master") || pathLower.includes("manifest")) {
+    return false;
+  }
+  return (
+    /(?:chunklist|media[_-]?\d|variant|tracks-|\b\d{3,4}p\b|_\d{3,4}x\d{3,4})/i.test(
+      pathLower,
+    )
+  );
+}
+
+/**
+ * Classifies a network response into a downloadable media stream or subtitle candidate,
+ * returning `null` for HTML pages, individual HLS/DASH segments, loopback calls, and tiny assets.
+ */
+export function classifyMediaCandidate({ url, mime, contentLength }) {
+  if (!isHttpUrl(url) || isLocalLoopbackUrl(url)) return null;
+
+  let parsed;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return null;
+  }
+
+  const normalizedMime = normalizeMime(mime);
+  if (
+    normalizedMime &&
+    (IGNORED_MIME_TYPES.has(normalizedMime) ||
+      SEGMENT_MIMES.has(normalizedMime) ||
+      normalizedMime.startsWith("image/") ||
+      normalizedMime === "application/javascript" ||
+      normalizedMime === "text/javascript" ||
+      normalizedMime === "text/css" ||
+      normalizedMime === "application/json")
+  ) {
+    return null;
+  }
+
+  const ext = extractExtension("", parsed.href);
+  const size =
+    typeof contentLength === "number" && Number.isFinite(contentLength) && contentLength > 0
+      ? contentLength
+      : null;
+
+  if (ext === "m3u8" || HLS_MIMES.has(normalizedMime)) {
+    return {
+      kind: "hls",
+      badge: "HLS",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: !looksLikeVariantPlaylist(parsed),
+    };
+  }
+
+  if (ext === "mpd" || DASH_MIMES.has(normalizedMime)) {
+    return {
+      kind: "dash",
+      badge: "DASH",
+      ext: "mp4",
+      isMedia: true,
+      isMaster: true,
+    };
+  }
+
+  if (SUBTITLE_EXTENSIONS.has(ext) || SUBTITLE_MIMES.has(normalizedMime)) {
+    return {
+      kind: "subtitle",
+      badge: "SUB",
+      ext: SUBTITLE_EXTENSIONS.has(ext) ? ext : "vtt",
+      isMedia: false,
+      isMaster: false,
+    };
+  }
+
+  if (looksLikeMediaSegmentUrl(parsed, ext)) {
+    return null;
+  }
+
+  if (
+    VIDEO_EXTENSIONS.has(ext) ||
+    (normalizedMime && normalizedMime.startsWith("video/"))
+  ) {
+    if (size !== null && size < MIN_PROGRESSIVE_VIDEO_BYTES) {
+      return null;
+    }
+    const resolvedExt = VIDEO_EXTENSIONS.has(ext)
+      ? ext
+      : normalizedMime === "video/webm"
+        ? "webm"
+        : "mp4";
+    return {
+      kind: "video",
+      badge: resolvedExt.toUpperCase(),
+      ext: resolvedExt,
+      isMedia: false,
+      isMaster: false,
+    };
+  }
+
+  if (
+    AUDIO_EXTENSIONS.has(ext) ||
+    (normalizedMime && normalizedMime.startsWith("audio/"))
+  ) {
+    if (size !== null && size < MIN_PROGRESSIVE_AUDIO_BYTES) {
+      return null;
+    }
+    const resolvedExt = AUDIO_EXTENSIONS.has(ext)
+      ? ext
+      : normalizedMime === "audio/mpeg"
+        ? "mp3"
+        : "m4a";
+    return {
+      kind: "audio",
+      badge: resolvedExt.toUpperCase(),
+      ext: resolvedExt,
+      isMedia: false,
+      isMaster: false,
+    };
+  }
+
+  return null;
+}
+
+function streamRankScore(item) {
+  if (item.kind === "hls" || item.kind === "dash") {
+    return item.isMaster ? 40 : 30;
+  }
+  if (item.kind === "video") return 20;
+  if (item.kind === "audio") return 10;
+  return 0;
+}
+
+/**
+ * Deduplicates and ranks per-tab detected media streams: master HLS/DASH playlists first,
+ * followed by variant manifests, progressive videos (largest first), audio, and subtitles.
+ */
+export function upsertDetectedStream(existingList, entry, maxMedia = 12, maxSubtitles = 8) {
+  const list = Array.isArray(existingList) ? [...existingList] : [];
+  const idx = list.findIndex((item) => item.url === entry.url);
+  if (idx >= 0) {
+    const prev = list[idx];
+    list[idx] = {
+      ...prev,
+      ...entry,
+      referer: entry.referer || prev.referer || null,
+      origin: entry.origin || prev.origin || null,
+      contentLength: entry.contentLength ?? prev.contentLength ?? null,
+      title: entry.title || prev.title || "",
+      seenAt: entry.seenAt ?? prev.seenAt ?? Date.now(),
+    };
+  } else {
+    list.push({
+      ...entry,
+      seenAt: entry.seenAt ?? Date.now(),
+    });
+  }
+
+  const media = list
+    .filter((item) => item.kind !== "subtitle")
+    .sort((a, b) => {
+      const scoreDiff = streamRankScore(b) - streamRankScore(a);
+      if (scoreDiff !== 0) return scoreDiff;
+      const sizeDiff = (b.contentLength || 0) - (a.contentLength || 0);
+      if (sizeDiff !== 0) return sizeDiff;
+      return (b.seenAt || 0) - (a.seenAt || 0);
+    })
+    .slice(0, maxMedia);
+
+  const subtitles = list
+    .filter((item) => item.kind === "subtitle")
+    .sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))
+    .slice(0, maxSubtitles);
+
+  return [...media, ...subtitles];
+}
+
+/**
+ * Builds a clean, Windows-safe filename from a tab title (or fallback URL basename) and extension.
+ */
+export function buildStreamFilename(tabTitle, rawUrl, ext) {
+  const cleanExt = String(ext || "mp4")
+    .trim()
+    .replace(/^\./, "")
+    .toLowerCase() || "mp4";
+
+  let rawStem = typeof tabTitle === "string" ? tabTitle.trim() : "";
+  if (rawStem) {
+    // Strip trailing player/site branding after common separators when a meaningful prefix exists.
+    const trimmedBrand = rawStem.replace(/\s+[|•·]\s+[^|•·]{2,32}$/, "").trim();
+    if (trimmedBrand.length >= 4) {
+      rawStem = trimmedBrand;
+    }
+  }
+
+  if (!rawStem) {
+    try {
+      const last = new URL(rawUrl).pathname.split("/").pop() || "";
+      rawStem = last.replace(/\.[^.]+$/, "");
+    } catch {
+      rawStem = "";
+    }
+  }
+
+  const sanitized = rawStem
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/[. ]+$/g, "")
+    .slice(0, 100)
+    .trim();
+
+  const stem = sanitized || (cleanExt === "vtt" || cleanExt === "srt" || cleanExt === "ass" ? "subtitles" : "video");
+  if (stem.toLowerCase().endsWith(`.${cleanExt}`)) {
+    return stem;
+  }
+  return `${stem}.${cleanExt}`;
+}

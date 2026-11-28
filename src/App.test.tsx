@@ -1745,4 +1745,63 @@ describe("PhierDL App", () => {
       await screen.findByRole("heading", { name: /overnight queue/i }),
     ).toBeInTheDocument();
   });
+
+  it("labels HLS estimated totals with ~ and computes progress from exact fragments until completion", async () => {
+    const hlsTransfer = makeRecord({
+      id: "dl-hls-1",
+      filename: "episode-04.mp4",
+      url: "https://cdn.example.net/ep4/master.m3u8",
+      kind: "media",
+      status: "downloading",
+      totalBytes: null,
+      downloadedBytes: 0,
+      categoryId: "video",
+    });
+    mocks.listDownloads.mockResolvedValue([hlsTransfer]);
+
+    render(<App />);
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("episode-04.mp4")).toBeInTheDocument();
+
+    // Emit HLS estimated progress: 16.4 MB downloaded, ~166.2 MB rolling estimate, exact fragment 40/100 (40.0%).
+    act(() => {
+      mocks.emit?.({
+        type: "progress",
+        id: "dl-hls-1",
+        downloadedBytes: Math.round(16.4 * 1024 * 1024),
+        totalBytes: Math.round(166.2 * 1024 * 1024),
+        totalBytesIsEstimate: true,
+        fragmentIndex: 40,
+        fragmentCount: 100,
+        speedBps: Math.round(1.8 * 1024 * 1024),
+        etaSeconds: 77,
+        segments: [],
+      });
+    });
+
+    expect(
+      await within(main).findByText("16.4 MB / ~166.2 MB"),
+    ).toBeInTheDocument();
+    expect(within(main).getByText("40.0%")).toBeInTheDocument();
+
+    // On completion, real disk size replaces the estimate without `~`.
+    act(() => {
+      mocks.emit?.({
+        type: "completed",
+        download: {
+          ...hlsTransfer,
+          status: "completed",
+          downloadedBytes: Math.round(232.7 * 1024 * 1024),
+          totalBytes: Math.round(232.7 * 1024 * 1024),
+          finalPath: "C:/Downloads/PhierDL/Video/episode-04.mp4",
+          completedAt: "2026-11-28T15:10:00Z",
+        },
+      });
+    });
+
+    expect(
+      await within(main).findByText("232.7 MB / 232.7 MB"),
+    ).toBeInTheDocument();
+    expect(within(main).queryByText(/~/)).not.toBeInTheDocument();
+  });
 });

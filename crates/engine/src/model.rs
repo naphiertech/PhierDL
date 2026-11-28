@@ -772,6 +772,12 @@ pub enum EngineEvent {
         downloaded_bytes: u64,
         #[serde(rename = "totalBytes")]
         total_bytes: Option<u64>,
+        #[serde(default, rename = "totalBytesIsEstimate")]
+        total_bytes_is_estimate: bool,
+        #[serde(default, rename = "fragmentIndex")]
+        fragment_index: Option<u32>,
+        #[serde(default, rename = "fragmentCount")]
+        fragment_count: Option<u32>,
         #[serde(rename = "speedBps")]
         speed_bps: u64,
         #[serde(rename = "etaSeconds")]

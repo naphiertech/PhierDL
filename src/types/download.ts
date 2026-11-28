@@ -195,6 +195,9 @@ export interface DownloadRecord {
   tempPath: string | null;
   finalPath: string | null;
   totalBytes: number | null;
+  totalBytesIsEstimate?: boolean;
+  fragmentIndex?: number | null;
+  fragmentCount?: number | null;
   downloadedBytes: number;
   speedBps: number;
   etaSeconds: number | null;
@@ -271,6 +274,9 @@ export type EngineEvent =
       id: string;
       downloadedBytes: number;
       totalBytes: number | null;
+      totalBytesIsEstimate?: boolean;
+      fragmentIndex?: number | null;
+      fragmentCount?: number | null;
       speedBps: number;
       etaSeconds: number | null;
       segments: SegmentRecord[];

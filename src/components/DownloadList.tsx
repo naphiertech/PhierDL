@@ -148,10 +148,21 @@ export function DownloadList({
             const pct =
               item.status === "completed"
                 ? 100
-                : computePercent(item.downloadedBytes, item.totalBytes);
+                : item.fragmentCount &&
+                    item.fragmentCount > 0 &&
+                    item.fragmentIndex != null
+                  ? Math.min(
+                      100,
+                      Math.max(0, (item.fragmentIndex / item.fragmentCount) * 100),
+                    )
+                  : computePercent(item.downloadedBytes, item.totalBytes);
+            const totalPrefix =
+              item.totalBytesIsEstimate && item.status !== "completed"
+                ? "~"
+                : "";
             const sizeLabel =
               item.totalBytes !== null
-                ? `${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}`
+                ? `${formatBytes(item.downloadedBytes)} / ${totalPrefix}${formatBytes(item.totalBytes)}`
                 : formatBytes(item.downloadedBytes);
             const isFailed = item.status === "failed";
             const isNeedsRefresh = item.status === "needs_refresh";

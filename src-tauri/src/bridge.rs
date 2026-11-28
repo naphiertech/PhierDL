@@ -64,6 +64,8 @@ pub struct BridgeAddDownloadRequest {
     pub source: Option<String>,
     #[serde(default)]
     pub force_confirm: bool,
+    #[serde(default)]
+    pub is_media: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -253,7 +255,9 @@ async fn handle_add_download(
     };
 
     let settings = state.engine.get_settings();
-    let is_media = phierdl_engine::is_media_site_url(&url);
+    let is_media = body
+        .is_media
+        .unwrap_or_else(|| phierdl_engine::is_media_site_url(&url));
     let requires_confirmation =
         body.force_confirm || is_media || !settings.auto_start_browser_downloads;
 

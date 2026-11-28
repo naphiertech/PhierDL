@@ -283,6 +283,9 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     assert!(is_media_site_url("https://b23.tv/abc123"));
     assert!(is_media_site_url("https://www.loom.com/share/abc123"));
     assert!(is_media_site_url("https://odysee.com/@channel/video"));
+    assert!(is_media_site_url("https://cdn-anime.example.net/ep4/master.m3u8?token=xyz"));
+    assert!(is_media_site_url("https://video.example.org/live/manifest.mpd"));
+    assert!(!is_media_site_url("https://www.miruro.tv/watch/abc/dogul-wang?ep=4"));
     assert!(!is_media_site_url("https://www.mediafire.com/file/abc/archive.zip"));
     assert!(!is_media_site_url("https://youtube.com/static/sdk.zip"));
     assert!(is_media_site_url("https://youtube.com/.zip"));
@@ -303,30 +306,48 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     let mut headers = BTreeMap::new();
     headers.insert("Cookie".to_string(), "SID=abc".to_string());
     headers.insert("Authorization".to_string(), "Bearer secret".to_string());
-    headers.insert("Referer".to_string(), "https://video.example.org/".to_string());
+    headers.insert("Referer".to_string(), "https://www.miruro.tv/".to_string());
+    headers.insert("Origin".to_string(), "https://www.miruro.tv".to_string());
     headers.insert("User-Agent".to_string(), "Mozilla/5.0 Chrome/131".to_string());
     headers.insert("X-Bad\r\nKey".to_string(), "evil".to_string());
 
-    // Generic custom-probed URL preserves safe headers, passes cookies and JS runtime, strips credentials.
-    let generic_probe_args = build_probe_args(
-        "https://video.example.org/watch/123456",
+    // Arbitrary HLS/DASH manifest CDN preserves safe Referer + Origin headers so strict CDNs
+    // do not return 403, while stripping credentials and malformed headers.
+    let hls_probe_args = build_probe_args(
+        "https://cdn-anime.example.net/ep4/master.m3u8?token=xyz",
         &headers,
         Some(Path::new("C:/tmp/cookies.txt")),
         Some(("node", Path::new("C:/Tools/node.exe"))),
     );
-    assert!(generic_probe_args.contains(&"--dump-single-json".to_string()));
-    assert!(generic_probe_args.contains(&"--no-playlist".to_string()));
-    assert!(generic_probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
-    assert!(generic_probe_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
+    assert!(hls_probe_args.contains(&"--dump-single-json".to_string()));
+    assert!(hls_probe_args.contains(&"--no-playlist".to_string()));
+    assert!(hls_probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
+    assert!(hls_probe_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
+    assert!(hls_probe_args.contains(&"--add-header=Referer:https://www.miruro.tv/".to_string()));
+    assert!(hls_probe_args.contains(&"--add-header=Origin:https://www.miruro.tv".to_string()));
     assert!(
-        generic_probe_args.contains(&"--add-header=Referer:https://video.example.org/".to_string())
-    );
-    assert!(
-        !generic_probe_args
+        !hls_probe_args
             .iter()
             .any(|a| a.contains("SID=abc") || a.contains("Bearer secret") || a.contains("evil")),
         "Cookie, Authorization, and malformed headers must never pass via global --add-header"
     );
+
+    let hls_download_args = build_download_args(&MediaDownloadArgsSpec {
+        url: "https://cdn-anime.example.net/ep4/master.m3u8?token=xyz",
+        preset: MediaFormatPreset::BestMp4,
+        media_playlist: false,
+        dest_dir: Path::new("C:/Downloads/PhierDL/Video"),
+        output_template: "Episode 4.%(ext)s",
+        force_overwrite: false,
+        resume: false,
+        ffmpeg_path: None,
+        rate_limit_bps: None,
+        headers: &headers,
+        cookies_file: None,
+        js_runtime: None,
+    });
+    assert!(hls_download_args.contains(&"--add-header=Referer:https://www.miruro.tv/".to_string()));
+    assert!(hls_download_args.contains(&"--add-header=Origin:https://www.miruro.tv".to_string()));
 
     // Known media sites (YouTube, Facebook, Instagram, TikTok, Vimeo) omit browser UA/Referer overrides
     // so yt-dlp's extractors use their native API/client headers.
@@ -432,9 +453,31 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
         .unwrap_or_else(|| panic!("expected progress"));
     assert_eq!(prog.downloaded_bytes, 1_048_576);
     assert_eq!(prog.total_bytes, Some(2_097_152));
+    assert!(prog.total_bytes_is_estimate);
+    assert_eq!(prog.fragment_index, None);
+    assert_eq!(prog.fragment_count, None);
     assert_eq!(prog.speed_bps, 524_288);
     assert_eq!(prog.eta_seconds, Some(2));
     assert_eq!(prog.filename.as_deref(), Some("C:/dl/demo.mp4"));
+
+    // 8-field HLS progress line distinguishes estimated total from exact total and captures fragment progress.
+    let hls_prog = parse_progress_line(
+        "PHIERDL_PROG|17196646|NA|174273331|1887436|77|40|100|C:/dl/ep4.mp4",
+    )
+    .unwrap_or_else(|| panic!("expected 8-field HLS progress"));
+    assert_eq!(hls_prog.downloaded_bytes, 17_196_646);
+    assert_eq!(hls_prog.total_bytes, Some(174_273_331));
+    assert!(hls_prog.total_bytes_is_estimate);
+    assert_eq!(hls_prog.fragment_index, Some(40));
+    assert_eq!(hls_prog.fragment_count, Some(100));
+    assert_eq!(hls_prog.filename.as_deref(), Some("C:/dl/ep4.mp4"));
+
+    let exact_prog = parse_progress_line(
+        "PHIERDL_PROG|5000|10000|12000|1000|5|NA|NA|C:/dl/exact.mp4",
+    )
+    .unwrap_or_else(|| panic!("expected exact progress"));
+    assert_eq!(exact_prog.total_bytes, Some(10_000));
+    assert!(!exact_prog.total_bytes_is_estimate);
 
     assert_eq!(
         parse_filepath_line("PHIERDL_FILE|C:/dl/demo.mp4").as_deref(),

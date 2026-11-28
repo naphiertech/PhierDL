@@ -90,9 +90,30 @@ const DIRECT_NON_MEDIA_EXTENSIONS: &[&str] = &[
     "deb", "rpm", "apk", "pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "bin",
 ];
 
-/// Returns `true` if `raw` points to a known streaming video/audio site that should be probed
-/// with `yt-dlp` instead of downloaded directly as HTML.
-pub fn is_media_site_url(raw: &str) -> bool {
+const STREAM_MANIFEST_EXTENSIONS: &[&str] = &["m3u8", "mpd"];
+
+/// Returns `true` if `raw` points to an adaptive streaming manifest (HLS `.m3u8` or DASH `.mpd`)
+/// on any host.
+pub fn is_stream_manifest_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    parsed
+        .path_segments()
+        .and_then(Iterator::last)
+        .and_then(|seg| seg.rsplit_once('.'))
+        .is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && STREAM_MANIFEST_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+        })
+}
+
+/// Returns `true` if `raw` targets a known social/video extractor host whose headers `yt-dlp`
+/// should manage natively without desktop browser overrides.
+fn is_known_media_host(raw: &str) -> bool {
     let Ok(parsed) = Url::parse(raw.trim()) else {
         return false;
     };
@@ -120,6 +141,12 @@ pub fn is_media_site_url(raw: &str) -> bool {
     }
 
     true
+}
+
+/// Returns `true` if `raw` points to a known streaming video/audio site or an HLS/DASH manifest
+/// (`.m3u8` / `.mpd`) that should be probed and downloaded with `yt-dlp` instead of directly.
+pub fn is_media_site_url(raw: &str) -> bool {
+    is_known_media_host(raw) || is_stream_manifest_url(raw)
 }
 
 /// Returns `true` if `raw` targets YouTube or YouTube Music (`youtube.com`, `youtu.be`, `music.youtube.com`, etc.).
@@ -218,7 +245,7 @@ pub fn build_probe_args(
     if let Some(cookie_path) = cookies_file {
         args.push(format!("--cookies={}", cookie_path.to_string_lossy()));
     }
-    if !is_media_site_url(url) {
+    if !is_known_media_host(url) {
         append_safe_header_args(&mut args, headers);
     }
     args.push("--".to_string());
@@ -257,7 +284,7 @@ pub fn build_download_args(spec: &MediaDownloadArgsSpec<'_>) -> Vec<String> {
         },
         "--progress".to_string(),
         format!(
-            "--progress-template=download:{PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.filename)s"
+            "--progress-template=download:{PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s|%(progress.filename)s"
         ),
         format!("--print=after_move:{FILEPATH_PREFIX}%(filepath)s"),
     ];
@@ -312,10 +339,10 @@ pub fn build_download_args(spec: &MediaDownloadArgsSpec<'_>) -> Vec<String> {
     args.push(format!("--paths={}", spec.dest_dir.to_string_lossy()));
     args.push(format!("--output={}", spec.output_template));
 
-    // For known media sites (YouTube, Facebook, Instagram, TikTok, etc.), let yt-dlp manage
-    // its own extractor-tuned User-Agent and Referer headers rather than overriding them with
-    // desktop browser headers. Keep custom header forwarding for generic probed URLs.
-    if !is_media_site_url(spec.url) {
+    // For known social/video extractor hosts (YouTube, Facebook, Instagram, TikTok, etc.),
+    // let yt-dlp manage its own extractor-tuned headers. For arbitrary HLS/DASH CDN manifests
+    // and generic probed URLs, forward safe Referer/Origin headers so hotlink-protected CDNs work.
+    if !is_known_media_host(spec.url) {
         append_safe_header_args(&mut args, spec.headers);
     }
 
@@ -430,24 +457,49 @@ async fn create_scoped_cookie_file(
 pub struct MediaProgressLine {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub total_bytes_is_estimate: bool,
+    pub fragment_index: Option<u32>,
+    pub fragment_count: Option<u32>,
     pub speed_bps: u64,
     pub eta_seconds: Option<u64>,
     pub filename: Option<String>,
 }
 
 /// Parses a single stdout/stderr line emitted by `yt-dlp --progress-template`.
+/// Supports both the 8-field template (with `fragment_index|fragment_count`) and the
+/// legacy 6-field template for offline stubs.
 pub fn parse_progress_line(line: &str) -> Option<MediaProgressLine> {
     let payload = line.trim().strip_prefix(PROGRESS_PREFIX)?;
-    let mut parts = payload.splitn(6, '|');
-    let downloaded_raw = parts.next()?;
-    let total_raw = parts.next()?;
-    let total_est_raw = parts.next()?;
-    let speed_raw = parts.next()?;
-    let eta_raw = parts.next()?;
-    let filename_raw = parts.next().unwrap_or("");
+    let parts: Vec<&str> = payload.splitn(8, '|').collect();
+    if parts.len() < 6 {
+        return None;
+    }
+    let downloaded_raw = parts[0];
+    let total_raw = parts[1];
+    let total_est_raw = parts[2];
+    let speed_raw = parts[3];
+    let eta_raw = parts[4];
+    let (frag_idx_raw, frag_cnt_raw, filename_raw) = if parts.len() == 8 {
+        (Some(parts[5]), Some(parts[6]), parts[7])
+    } else {
+        (None, None, parts[5])
+    };
 
     let downloaded_bytes = parse_optional_u64(downloaded_raw).unwrap_or(0);
-    let total_bytes = parse_optional_u64(total_raw).or_else(|| parse_optional_u64(total_est_raw));
+    let exact_total = parse_optional_u64(total_raw);
+    let est_total = parse_optional_u64(total_est_raw);
+    let (total_bytes, total_bytes_is_estimate) = match (exact_total, est_total) {
+        (Some(exact), _) => (Some(exact), false),
+        (None, Some(est)) => (Some(est), true),
+        (None, None) => (None, false),
+    };
+    let fragment_index = frag_idx_raw
+        .and_then(parse_optional_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let fragment_count = frag_cnt_raw
+        .and_then(parse_optional_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&c| c > 0);
     let speed_bps = parse_optional_u64(speed_raw).unwrap_or(0);
     let eta_seconds = parse_optional_u64(eta_raw);
     let filename = Some(filename_raw.trim())
@@ -457,6 +509,9 @@ pub fn parse_progress_line(line: &str) -> Option<MediaProgressLine> {
     Some(MediaProgressLine {
         downloaded_bytes,
         total_bytes,
+        total_bytes_is_estimate,
+        fragment_index,
+        fragment_count,
         speed_bps,
         eta_seconds,
         filename,
@@ -1250,6 +1305,9 @@ async fn execute_yt_dlp_attempt(
                 id: record.id.clone(),
                 downloaded_bytes: record.downloaded_bytes,
                 total_bytes: record.total_bytes,
+                total_bytes_is_estimate: prog.total_bytes_is_estimate,
+                fragment_index: prog.fragment_index,
+                fragment_count: prog.fragment_count,
                 speed_bps: record.speed_bps,
                 eta_seconds: record.eta_seconds,
                 segments: Vec::new(),
