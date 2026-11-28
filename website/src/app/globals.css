@@ -75,6 +75,14 @@ body {
   outline-offset: 2px;
 }
 
+.phier-no-scrollbar {
+  scrollbar-width: none;
+}
+
+.phier-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .phier-press,
   .phier-press:active {

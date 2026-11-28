@@ -47,8 +47,6 @@ export const SITE_CONFIG = {
     websiteUrl: CREATOR_WEBSITE_URL,
     githubUrl: GITHUB_BASE,
     sponsorsUrl: SPONSORS_URL,
-    supportNote:
-      "PhierDL is built and maintained independently with zero telemetry, zero ads, and zero paywalls. If it saves you time, consider supporting future Windows, macOS, and Linux releases.",
     supportLinks: [
       {
         id: "github-sponsors",

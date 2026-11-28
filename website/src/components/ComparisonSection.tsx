@@ -10,42 +10,30 @@ interface ComparisonRow {
 
 const ROWS: ComparisonRow[] = [
   {
-    feature: "Multi-segment parallel HTTP",
-    phierdl: "Yes · Native Rust engine",
+    feature: "Multi-segment HTTP",
+    phierdl: "8 parallel byte ranges in Rust",
     browser: "Single connection",
-    legacy: "Yes (proprietary)",
+    legacy: "Proprietary",
   },
   {
-    feature: "Universal HLS & DASH Stream Sniffer",
-    phierdl: "Yes · MV3 + Referer/Origin",
-    browser: "No",
+    feature: "Universal Stream Sniffer",
+    phierdl: "HLS, DASH, MP4, subtitles",
+    browser: "None",
     browserUnsupported: true,
-    legacy: "Paid add-on / brittle",
+    legacy: "Paid add-on",
   },
   {
-    feature: "Demuxed HLS audio auto-upgrade",
-    phierdl: "Yes · 3-layer master safeguard",
-    browser: "No",
+    feature: "Demuxed HLS audio",
+    phierdl: "Auto-upgraded master playlist",
+    browser: "None",
     browserUnsupported: true,
-    legacy: "Often silent or manual",
+    legacy: "Often silent",
   },
   {
-    feature: "Design & keyboard ergonomics",
-    phierdl: "Geist monochrome · Light/Dark",
-    browser: "Basic list",
-    legacy: "Dated 2000s toolbar UI",
-  },
-  {
-    feature: "Privacy & network model",
-    phierdl: "100% local · Zero telemetry",
-    browser: "Browser vendor profile",
-    legacy: "License pings / closed binary",
-  },
-  {
-    feature: "Price & license",
-    phierdl: "100% Free & Open Source",
-    browser: "Free",
-    legacy: "$25+ license / nag screens",
+    feature: "Price and privacy",
+    phierdl: "100% Free, open source, local",
+    browser: "Free, vendor profile",
+    legacy: "$25+ license nags",
   },
 ];
 
@@ -53,49 +41,36 @@ export function ComparisonSection() {
   return (
     <section
       id="compare"
-      className="border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] py-24 sm:py-32"
+      className="bg-[var(--color-canvas)] py-24 sm:py-32"
     >
       <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
-        <div className="max-w-[640px]">
-          <p className="font-mono-tabular text-[12px] font-medium uppercase leading-4 text-[var(--color-mute)]">
-            Free &amp; Open Source
-          </p>
-          <h2 className="mt-3 text-[32px] font-semibold leading-[1.15] tracking-[-1.28px] text-[var(--color-ink)] sm:text-[40px]">
-            No subscription tiers. No license nags.
+        <div className="max-w-[560px]">
+          <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--color-ink)] sm:text-[48px]">
+            Free and open source.
           </h2>
-          <p className="mt-3 text-[16px] leading-[1.55] text-[var(--color-body)]">
-            Every feature ships in the open-source binary. See how PhierDL
-            compares against built-in browser downloaders and legacy paid
-            managers.
+          <p className="mt-4 text-[17px] leading-[1.55] text-[var(--color-body)]">
+            Every capability ships in the standalone binary with zero paywalls
+            or telemetry.
           </p>
         </div>
 
-        <div className="mt-10 overflow-x-auto rounded-[12px] border border-[var(--color-hairline)] bg-[var(--color-canvas-elevated)]">
-          <table className="w-full min-w-[680px] border-collapse text-left text-[14px]">
+        <div className="mt-12 overflow-x-auto">
+          <table className="w-full min-w-[640px] border-collapse text-left text-[15px]">
             <thead>
-              <tr className="border-b border-[var(--color-hairline)] bg-[var(--color-canvas)]">
-                <th
-                  scope="col"
-                  className="font-mono-tabular px-5 py-3.5 text-[12px] font-medium uppercase leading-4 text-[var(--color-mute)]"
-                >
+              <tr className="border-b border-[var(--color-hairline)] text-[13px] text-[var(--color-mute)]">
+                <th scope="col" className="pb-4 pr-6 font-medium">
                   Capability
                 </th>
                 <th
                   scope="col"
-                  className="px-5 py-3.5 text-[14px] font-semibold text-[var(--color-ink)]"
+                  className="px-6 pb-4 font-semibold text-[var(--color-ink)]"
                 >
                   PhierDL
                 </th>
-                <th
-                  scope="col"
-                  className="px-5 py-3.5 text-[14px] font-medium text-[var(--color-body)]"
-                >
+                <th scope="col" className="px-6 pb-4 font-medium">
                   Browser Default
                 </th>
-                <th
-                  scope="col"
-                  className="px-5 py-3.5 text-[14px] font-medium text-[var(--color-body)]"
-                >
+                <th scope="col" className="pb-4 pl-6 font-medium">
                   Legacy Paid Managers
                 </th>
               </tr>
@@ -105,11 +80,11 @@ export function ComparisonSection() {
                 <tr key={row.feature}>
                   <th
                     scope="row"
-                    className="px-5 py-4 font-medium text-[var(--color-ink)]"
+                    className="py-5 pr-6 font-medium text-[var(--color-ink)]"
                   >
                     {row.feature}
                   </th>
-                  <td className="px-5 py-4 font-medium text-[var(--color-ink)]">
+                  <td className="px-6 py-5 font-medium text-[var(--color-ink)]">
                     <span className="inline-flex items-center gap-2">
                       <Check
                         size={15}
@@ -120,7 +95,7 @@ export function ComparisonSection() {
                       <span>{row.phierdl}</span>
                     </span>
                   </td>
-                  <td className="px-5 py-4 text-[var(--color-body)]">
+                  <td className="px-6 py-5 text-[var(--color-body)]">
                     <span className="inline-flex items-center gap-1.5">
                       {row.browserUnsupported ? (
                         <Minus
@@ -133,7 +108,7 @@ export function ComparisonSection() {
                       <span>{row.browser}</span>
                     </span>
                   </td>
-                  <td className="px-5 py-4 text-[var(--color-body)]">
+                  <td className="py-5 pl-6 text-[var(--color-body)]">
                     {row.legacy}
                   </td>
                 </tr>

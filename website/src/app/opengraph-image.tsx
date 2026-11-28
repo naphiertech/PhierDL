@@ -2,7 +2,7 @@ import { ImageResponse } from "next/og";
 
 import { SITE_CONFIG } from "@/config/site";
 
-export const alt = "PhierDL — Local-first Rust Download Manager";
+export const alt = "PhierDL — Downloads, built in Rust.";
 export const size = {
   width: 1200,
   height: 630,
@@ -23,25 +23,17 @@ export default function OpenGraphImage() {
           flexDirection: "column",
           justifyContent: "space-between",
           padding: "56px 64px",
-          backgroundColor: "#fafafa",
-          backgroundImage:
-            "radial-gradient(circle at 86% 16%, rgba(121, 40, 202, 0.16), transparent 42%), radial-gradient(circle at 14% 84%, rgba(0, 124, 240, 0.14), transparent 44%)",
-          color: "#171717",
+          backgroundColor: "#0c0c0d",
+          color: "#ededed",
           fontFamily: "sans-serif",
         }}
       >
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-          }}
-        >
+        <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
           <div
             style={{
               fontFamily: "monospace",
               fontSize: "16px",
-              color: "#8f8f8f",
+              color: "#525252",
               letterSpacing: "2px",
               whiteSpace: "nowrap",
               overflow: "hidden",
@@ -63,8 +55,8 @@ export default function OpenGraphImage() {
                 width: "40px",
                 height: "40px",
                 borderRadius: "6px",
-                backgroundColor: "#171717",
-                color: "#ffffff",
+                backgroundColor: "#ededed",
+                color: "#0c0c0d",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -80,25 +72,25 @@ export default function OpenGraphImage() {
         <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
           <div
             style={{
-              fontSize: "64px",
+              fontSize: "68px",
               fontWeight: 600,
-              letterSpacing: "-2.4px",
-              lineHeight: 1.05,
-              maxWidth: "920px",
+              letterSpacing: "-2.8px",
+              lineHeight: 1.02,
+              maxWidth: "900px",
             }}
           >
-            Downloads, engineered to the metal.
+            Downloads, built in Rust.
           </div>
           <div
             style={{
               fontSize: "26px",
-              color: "#4d4d4d",
+              color: "#a1a1a1",
               maxWidth: "820px",
               lineHeight: 1.4,
             }}
           >
-            Multi-segment Rust HTTP engine · Universal MV3 HLS/DASH Stream
-            Sniffer · 100% Free &amp; Open Source
+            Multi-segment HTTP speed · Universal MV3 HLS/DASH Stream Sniffer ·
+            100% Free &amp; Open Source
           </div>
         </div>
 
@@ -106,7 +98,7 @@ export default function OpenGraphImage() {
           style={{
             display: "flex",
             justifyContent: "space-between",
-            borderTop: "1px solid #ebebeb",
+            borderTop: "1px solid rgba(255,255,255,0.12)",
             paddingTop: "24px",
             fontSize: "20px",
             color: "#8f8f8f",

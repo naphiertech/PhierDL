@@ -29,7 +29,7 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     siteName: SITE_CONFIG.name,
-    title: `${SITE_CONFIG.name} — Downloads, engineered to the metal.`,
+    title: `${SITE_CONFIG.name} — Downloads, built in Rust.`,
     description: SITE_CONFIG.description,
     url: SITE_CONFIG.siteUrl,
   },

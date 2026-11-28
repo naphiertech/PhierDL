@@ -21,196 +21,141 @@ const SUPPORT_ICONS: Record<SupportLinkIcon, typeof Heart> = {
 
 export function Footer({ release }: FooterProps) {
   return (
-    <footer className="border-t border-[var(--color-hairline)] bg-[var(--color-canvas)] py-16">
-      <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
-        <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
-          {/* Brand + Product/Project columns */}
-          <div className="grid grid-cols-1 gap-8 sm:grid-cols-3 lg:col-span-6">
-            <div className="sm:col-span-1">
-              <div className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-[var(--color-primary)] text-[var(--color-on-primary)]"
-                >
-                  <ArrowDownToLine size={13} strokeWidth={1.75} />
-                </span>
-                <span className="text-[15px] font-semibold tracking-[-0.3px] text-[var(--color-ink)]">
-                  {SITE_CONFIG.name}
-                </span>
-              </div>
-              <p className="mt-3 text-[13px] leading-[1.55] text-[var(--color-body)]">
-                Local-first Rust download manager &amp; universal MV3 stream
-                companion.
-              </p>
-              <p className="mt-3 text-[12px] text-[var(--color-mute)]">
-                Latest: {release.version}
-              </p>
-            </div>
+    <div className="bg-[#0c0c0d] text-[#ededed]">
+      {/* Closing CTA band */}
+      <section className="mx-auto max-w-[820px] px-4 py-24 text-center sm:px-6 sm:py-32">
+        <h2 className="text-[40px] font-semibold leading-[1.04] tracking-[-0.045em] text-[#ededed] sm:text-[56px]">
+          Own your downloads.
+        </h2>
+        <p className="mx-auto mt-5 max-w-[480px] text-[17px] leading-[1.55] text-[#a1a1a1]">
+          Grab the standalone Windows binary from GitHub Releases or build the
+          Rust workspace yourself.
+        </p>
 
-            <div>
-              <p className="font-mono-tabular text-[12px] font-medium uppercase leading-4 text-[var(--color-mute)]">
-                Product
-              </p>
-              <ul className="mt-3 space-y-2 text-[14px] text-[var(--color-body)]">
-                <li>
-                  <a href="#features" className="hover:text-[var(--color-ink)]">
-                    Features
-                  </a>
-                </li>
-                <li>
-                  <a href="#companion" className="hover:text-[var(--color-ink)]">
-                    Browser Companion
-                  </a>
-                </li>
-                <li>
-                  <a href="#compare" className="hover:text-[var(--color-ink)]">
-                    Compare
-                  </a>
-                </li>
-                <li>
-                  <a href="#install" className="hover:text-[var(--color-ink)]">
-                    Extension Setup
-                  </a>
-                </li>
-              </ul>
-            </div>
+        <div className="mt-9 flex flex-col items-center justify-center gap-3 sm:flex-row">
+          <a
+            href={release.downloadUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="phier-press inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#ededed] px-7 text-[15px] font-medium text-[#0c0c0d] hover:opacity-90 sm:w-auto"
+          >
+            <ArrowDownToLine size={17} strokeWidth={1.75} aria-hidden="true" />
+            <span>Download for Windows</span>
+          </a>
 
-            <div>
-              <p className="font-mono-tabular text-[12px] font-medium uppercase leading-4 text-[var(--color-mute)]">
-                Resources
-              </p>
-              <ul className="mt-3 space-y-2 text-[14px] text-[var(--color-body)]">
-                <li>
-                  <a
-                    href={release.downloadUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-[var(--color-ink)]"
-                  >
-                    Windows Release
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={SITE_CONFIG.github.repoUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-[var(--color-ink)]"
-                  >
-                    Source Code
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={SITE_CONFIG.github.extensionSourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-[var(--color-ink)]"
-                  >
-                    MV3 Extension
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={SITE_CONFIG.github.issuesUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-[var(--color-ink)]"
-                  >
-                    Report an Issue
-                  </a>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          {/* Dedicated Geist "Support the Creator" Card */}
-          <div className="lg:col-span-6">
-            <div className="rounded-[12px] border border-[var(--color-hairline)] bg-[var(--color-canvas-elevated)] p-6 shadow-[var(--shadow-whisper)]">
-              <div className="flex items-center gap-3">
-                <span
-                  aria-hidden="true"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--color-hairline)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
-                >
-                  <Heart size={14} strokeWidth={1.75} />
-                </span>
-                <div>
-                  <p className="font-mono-tabular text-[12px] font-medium uppercase leading-4 text-[var(--color-mute)]">
-                    Support the Creator
-                  </p>
-                  <p className="mt-0.5 text-[14px] font-semibold tracking-[-0.24px] text-[var(--color-ink)]">
-                    Built independently by {SITE_CONFIG.creator.name} (
-                    <span className="font-normal text-[var(--color-body)]">
-                      @{SITE_CONFIG.creator.handle}
-                    </span>
-                    )
-                  </p>
-                </div>
-              </div>
-
-              <p className="mt-3 text-[13px] leading-[1.55] text-[var(--color-body)]">
-                {SITE_CONFIG.creator.supportNote}
-              </p>
-
-              {/* Flex-wrap layout prevents label truncation at all desktop & mobile widths */}
-              <div className="mt-4 flex flex-wrap gap-2">
-                {SITE_CONFIG.creator.supportLinks.map((link) => {
-                  const Icon = SUPPORT_ICONS[link.icon];
-                  const isPrimary = Boolean(link.primary);
-
-                  return (
-                    <a
-                      key={link.id}
-                      href={link.href}
-                      target="_blank"
-                      rel="noreferrer"
-                      className={`phier-press group inline-flex items-center justify-between gap-2 whitespace-nowrap rounded-[6px] border px-3.5 py-2 text-[13px] font-medium ${
-                        isPrimary
-                          ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-[var(--color-on-primary)] hover:opacity-90"
-                          : "border-[var(--color-hairline)] bg-[var(--color-canvas)] text-[var(--color-ink)] hover:bg-[var(--color-hairline-soft)]"
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Icon
-                          size={14}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                          className="shrink-0"
-                        />
-                        <span>{link.label}</span>
-                      </span>
-                      <ArrowUpRight
-                        size={13}
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                        className="shrink-0 opacity-70 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
-                      />
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          <a
+            href={SITE_CONFIG.github.repoUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="phier-press inline-flex h-12 w-full items-center justify-center gap-2 rounded-full border border-white/15 bg-transparent px-7 text-[15px] font-medium text-[#ededed] hover:bg-white/5 sm:w-auto"
+          >
+            <Github size={17} strokeWidth={1.75} aria-hidden="true" />
+            <span>Star on GitHub</span>
+          </a>
         </div>
 
-        <div className="mt-12 flex flex-col items-start justify-between gap-3 border-t border-[var(--color-hairline)] pt-6 text-[12px] text-[var(--color-body)] sm:flex-row sm:items-center">
-          <p>
-            © {new Date().getFullYear()} {SITE_CONFIG.name} · Crafted by{" "}
-            <a
-              href={SITE_CONFIG.creator.websiteUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="text-[var(--color-ink)] underline-offset-4 hover:underline"
+        <p className="mt-5 text-[13px] text-[#8f8f8f]">
+          {SITE_CONFIG.platforms.available} · {release.version} ·{" "}
+          {SITE_CONFIG.platforms.planned}
+        </p>
+      </section>
+
+      {/* Open Editorial Footer with full-width "Support the Creator" row */}
+      <footer className="border-t border-white/10">
+        <div className="mx-auto max-w-[1200px] px-4 py-14 sm:px-6">
+          <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
+            <div className="max-w-[540px]">
+              <p className="text-[16px] font-semibold tracking-[-0.02em] text-[#ededed]">
+                Support the Creator
+              </p>
+              <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a1a1a1]">
+                Built independently by{" "}
+                <span className="text-[#ededed]">{SITE_CONFIG.creator.name}</span>{" "}
+                (@{SITE_CONFIG.creator.handle}). Zero telemetry, zero ads, and
+                zero paywalls.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {SITE_CONFIG.creator.supportLinks.map((link) => {
+                const Icon = SUPPORT_ICONS[link.icon];
+                const isPrimary = Boolean(link.primary);
+
+                return (
+                  <a
+                    key={link.id}
+                    href={link.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={`phier-press group inline-flex items-center gap-2 whitespace-nowrap rounded-full border px-4 py-2 text-[13px] font-medium ${
+                      isPrimary
+                        ? "border-[#ededed] bg-[#ededed] text-[#0c0c0d] hover:opacity-90"
+                        : "border-white/15 bg-white/[0.03] text-[#ededed] hover:bg-white/10"
+                    }`}
+                  >
+                    <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{link.label}</span>
+                    <ArrowUpRight
+                      size={13}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                      className="opacity-70 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                    />
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="mt-12 flex flex-col items-start justify-between gap-4 border-t border-white/10 pt-8 text-[13px] text-[#8f8f8f] sm:flex-row sm:items-center">
+            <div className="flex items-center gap-2.5 text-[#ededed]">
+              <span
+                aria-hidden="true"
+                className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-[#ededed] text-[#0c0c0d]"
+              >
+                <ArrowDownToLine size={13} strokeWidth={1.75} />
+              </span>
+              <span className="font-semibold tracking-[-0.25px]">
+                {SITE_CONFIG.name}
+              </span>
+              <span className="text-[#8f8f8f]">
+                · © {new Date().getFullYear()} {SITE_CONFIG.creator.name}
+              </span>
+            </div>
+
+            <nav
+              aria-label="Footer links"
+              className="flex flex-wrap items-center gap-x-6 gap-y-2"
             >
-              {SITE_CONFIG.creator.name}
-            </a>
-            . Open source, local-first, non-DRM scope.
-          </p>
-          <p className="text-[var(--color-mute)]">
-            Rust · Tauri v2 · Geist Monochrome
-          </p>
+              <a href="#engine" className="hover:text-[#ededed]">
+                Engine
+              </a>
+              <a href="#companion" className="hover:text-[#ededed]">
+                Companion
+              </a>
+              <a href="#compare" className="hover:text-[#ededed]">
+                Compare
+              </a>
+              <a
+                href={SITE_CONFIG.github.repoUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-[#ededed]"
+              >
+                Source
+              </a>
+              <a
+                href={SITE_CONFIG.github.issuesUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-[#ededed]"
+              >
+                Issues
+              </a>
+            </nav>
+          </div>
         </div>
-      </div>
-    </footer>
+      </footer>
+    </div>
   );
 }
