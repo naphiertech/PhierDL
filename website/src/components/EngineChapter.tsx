@@ -31,7 +31,7 @@ const FEATURE_TILES = [
 
 export function EngineChapter() {
   return (
-    <section id="engine" className="bg-white py-24 sm:py-32">
+    <section id="engine" className="bg-white pb-24 pt-16 sm:pb-32 sm:pt-20">
       <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
         <div className="max-w-[560px]">
           <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--color-ink)] sm:text-[48px]">

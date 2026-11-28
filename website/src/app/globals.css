@@ -83,6 +83,57 @@ body {
   display: none;
 }
 
+@keyframes phier-marquee-right {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+@keyframes phier-marquee-left {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.phier-marquee-right {
+  animation: phier-marquee-right 34s linear infinite;
+}
+
+.phier-marquee-left {
+  animation: phier-marquee-left 36s linear infinite;
+}
+
+.phier-marquee-mask {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 8%,
+    black 92%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 8%,
+    black 92%,
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phier-marquee-right,
+  .phier-marquee-left {
+    animation: none;
+    transform: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .phier-press,
   .phier-press:active {

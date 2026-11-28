@@ -4,6 +4,7 @@ import { EngineChapter } from "@/components/EngineChapter";
 import { Footer } from "@/components/Footer";
 import { Hero } from "@/components/Hero";
 import { Navbar } from "@/components/Navbar";
+import { StackMarquee } from "@/components/StackMarquee";
 import type { ReleaseInfo } from "@/lib/releases";
 
 interface LandingPageViewProps {
@@ -16,6 +17,7 @@ export function LandingPageView({ release }: LandingPageViewProps) {
       <Navbar release={release} />
       <main>
         <Hero release={release} />
+        <StackMarquee />
         <EngineChapter />
         <CompanionSection />
         <ComparisonSection />

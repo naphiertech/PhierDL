@@ -209,4 +209,34 @@ describe("LandingPageView", () => {
     unmountAnimated();
     expect(animated.caf).toHaveBeenCalledWith(42);
   });
+
+  it("reveals the interactive Rust engine popover on hover/focus and renders the dual-row tech stack marquee", async () => {
+    stubBrowserApis(true);
+    const user = userEvent.setup();
+
+    render(<LandingPageView release={TEST_RELEASE} />);
+
+    // Dual-row tech stack marquee exposes real PhierDL languages & packages (each with 1 seamless aria-hidden duplicate)
+    const stackSection = screen.getByRole("region", {
+      name: /technologies and packages powering phierdl/i,
+    });
+    for (const label of ["Tokio", "Tauri v2", "rusqlite", "yt-dlp", "FFmpeg"]) {
+      expect(within(stackSection).getAllByText(label)).toHaveLength(2);
+    }
+
+    // Interactive "Rust" word in the hero headline reveals engine specs on hover and closes on Escape
+    const rustButton = screen.getByRole("button", { name: /^rust$/i });
+    expect(rustButton).toHaveAttribute("aria-expanded", "false");
+
+    await user.hover(rustButton);
+    expect(rustButton).toHaveAttribute("aria-expanded", "true");
+    const tooltip = screen.getByRole("tooltip");
+    expect(within(tooltip).getByText(/Rust Edition 2024/i)).toBeInTheDocument();
+    expect(
+      within(tooltip).getByText(/#!\[forbid\(unsafe_code\)\]/i),
+    ).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(rustButton).toHaveAttribute("aria-expanded", "false");
+  });
 });

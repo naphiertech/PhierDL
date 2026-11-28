@@ -2,6 +2,7 @@ import { ArrowDownToLine, ArrowRight } from "lucide-react";
 
 import { AsciiHeroCanvas } from "@/components/AsciiHeroCanvas";
 import { LaptopPreview } from "@/components/laptop-preview";
+import { RustHighlight } from "@/components/RustHighlight";
 import { SITE_CONFIG } from "@/config/site";
 import type { ReleaseInfo } from "@/lib/releases";
 
@@ -11,12 +12,12 @@ interface HeroProps {
 
 export function Hero({ release }: HeroProps) {
   return (
-    <section className="relative overflow-hidden bg-white pb-24 pt-20 sm:pb-32 sm:pt-28">
+    <section className="relative overflow-hidden bg-white pb-14 pt-20 sm:pb-20 sm:pt-28">
       <AsciiHeroCanvas />
 
       <div className="relative z-10 mx-auto max-w-[1200px] px-4 text-center sm:px-6">
         <h1 className="mx-auto max-w-[820px] text-[44px] font-semibold leading-[1.02] tracking-[-0.045em] text-[var(--color-ink)] sm:text-[64px] lg:text-[72px]">
-          Downloads, built in Rust.
+          Downloads, built in <RustHighlight />.
         </h1>
 
         <p className="mx-auto mt-5 max-w-[500px] text-[17px] leading-[1.5] text-[var(--color-body)] sm:text-[18px]">

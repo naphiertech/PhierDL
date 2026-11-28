@@ -12,8 +12,10 @@ Deliver a serene, visual-first light monochrome Next.js (App Router) landing pag
 
 1. **Minimal Nav & Monochrome ASCII Hero + Soft Pearl UI Showcase**:
    - Plain navigation bar with wordmark, 3 links (`Engine`, `Companion`, `Compare`), `GitHub`, and one `Download` action.
-   - Bold 2-line max Geist Sans display headline (`Downloads, built in Rust.`), one concise line, `Download for Windows` + `View on GitHub` pill CTAs, and honest Windows-first / planned macOS & Linux metadata over a crisp 60fps monochrome HTML5 `<canvas>` ASCII-dithered field (`prefers-reduced-motion` safe).
+   - Bold 2-line max Geist Sans display headline (`Downloads, built in Rust.`) where the word **`Rust`** is interactive on hover, keyboard focus, and tap—illuminating in machined copper (`#ce422b`) and revealing a floating Geist engine-spec popover (`Rust Edition 2024`, `#![forbid(unsafe_code)]`, `tokio + reqwest`, `Tauri v2 + rusqlite`).
+   - One concise line, `Download for Windows` + `View on GitHub` pill CTAs, and honest Windows-first / planned macOS & Linux metadata over a crisp 60fps monochrome HTML5 `<canvas>` ASCII-dithered field (`prefers-reduced-motion` safe).
    - Soft pearl gallery frame cradling the live, interactive mini-replica of the PhierDL desktop UI (deep module under `laptop-preview/`: sidebar filters, search, pause/resume, honest `~` HLS size & `seg 48/142` Inspector telemetry, mobile Inspector summary, and inner light/dark chrome toggle).
+   - **Dual-Row Opposite-Direction Tech Stack Marquee (`StackMarquee`)**: Bridges the hero UI showcase and the 2×2 feature grid with verified PhierDL languages and packages (`Rust`, `Tokio`, `Tauri v2`, `Reqwest`, `Axum`, `rusqlite`, `SHA-256` moving smoothly to the right on row 1; `TypeScript`, `React 19`, `Tailwind v4`, `Vite`, `Manifest V3`, `yt-dlp`, `FFmpeg`, `Vitest` moving smoothly to the left on row 2), pausing on hover and collapsing to a static wrapped layout under `prefers-reduced-motion`.
 2. **2×2 Monochrome Studio Illustration Grid (`EngineChapter`)**:
    - Four bespoke monochrome 3D studio renders (`Parallel Rust Engine`, `Universal Stream Sniffer`, `Demuxed Audio Preserved`, `100% Local & Private`) paired with single-line 6–8 word captions so visitors grasp PhierDL visually in seconds.
 3. **Browser Companion Visual Split (`CompanionSection`)**:
