@@ -17,6 +17,7 @@ import type {
   ClipboardUrlEvent,
   DownloadRecord,
   EngineEvent,
+  NotificationClickEvent,
   QueueRecord,
 } from "./types/download";
 
@@ -61,9 +62,13 @@ const mocks = vi.hoisted(() => ({
   subscribeEngineEvents: vi.fn(),
   subscribeClipboardUrls: vi.fn(),
   subscribeBrowserHandoffs: vi.fn(),
+  subscribeNotificationClicks: vi.fn(),
   emit: null as ((event: EngineEvent) => void) | null,
   emitClipboard: null as ((event: ClipboardUrlEvent) => void) | null,
   emitHandoff: null as ((event: BrowserHandoffEvent) => void) | null,
+  emitNotificationClick: null as
+    | ((event: NotificationClickEvent) => void)
+    | null,
 }));
 
 vi.mock("./lib/ipc", async (importOriginal) => {
@@ -110,6 +115,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     subscribeEngineEvents: mocks.subscribeEngineEvents,
     subscribeClipboardUrls: mocks.subscribeClipboardUrls,
     subscribeBrowserHandoffs: mocks.subscribeBrowserHandoffs,
+    subscribeNotificationClicks: mocks.subscribeNotificationClicks,
   };
 });
 
@@ -225,6 +231,7 @@ describe("PhierDL App", () => {
     mocks.emit = null;
     mocks.emitClipboard = null;
     mocks.emitHandoff = null;
+    mocks.emitNotificationClick = null;
     mocks.listDownloads.mockResolvedValue([]);
     mocks.queryDownloads.mockResolvedValue(undefined);
     mocks.getDefaultDownloadDir.mockResolvedValue("C:/Downloads");
@@ -340,6 +347,14 @@ describe("PhierDL App", () => {
         mocks.emitHandoff = handler;
         return () => {
           mocks.emitHandoff = null;
+        };
+      },
+    );
+    mocks.subscribeNotificationClicks.mockImplementation(
+      async (handler: (event: NotificationClickEvent) => void) => {
+        mocks.emitNotificationClick = handler;
+        return () => {
+          mocks.emitNotificationClick = null;
         };
       },
     );
@@ -1648,5 +1663,86 @@ describe("PhierDL App", () => {
     await waitFor(() => {
       expect(screen.queryByText(/1 selected/i)).not.toBeInTheDocument();
     });
+  });
+
+  it("shows Geist action toasts on Copy URL and focuses/highlights rows on desktop notification clicks", async () => {
+    const user = userEvent.setup();
+    const completedClip = makeRecord({
+      id: "dl-toast-1",
+      filename: "reel-finish.mp4",
+      kind: "media",
+      status: "completed",
+      finalPath: "C:/Downloads/PhierDL/Video/reel-finish.mp4",
+      fileMissing: false,
+      categoryId: "video",
+    });
+    const overnightQueue: QueueRecord = {
+      id: "q-overnight",
+      name: "Overnight",
+      maxConcurrent: 2,
+      scheduleEnabled: false,
+      scheduleStartTime: null,
+      scheduleStopTime: null,
+      scheduleDaysMask: 0,
+      isDefault: false,
+      createdAt: "2026-11-28T00:00:00Z",
+    };
+    mocks.listDownloads.mockResolvedValue([completedClip]);
+    mocks.listQueues.mockResolvedValue([...DEFAULT_QUEUES, overnightQueue]);
+
+    render(<App />);
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("reel-finish.mp4")).toBeInTheDocument();
+
+    // Clicking Copy URL shows a quiet toast and supports manual dismissal.
+    await user.click(
+      screen.getByRole("button", { name: /copy url for reel-finish\.mp4/i }),
+    );
+    const toastRegion = await screen.findByRole("region", {
+      name: /notifications/i,
+    });
+    expect(
+      within(toastRegion).getByText(/url copied to clipboard/i),
+    ).toBeInTheDocument();
+    await user.click(
+      within(toastRegion).getByRole("button", {
+        name: /dismiss notification/i,
+      }),
+    );
+    expect(
+      screen.queryByText(/url copied to clipboard/i),
+    ).not.toBeInTheDocument();
+
+    // Navigate away into Settings, then simulate clicking a Windows "Download complete" notification.
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    expect(
+      await screen.findByRole("heading", { name: /^settings$/i }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      mocks.emitNotificationClick?.({
+        downloadId: "dl-toast-1",
+        queueId: null,
+      });
+    });
+
+    // Leaves Settings, opens Inspector for the download, and applies highlight animation to its row.
+    const inspector = await screen.findByLabelText("Download inspector");
+    expect(within(inspector).getByText("reel-finish.mp4")).toBeInTheDocument();
+    const list = within(main).getByRole("listbox", { name: /^downloads$/i });
+    const row = within(list).getByRole("option");
+    expect(row).toHaveAttribute("data-highlighted", "true");
+    expect(row.className).toContain("phier-row-highlight");
+
+    // Clicking a "Queue completed" desktop notification switches directly to that queue view.
+    act(() => {
+      mocks.emitNotificationClick?.({
+        downloadId: null,
+        queueId: "q-overnight",
+      });
+    });
+    expect(
+      await screen.findByRole("heading", { name: /overnight queue/i }),
+    ).toBeInTheDocument();
   });
 });

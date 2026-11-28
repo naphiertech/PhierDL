@@ -28,6 +28,8 @@ interface DownloadListProps {
   downloads: DownloadRecord[];
   selectedId: string | null;
   checkedIds: ReadonlySet<string>;
+  highlightedId?: string | null;
+  highlightSeq?: number;
   focusSelectedSeq?: number;
   canReorderQueue: boolean;
   onSelect: (id: string) => void;
@@ -71,6 +73,8 @@ export function DownloadList({
   downloads,
   selectedId,
   checkedIds,
+  highlightedId = null,
+  highlightSeq = 0,
   focusSelectedSeq = 0,
   canReorderQueue,
   onSelect,
@@ -98,6 +102,14 @@ export function DownloadList({
       }
     }
   }, [focusSelectedSeq, selectedId]);
+
+  useEffect(() => {
+    if (highlightSeq === 0 || !highlightedId) return;
+    const el = rowRefs.current.get(highlightedId);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [highlightSeq, highlightedId]);
 
   if (downloads.length === 0) {
     return (
@@ -151,6 +163,7 @@ export function DownloadList({
               item.status === "queued";
             const isSelected = selectedId === item.id;
             const isChecked = checkedIds.has(item.id);
+            const isHighlighted = highlightedId === item.id;
             const canPause =
               item.status === "downloading" ||
               item.status === "probing" ||
@@ -172,6 +185,7 @@ export function DownloadList({
                 }}
                 role="option"
                 aria-selected={isSelected}
+                data-highlighted={isHighlighted ? "true" : undefined}
                 tabIndex={isSelected || (selectedId === null && idx === 0) ? 0 : -1}
                 onClick={() => onSelect(item.id)}
                 onKeyDown={(e) => {
@@ -181,11 +195,13 @@ export function DownloadList({
                   }
                 }}
                 className={`cursor-pointer border-l-2 px-3 py-3 transition-colors @[600px]:px-4 ${
-                  isSelected
-                    ? "border-l-[var(--color-accent)] bg-[var(--color-canvas)]"
-                    : isChecked
-                      ? "border-l-[var(--color-ink)] bg-[var(--color-canvas)]"
-                      : "border-l-transparent hover:bg-[var(--color-canvas)]"
+                  isHighlighted
+                    ? "phier-row-highlight border-l-[var(--color-accent)] bg-[var(--color-canvas)]"
+                    : isSelected
+                      ? "border-l-[var(--color-accent)] bg-[var(--color-canvas)]"
+                      : isChecked
+                        ? "border-l-[var(--color-ink)] bg-[var(--color-canvas)]"
+                        : "border-l-transparent hover:bg-[var(--color-canvas)]"
                 }`}
               >
                 <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 @[780px]:grid-cols-[auto_minmax(200px,1fr)_auto_auto] @[780px]:items-center @[780px]:gap-x-4">

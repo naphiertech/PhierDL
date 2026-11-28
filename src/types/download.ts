@@ -112,6 +112,11 @@ export interface ClipboardUrlEvent {
   url: string;
 }
 
+export interface NotificationClickEvent {
+  downloadId: string | null;
+  queueId: string | null;
+}
+
 export interface BrowserHandoffEvent {
   url: string;
   filename: string | null;

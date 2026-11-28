@@ -124,6 +124,36 @@
   }
 }
 
+@keyframes phier-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes phier-row-highlight {
+  0% {
+    background-color: var(--color-inset);
+    box-shadow: inset 3px 0 0 0 var(--color-accent);
+  }
+  28% {
+    background-color: var(--color-canvas);
+    box-shadow: inset 3px 0 0 0 var(--color-accent);
+  }
+  56% {
+    background-color: var(--color-inset);
+    box-shadow: inset 3px 0 0 0 var(--color-accent);
+  }
+  100% {
+    background-color: var(--color-canvas);
+    box-shadow: inset 0 0 0 0 transparent;
+  }
+}
+
 .phier-backdrop-enter {
   animation: phier-backdrop-in var(--duration-quick) var(--ease-out-smooth) both;
 }
@@ -143,6 +173,14 @@
 
 .phier-banner-enter {
   animation: phier-banner-in 180ms var(--ease-out-smooth) both;
+}
+
+.phier-toast-enter {
+  animation: phier-toast-in 180ms var(--ease-out-smooth) both;
+}
+
+.phier-row-highlight {
+  animation: phier-row-highlight 1400ms var(--ease-out-smooth) both;
 }
 
 .phier-press {

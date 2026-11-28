@@ -25,6 +25,11 @@ import {
   type ActiveNav,
   type StatusFilter,
 } from "./components/Sidebar";
+import {
+  ToastViewport,
+  type ToastItem,
+  type ToastTone,
+} from "./components/ToastViewport";
 import { Toolbar } from "./components/Toolbar";
 import { computePercent } from "./lib/format";
 import {
@@ -64,6 +69,7 @@ import {
   subscribeBrowserHandoffs,
   subscribeClipboardUrls,
   subscribeEngineEvents,
+  subscribeNotificationClicks,
   testNotificationSound,
   updateCategory,
   updateQueue,
@@ -301,6 +307,49 @@ export default function App() {
   const lastCheckedIdRef = useRef<string | null>(null);
   const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeqRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [highlightSeq, setHighlightSeq] = useState(0);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (message: string, tone: ToastTone = "success") => {
+      const id = ++toastSeqRef.current;
+      setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
+      const timer = setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 2600);
+      toastTimersRef.current.set(id, timer);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const seenClipboardUrlsRef = useRef<Set<string>>(new Set());
@@ -311,6 +360,42 @@ export default function App() {
     let unlisten: (() => void) | null = null;
     let unlistenClipboard: (() => void) | null = null;
     let unlistenHandoff: (() => void) | null = null;
+    let unlistenNotification: (() => void) | null = null;
+
+    void subscribeNotificationClicks((payload) => {
+      if (!active) return;
+      if (payload.downloadId) {
+        setSearchQuery("");
+        setKindFilter("all");
+        setSecondaryStatus("all");
+        setActiveNav({ kind: "status", status: "all" });
+        setSelectedId(payload.downloadId);
+        setHighlightedId(payload.downloadId);
+        setHighlightSeq((n) => n + 1);
+        if (highlightTimerRef.current) {
+          clearTimeout(highlightTimerRef.current);
+        }
+        highlightTimerRef.current = setTimeout(() => {
+          setHighlightedId(null);
+          highlightTimerRef.current = null;
+        }, 1500);
+        return;
+      }
+      if (payload.queueId) {
+        setSearchQuery("");
+        setKindFilter("all");
+        setSecondaryStatus("all");
+        setActiveNav({ kind: "queue", queueId: payload.queueId });
+      }
+    })
+      .then((fn) => {
+        if (active) {
+          unlistenNotification = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
 
     void subscribeBrowserHandoffs((payload) => {
       if (!active) return;
@@ -454,6 +539,7 @@ export default function App() {
       unlisten?.();
       unlistenClipboard?.();
       unlistenHandoff?.();
+      unlistenNotification?.();
     };
   }, []);
 
@@ -883,8 +969,10 @@ export default function App() {
         event.preventDefault();
         if (activeNav.kind === "settings") {
           setActiveNav({ kind: "status", status: "all" });
+          requestAnimationFrame(() => searchInputRef.current?.focus());
+        } else {
+          searchInputRef.current?.focus();
         }
-        requestAnimationFrame(() => searchInputRef.current?.focus());
         return;
       }
 
@@ -1020,6 +1108,10 @@ export default function App() {
         next.delete(targetId);
         return next;
       });
+      pushToast(
+        deleteFile ? "Download and file removed" : "Download removed",
+        "success",
+      );
       return;
     }
 
@@ -1045,6 +1137,9 @@ export default function App() {
         for (const id of removedIds) next.delete(id);
         return next;
       });
+      if (firstError === null) {
+        pushToast(`Removed ${removedIds.size} downloads`, "success");
+      }
     }
 
     if (firstError !== null) {
@@ -1080,6 +1175,10 @@ export default function App() {
       if (removedIds.size > 0) {
         setDownloads((prev) => prev.filter((d) => !removedIds.has(d.id)));
         setSelectedId((curr) => (curr && removedIds.has(curr) ? null : curr));
+        pushToast(
+          `Cleared ${removedIds.size} completed ${removedIds.size === 1 ? "download" : "downloads"}`,
+          "success",
+        );
       }
       setActionError(firstError);
     } finally {
@@ -1118,6 +1217,12 @@ export default function App() {
   ) {
     const updated = await setDownloadSpeedLimit(id, limitBps);
     setDownloads((prev) => upsertDownload(prev, updated));
+    pushToast(
+      limitBps && limitBps > 0
+        ? `Speed limit set to ${Math.round(limitBps / 1024)} KB/s`
+        : "Speed limit cleared",
+      "success",
+    );
   }
 
   async function handleMoveToQueue(id: string, queueId: string) {
@@ -1163,11 +1268,24 @@ export default function App() {
   ) {
     const updated = await verifyDownloadChecksum(id, algo, expectedHex);
     setDownloads((prev) => upsertDownload(prev, updated));
+    if (updated.checksumStatus === "verified") {
+      pushToast("Checksum verified", "success");
+    } else if (updated.checksumStatus === "mismatch") {
+      pushToast("Checksum mismatch", "error");
+    } else if (updated.computedChecksumHex) {
+      pushToast("Checksum computed", "info");
+    }
   }
 
   async function handleUpdateGlobalLimit(enabled: boolean, limitBps: number) {
     const updated = await setGlobalSpeedLimit(enabled, limitBps);
     setGlobalLimit(updated);
+    pushToast(
+      updated.enabled && updated.limitBps > 0
+        ? `Global limit: ${Math.round(updated.limitBps / 1024)} KB/s`
+        : "Global speed limit unlimited",
+      "info",
+    );
   }
 
   async function handleSaveSettings(next: AppSettings) {
@@ -1178,6 +1296,7 @@ export default function App() {
   async function handleRegenerateToken() {
     const saved = await regenerateLoopbackToken();
     setSettings(saved);
+    pushToast("Pairing token regenerated", "success");
   }
 
   async function handleRefreshMediaTools() {
@@ -1190,6 +1309,10 @@ export default function App() {
   ): Promise<MediaToolsStatus> {
     const status = await installMediaTool(tool);
     setMediaTools(status);
+    pushToast(
+      tool === "yt_dlp" ? "yt-dlp installed" : "ffmpeg installed",
+      "success",
+    );
     return status;
   }
 
@@ -1221,17 +1344,20 @@ export default function App() {
   async function handleSaveCategory(id: string, req: UpdateCategoryRequest) {
     const updated = await updateCategory(id, req);
     setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    pushToast(`${updated.name} category saved`, "success");
   }
 
   async function handleCreateQueue(req: CreateQueueRequest) {
     const created = await createQueue(req);
     setQueues((prev) => upsertQueue(prev, created));
     setActiveNav({ kind: "queue", queueId: created.id });
+    pushToast(`Queue "${created.name}" created`, "success");
   }
 
   async function handleUpdateQueue(id: string, req: UpdateQueueRequest) {
     const updated = await updateQueue(id, req);
     setQueues((prev) => upsertQueue(prev, updated));
+    pushToast(`Queue "${updated.name}" updated`, "success");
   }
 
   async function handleDeleteQueue(id: string) {
@@ -1243,6 +1369,7 @@ export default function App() {
     if (activeNav.kind === "queue" && activeNav.queueId === id) {
       setActiveNav({ kind: "status", status: "all" });
     }
+    pushToast("Queue deleted", "success");
   }
 
   async function handleOpenFile(path: string) {
@@ -1272,6 +1399,7 @@ export default function App() {
   async function handleCopyUrl(url: string) {
     try {
       await navigator.clipboard.writeText(url);
+      pushToast("URL copied to clipboard", "success");
     } catch {
       // Clipboard API unavailable in headless test env.
     }
@@ -1484,6 +1612,7 @@ export default function App() {
               onInstallMediaTool={handleInstallMediaTool}
               onSaveCategory={handleSaveCategory}
               onPickFolder={pickFolder}
+              onNotify={pushToast}
             />
           ) : (
             <>
@@ -1506,6 +1635,8 @@ export default function App() {
                 downloads={filteredDownloads}
                 selectedId={selectedId}
                 checkedIds={checkedIds}
+                highlightedId={highlightedId}
+                highlightSeq={highlightSeq}
                 focusSelectedSeq={focusSelectedSeq}
                 canReorderQueue={
                   activeNav.kind === "queue" && sortKey === "default"
@@ -1608,6 +1739,8 @@ export default function App() {
       {shortcutsOpen ? (
         <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />
       ) : null}
+
+      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
 
       {dragUrlActive ? (
         <div

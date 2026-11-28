@@ -41,6 +41,7 @@ interface SettingsViewProps {
   onInstallMediaTool: (tool: MediaToolKind) => Promise<MediaToolsStatus>;
   onSaveCategory: (id: string, req: UpdateCategoryRequest) => Promise<void>;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
+  onNotify?: (message: string, tone?: "success" | "info" | "error") => void;
 }
 
 const INPUT_CLASS =
@@ -60,6 +61,7 @@ export function SettingsView({
   onInstallMediaTool,
   onSaveCategory,
   onPickFolder,
+  onNotify,
 }: SettingsViewProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [customHex, setCustomHex] = useState(
@@ -117,6 +119,7 @@ export function SettingsView({
       await onSaveSettings(next);
       setDraft(next);
       setSaveMessage("Saved");
+      onNotify?.("Preferences saved", "success");
     } catch (err) {
       setGeneralError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -233,6 +236,7 @@ export function SettingsView({
     try {
       await onSaveSettings({ ...settings, loopbackPort: parsed });
       setBridgeMessage("Saved");
+      onNotify?.("Loopback port saved", "success");
     } catch (err) {
       setBridgeError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -245,6 +249,7 @@ export function SettingsView({
     try {
       await navigator.clipboard.writeText(settings.loopbackAuthToken);
       setTokenCopied(true);
+      onNotify?.("Pairing token copied", "success");
     } catch {
       setTokenCopied(false);
     }

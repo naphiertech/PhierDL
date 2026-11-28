@@ -18,6 +18,7 @@ import type {
   MediaProbeResult,
   MediaToolKind,
   MediaToolsStatus,
+  NotificationClickEvent,
   QueueRecord,
   RefreshLinkRequest,
   UpdateCategoryRequest,
@@ -27,6 +28,7 @@ import type {
 export const ENGINE_EVENT_CHANNEL = "phierdl://event";
 export const CLIPBOARD_URL_CHANNEL = "phierdl://clipboard-url";
 export const BROWSER_HANDOFF_CHANNEL = "phierdl://browser-handoff";
+export const NOTIFICATION_CLICK_CHANNEL = "phierdl://notification-click";
 
 export function parseDuplicateError(err: unknown): DuplicateConflict | null {
   const msg = err instanceof Error ? err.message : String(err);
@@ -269,6 +271,14 @@ export async function subscribeBrowserHandoffs(
   handler: (event: BrowserHandoffEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<BrowserHandoffEvent>(BROWSER_HANDOFF_CHANNEL, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function subscribeNotificationClicks(
+  handler: (event: NotificationClickEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<NotificationClickEvent>(NOTIFICATION_CLICK_CHANNEL, (event) => {
     handler(event.payload);
   });
 }

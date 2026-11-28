@@ -45,6 +45,104 @@ struct ClipboardUrlPayload {
     url: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotificationClickPayload {
+    download_id: Option<String>,
+    queue_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotificationTarget {
+    Download {
+        id: String,
+        reveal_path: Option<String>,
+    },
+    Queue {
+        id: String,
+    },
+}
+
+impl NotificationTarget {
+    fn to_click_payload(&self) -> NotificationClickPayload {
+        match self {
+            Self::Download { id, .. } => NotificationClickPayload {
+                download_id: Some(id.clone()),
+                queue_id: None,
+            },
+            Self::Queue { id } => NotificationClickPayload {
+                download_id: None,
+                queue_id: Some(id.clone()),
+            },
+        }
+    }
+}
+
+struct DesktopNotificationSpec {
+    title: String,
+    body: String,
+    target: NotificationTarget,
+}
+
+fn build_desktop_notification(
+    settings: &AppSettings,
+    event: &EngineEvent,
+) -> Option<DesktopNotificationSpec> {
+    match event {
+        EngineEvent::Completed { download } if settings.notify_on_complete => {
+            Some(DesktopNotificationSpec {
+                title: "Download complete".to_string(),
+                body: download.filename.clone(),
+                target: NotificationTarget::Download {
+                    id: download.id.clone(),
+                    reveal_path: download.final_path.clone(),
+                },
+            })
+        }
+        EngineEvent::StatusChanged {
+            status: DownloadStatus::Failed,
+            download,
+            error_message,
+            ..
+        } if settings.notify_on_failure => Some(DesktopNotificationSpec {
+            title: "Download failed".to_string(),
+            body: match error_message.as_deref() {
+                Some(reason) if !reason.trim().is_empty() => {
+                    format!("{}: {}", download.filename, reason)
+                }
+                _ => download.filename.clone(),
+            },
+            target: NotificationTarget::Download {
+                id: download.id.clone(),
+                reveal_path: None,
+            },
+        }),
+        EngineEvent::StatusChanged {
+            status: DownloadStatus::NeedsRefresh,
+            download,
+            ..
+        } if settings.notify_on_needs_refresh => Some(DesktopNotificationSpec {
+            title: "Download link expired".to_string(),
+            body: format!("Refresh the link to resume {}", download.filename),
+            target: NotificationTarget::Download {
+                id: download.id.clone(),
+                reveal_path: None,
+            },
+        }),
+        EngineEvent::QueueCompleted {
+            queue_id,
+            queue_name,
+        } if settings.notify_on_queue_complete => Some(DesktopNotificationSpec {
+            title: "Queue completed".to_string(),
+            body: format!("All downloads in {queue_name} have finished"),
+            target: NotificationTarget::Queue {
+                id: queue_id.clone(),
+            },
+        }),
+        _ => None,
+    }
+}
+
 struct AppState {
     engine: Arc<DownloadEngine>,
     bridge: Arc<BridgeController>,
@@ -579,56 +677,58 @@ fn dispatch_desktop_notification(
         sound::play_chime_async(data_dir.to_path_buf(), chime);
     }
 
-    let payload = match event {
-        EngineEvent::Completed { download } if settings.notify_on_complete => Some((
-            "Download complete".to_string(),
-            download.filename.clone(),
-        )),
-        EngineEvent::StatusChanged {
-            status: DownloadStatus::Failed,
-            download,
-            error_message,
-            ..
-        } if settings.notify_on_failure => Some((
-            "Download failed".to_string(),
-            match error_message.as_deref() {
-                Some(reason) if !reason.trim().is_empty() => {
-                    format!("{}: {}", download.filename, reason)
-                }
-                _ => download.filename.clone(),
-            },
-        )),
-        EngineEvent::StatusChanged {
-            status: DownloadStatus::NeedsRefresh,
-            download,
-            ..
-        } if settings.notify_on_needs_refresh => Some((
-            "Download link expired".to_string(),
-            format!("Refresh the link to resume {}", download.filename),
-        )),
-        EngineEvent::QueueCompleted { queue_name, .. } if settings.notify_on_queue_complete => {
-            Some((
-                "Queue completed".to_string(),
-                format!("All downloads in {queue_name} have finished"),
-            ))
-        }
-        _ => None,
-    };
-
-    if let Some((title, body)) = payload {
+    if let Some(spec) = build_desktop_notification(settings, event) {
         #[cfg(target_os = "windows")]
         {
-            let _ = app;
+            let app_clone = app.clone();
             drop(tokio::task::spawn_blocking(move || {
                 // Explicitly target our registered HKCU AUMID (`dev.phierdl.app`) so standalone
                 // portable runs show PhierDL + the PhierDL icon rather than Windows PowerShell,
                 // and keep the toast silent so only PhierDL's built-in Rust chime plays when enabled.
-                if let Err(err) = tauri_winrt_notification::Toast::new(aumid::APP_USER_MODEL_ID)
-                    .title(&title)
-                    .text1(&body)
-                    .sound(None)
-                    .show()
-                {
+                let mut toast = tauri_winrt_notification::Toast::new(aumid::APP_USER_MODEL_ID)
+                    .title(&spec.title)
+                    .text1(&spec.body)
+                    .sound(None);
+
+                if matches!(
+                    spec.target,
+                    NotificationTarget::Download {
+                        reveal_path: Some(_),
+                        ..
+                    }
+                ) {
+                    toast = toast.add_button("Open folder", "reveal");
+                }
+
+                let target = spec.target;
+                toast = toast.on_activated(move |action| {
+                    if action.as_deref() == Some("reveal")
+                        && let NotificationTarget::Download {
+                            reveal_path: Some(ref path),
+                            ..
+                        } = target
+                        && Path::new(path).exists()
+                    {
+                        if let Err(err) = app_clone.opener().reveal_item_in_dir(path) {
+                            warn!("failed to reveal downloaded file from notification: {err}");
+                        }
+                        return Ok(());
+                    }
+
+                    let payload = target.to_click_payload();
+                    if let Err(err) = app_clone.emit("phierdl://notification-click", &payload) {
+                        warn!("failed to emit notification click event: {err}");
+                    }
+                    let win_app = app_clone.clone();
+                    if let Err(err) = app_clone.run_on_main_thread(move || {
+                        show_main_window(&win_app);
+                    }) {
+                        warn!("failed to focus window on notification click: {err}");
+                    }
+                    Ok(())
+                });
+
+                if let Err(err) = toast.show() {
                     warn!("failed to show Windows toast notification: {err}");
                 }
             }));
@@ -641,8 +741,8 @@ fn dispatch_desktop_notification(
                 if let Err(err) = app_clone
                     .notification()
                     .builder()
-                    .title(title)
-                    .body(body)
+                    .title(spec.title)
+                    .body(spec.body)
                     .show()
                 {
                     warn!("failed to show desktop notification: {err}");
@@ -858,5 +958,96 @@ pub fn run() {
             });
         }
         Err(err) => error!("failed to build PhierDL desktop app: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use phierdl_engine::{ChecksumStatus, DownloadKind};
+
+    fn sample_record(id: &str, final_path: Option<&str>) -> DownloadRecord {
+        DownloadRecord {
+            id: id.to_string(),
+            url: "https://example.com/clip.mp4".to_string(),
+            final_url: None,
+            filename: "clip.mp4".to_string(),
+            destination_dir: "C:/Downloads/PhierDL/Video".to_string(),
+            temp_path: None,
+            final_path: final_path.map(ToOwned::to_owned),
+            total_bytes: Some(1024),
+            downloaded_bytes: 1024,
+            speed_bps: 0,
+            eta_seconds: Some(0),
+            status: DownloadStatus::Completed,
+            error_message: None,
+            etag: None,
+            last_modified: None,
+            accepts_ranges: true,
+            queue_id: "default".to_string(),
+            queue_position: 0,
+            category_id: Some("video".to_string()),
+            max_connections: 8,
+            speed_limit_bps: None,
+            headers: BTreeMap::new(),
+            expected_checksum_algo: None,
+            expected_checksum_hex: None,
+            computed_checksum_algo: None,
+            computed_checksum_hex: None,
+            checksum_status: ChecksumStatus::Unverified,
+            retry_count: 0,
+            segments: Vec::new(),
+            file_missing: false,
+            kind: DownloadKind::Media,
+            media_format: None,
+            media_format_label: None,
+            media_playlist: false,
+            created_at: "2026-11-28T00:00:00Z".to_string(),
+            updated_at: "2026-11-28T00:00:00Z".to_string(),
+            completed_at: Some("2026-11-28T00:00:05Z".to_string()),
+        }
+    }
+
+    #[test]
+    fn builds_click_targets_for_completed_failed_and_queue_notifications() {
+        let settings = AppSettings::default_with_dir(Path::new("C:/Downloads/PhierDL"));
+
+        let completed = build_desktop_notification(
+            &settings,
+            &EngineEvent::Completed {
+                download: sample_record("dl-9", Some("C:/Downloads/PhierDL/Video/clip.mp4")),
+            },
+        )
+        .unwrap_or_else(|| panic!("expected completed notification"));
+        assert_eq!(
+            completed.target,
+            NotificationTarget::Download {
+                id: "dl-9".to_string(),
+                reveal_path: Some("C:/Downloads/PhierDL/Video/clip.mp4".to_string()),
+            }
+        );
+        assert_eq!(
+            completed.target.to_click_payload(),
+            NotificationClickPayload {
+                download_id: Some("dl-9".to_string()),
+                queue_id: None,
+            }
+        );
+
+        let queue_done = build_desktop_notification(
+            &settings,
+            &EngineEvent::QueueCompleted {
+                queue_id: "q-night".to_string(),
+                queue_name: "Overnight".to_string(),
+            },
+        )
+        .unwrap_or_else(|| panic!("expected queue notification"));
+        assert_eq!(
+            queue_done.target.to_click_payload(),
+            NotificationClickPayload {
+                download_id: None,
+                queue_id: Some("q-night".to_string()),
+            }
+        );
     }
 }
