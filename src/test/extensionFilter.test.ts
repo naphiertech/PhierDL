@@ -372,11 +372,10 @@ describe("Browser extension interception filter", () => {
       seenAt: 250,
     });
 
-    expect(list).toHaveLength(3);
+    expect(list).toHaveLength(2);
     expect(list[0]?.url).toBe("https://cdn.example.net/ep4/master.m3u8");
     expect(list[0]?.referer).toBe("https://www.miruro.tv/");
-    expect(list[1]?.url).toBe("https://cdn.example.net/ep4/720p/index.m3u8");
-    expect(list[2]?.kind).toBe("subtitle");
+    expect(list[1]?.kind).toBe("subtitle");
 
     expect(
       buildStreamFilename(
@@ -389,5 +388,86 @@ describe("Browser extension interception filter", () => {
     expect(isCanonicalMediaPage("https://www.youtube.com/watch?v=abc")).toBe(true);
     expect(isCanonicalMediaPage("https://www.facebook.com/reel/123")).toBe(true);
     expect(isCanonicalMediaPage("https://www.miruro.tv/watch/abc/ep-4")).toBe(false);
+  });
+
+  it("prevents demuxed HLS video-only/audio-only child playlists from beating or cluttering their master playlist", () => {
+    const masterUrl = "https://lightspeed.st/hls/1722da23/1/master.m3u8";
+    const videoVariantUrl = "https://lightspeed.st/hls/1722da23/1/1080p/playlist.m3u8";
+    const audioVariantUrl = "https://lightspeed.st/hls/1722da23/1/audio-en/playlist.m3u8";
+    const otherStreamUrl = "https://cdn-backup.example.net/trailer/master.m3u8";
+
+    const masterCls = classifyMediaCandidate({
+      url: masterUrl,
+      mime: "application/vnd.apple.mpegurl",
+      contentLength: 747,
+    });
+    const videoCls = classifyMediaCandidate({
+      url: videoVariantUrl,
+      mime: "application/vnd.apple.mpegurl",
+      contentLength: 20517,
+    });
+    const audioCls = classifyMediaCandidate({
+      url: audioVariantUrl,
+      mime: "application/vnd.apple.mpegurl",
+      contentLength: 20489,
+    });
+
+    const otherCls = classifyMediaCandidate({
+      url: otherStreamUrl,
+      mime: "application/vnd.apple.mpegurl",
+      contentLength: 920,
+    });
+
+    if (!masterCls || !videoCls || !audioCls || !otherCls) {
+      throw new Error("expected all HLS candidates to classify cleanly");
+    }
+
+    expect(masterCls.isMaster).toBe(true);
+    expect(videoCls.isMaster).toBe(false);
+    expect(audioCls.isMaster).toBe(false);
+
+    // Master + both demuxed child playlists arrive -> master stays #1, children collapse.
+    let list = upsertDetectedStream([], {
+      ...masterCls,
+      url: masterUrl,
+      contentLength: 747,
+      seenAt: 1000,
+    });
+    list = upsertDetectedStream(list, {
+      ...videoCls,
+      url: videoVariantUrl,
+      contentLength: 20517,
+      seenAt: 1100,
+    });
+    list = upsertDetectedStream(list, {
+      ...audioCls,
+      url: audioVariantUrl,
+      contentLength: 20489,
+      seenAt: 1200,
+    });
+
+    expect(list).toHaveLength(1);
+    expect(list[0]?.url).toBe(masterUrl);
+
+    // Independent HLS master on another path/host is NOT collapsed.
+    list = upsertDetectedStream(list, {
+      ...otherCls,
+      url: otherStreamUrl,
+      contentLength: 920,
+      seenAt: 1300,
+    });
+    expect(list).toHaveLength(2);
+    // Smaller manifest (747 B master) ranks ahead of larger manifest (920 B) on tie.
+    expect(list[0]?.url).toBe(masterUrl);
+
+    // If only a variant was seen (no master yet), it stays available instead of being dropped.
+    const variantOnly = upsertDetectedStream([], {
+      ...videoCls,
+      url: videoVariantUrl,
+      contentLength: 20517,
+      seenAt: 1100,
+    });
+    expect(variantOnly).toHaveLength(1);
+    expect(variantOnly[0]?.url).toBe(videoVariantUrl);
   });
 });

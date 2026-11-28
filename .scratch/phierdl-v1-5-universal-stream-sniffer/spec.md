@@ -20,6 +20,10 @@ Add universal, passive network stream sniffing to the PhierDL Companion browser 
    - Route detected progressive video files (`.mp4`, `.webm`, etc.) through PhierDL's multi-segment HTTP downloader with the clean tab-derived filename and proper video extension so they categorize into `Video/`.
    - Always set `forceConfirm: true` on manual context-menu and popup handoffs so right-clicking a webpage without detected media opens the Confirm dialog (with **Probe as media** available) rather than silently saving an HTML file into `Other/`.
    - **Honest HLS progress & estimated size telemetry**: Distinguish `yt-dlp`'s rolling VBR `total_bytes_estimate` from exact `total_bytes` (`~` prefix while estimating, cleared to exact disk size on completion) and emit exact `fragment_index / fragment_count` progress so HLS progress bars and percentages advance smoothly by segment count without jumping when VBR bitrate shifts.
+   - **Demuxed HLS audio preservation (3-layer safeguard)**: Prevent silent video downloads on HLS v7 demuxed streams (where video and audio live in separate child playlists under a master manifest):
+     - Classify audio/video sub-playlists (`audio-*`, `1080p`, `video`, etc.) as non-master variants, rank explicit `master`/`manifest` playlists highest with smaller-manifest tie-breaking, collapse subordinate child playlists beneath a captured master, and omit raw `.m3u8` text byte size in popup subtitles.
+     - Persist per-tab detected streams and page URLs in `chrome.storage.session` so `master.m3u8` survives MV3 service worker sleep.
+     - Auto-upgrade leaf HLS media playlists (`#EXTINF` without `#EXT-X-STREAM-INF`) in `probe_media_url` and `run_media_transfer` to a verified parent/sibling master playlist when it references the leaf stream (failing open if standalone or unreachable).
 
 ## User Stories
 
@@ -63,11 +67,12 @@ Add universal, passive network stream sniffing to the PhierDL Companion browser 
 
 - **Seam 1 — Browser extension filter & sniffer unit suite (existing)**:
   - Verify `classifyMediaCandidate` detects `.m3u8`, `.mpd`, `application/vnd.apple.mpegurl`, progressive `video/mp4` (> 256 KB), and `.vtt`/`.srt`/`.ass` subtitles while rejecting `.ts`/`.m4s` segments, `text/html`, and tiny clips.
-  - Verify per-tab stream ranking prioritizes master HLS/DASH manifests above variant playlists, deduplicates URLs, caps list length, and separates subtitles.
+  - Verify per-tab stream ranking prioritizes master HLS/DASH manifests above variant and demuxed audio-only/video-only sub-playlists, collapses subordinate child playlists once their parent master is captured, sorts manifest ties by smaller playlist size, deduplicates URLs, caps list length, and separates subtitles.
   - Verify `buildStreamFilename` produces clean video/subtitle filenames from tab titles and `isCanonicalMediaPage` preserves native page URLs for YouTube/Facebook/TikTok/Instagram.
 - **Seam 2 — Rust media engine integration suite (existing)**:
   - Verify `is_media_site_url` / manifest detection recognizes `.m3u8` and `.mpd` URLs on arbitrary CDN hosts (including query-string tokens like `master.m3u8?token=abc`).
   - Verify `build_probe_args` and `build_download_args` for arbitrary `.m3u8` / `.mpd` CDN URLs preserve safe `Referer` and `Origin` via `--add-header=` (while still stripping `Cookie`/`Authorization` and omitting `--add-header=` for known social extractors like YouTube/Facebook).
+  - Verify `probe_media_url` and `run_media_transfer` auto-upgrade a leaf video-only HLS variant playlist (`.../1/1080p/playlist.m3u8`) to its verified parent master playlist (`.../1/master.m3u8`) carrying `#EXT-X-MEDIA:TYPE=AUDIO`, while leaving standalone muxed `.m3u8` playlists unchanged.
 - **Seam 3 — Rust loopback bridge contract suite (existing)**:
   - Verify `POST /api/v1/downloads` preserves `Origin` + `Referer` headers, honors `forceConfirm: true` and `isMedia` hints, and triggers `202 Accepted` confirmation for `.m3u8` manifests and manual right-click handoffs even when `auto_start_browser_downloads` is enabled.
 - **Seam 4 — Frontend React App integration suite (existing)**:

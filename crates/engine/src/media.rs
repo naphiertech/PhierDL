@@ -16,7 +16,7 @@ use crate::model::{
     ChecksumStatus, DownloadRecord, DownloadStatus, DuplicatePolicy, EngineEvent,
     MediaFormatOption, MediaFormatPreset, MediaProbeResult, MediaToolKind, ToolConfig,
 };
-use crate::probe::sanitize_filename;
+use crate::probe::{build_header_map, sanitize_filename};
 use crate::tools::{
     configure_background_command, detect_js_runtime_async, kill_child_tree,
     resolve_tool_path_async,
@@ -91,6 +91,205 @@ const DIRECT_NON_MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 const STREAM_MANIFEST_EXTENSIONS: &[&str] = &["m3u8", "mpd"];
+const HLS_LEAF_INSPECT_TIMEOUT: Duration = Duration::from_secs(4);
+const HLS_CANDIDATE_TIMEOUT: Duration = Duration::from_secs(3);
+const HLS_LEAF_MAX_BYTES: usize = 512 * 1024;
+const HLS_MASTER_MAX_BYTES: usize = 256 * 1024;
+
+/// Returns `true` if `raw` points to an HLS `.m3u8` playlist on `http` or `https`.
+fn is_hls_manifest_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    parsed
+        .path_segments()
+        .and_then(Iterator::last)
+        .and_then(|seg| seg.rsplit_once('.'))
+        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("m3u8"))
+}
+
+async fn fetch_hls_text(
+    client: &reqwest::Client,
+    url: &Url,
+    headers: &reqwest::header::HeaderMap,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut resp = client
+        .get(url.clone())
+        .headers(headers.clone())
+        .timeout(timeout)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= max_bytes {
+            break;
+        }
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn hls_master_candidates(leaf_url: &Url) -> Vec<(Url, String)> {
+    let Some(segments) = leaf_url
+        .path_segments()
+        .map(|iter| iter.filter(|s| !s.is_empty()).collect::<Vec<_>>())
+    else {
+        return Vec::new();
+    };
+    let Some(&leaf_name) = segments.last() else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    let mut push_candidate = |dir_segments: &[&str], filename: &str, rel_leaf: String| {
+        let mut cand = leaf_url.clone();
+        let mut path = String::from("/");
+        for seg in dir_segments {
+            path.push_str(seg);
+            path.push('/');
+        }
+        path.push_str(filename);
+        cand.set_path(&path);
+        cand.set_fragment(None);
+        if cand != *leaf_url && !out.iter().any(|(existing, _)| existing == &cand) {
+            out.push((cand, rel_leaf));
+        }
+    };
+
+    if segments.len() >= 2 {
+        let parent_dir = &segments[..segments.len() - 2];
+        let rel_from_parent = format!("{}/{leaf_name}", segments[segments.len() - 2]);
+        for name in ["master.m3u8", "index.m3u8", "manifest.m3u8", "playlist.m3u8"] {
+            push_candidate(parent_dir, name, rel_from_parent.clone());
+        }
+    }
+
+    let same_dir = &segments[..segments.len() - 1];
+    for name in ["master.m3u8", "manifest.m3u8"] {
+        if !leaf_name.eq_ignore_ascii_case(name) {
+            push_candidate(same_dir, name, leaf_name.to_string());
+        }
+    }
+
+    out
+}
+
+fn is_matching_hls_master(body: &str, expected_rel_leaf: &str, leaf_filename: &str) -> bool {
+    let trimmed = body.trim_start_matches('\u{feff}').trim_start();
+    if !trimmed.starts_with("#EXTM3U") || !trimmed.contains("#EXT-X-STREAM-INF") {
+        return false;
+    }
+
+    let expected_lower = expected_rel_leaf.to_ascii_lowercase();
+    let expected_suffix = format!("/{expected_lower}");
+    let expected_dot = format!("./{expected_lower}");
+    let leaf_lower = leaf_filename.to_ascii_lowercase();
+    let leaf_suffix = format!("/{leaf_lower}");
+    let has_external_audio = trimmed.contains("#EXT-X-MEDIA:") && trimmed.contains("TYPE=AUDIO");
+
+    for raw_line in trimmed.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let path_part = line
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(line)
+            .to_ascii_lowercase();
+        if path_part == expected_lower
+            || path_part == expected_dot
+            || path_part.ends_with(&expected_suffix)
+        {
+            return true;
+        }
+        if has_external_audio && (path_part == leaf_lower || path_part.ends_with(&leaf_suffix)) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// If `url` points to a leaf HLS media playlist (`#EXTINF` without `#EXT-X-STREAM-INF`), checks
+/// canonical parent/sibling master playlist paths (`../master.m3u8`, etc.) and automatically
+/// upgrades to the parent master when confirmed to reference the leaf stream so demuxed audio
+/// tracks (`#EXT-X-MEDIA:TYPE=AUDIO`) are preserved. Fails open and returns `url` unchanged when
+/// already a master playlist, standalone muxed playlist, or unreachable.
+async fn resolve_hls_master_url(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) -> String {
+    let trimmed = url.trim();
+    if !is_hls_manifest_url(trimmed) || is_known_media_host(trimmed) {
+        return trimmed.to_string();
+    }
+    let Ok(leaf_url) = Url::parse(trimmed) else {
+        return trimmed.to_string();
+    };
+    let Some(leaf_filename) = leaf_url
+        .path_segments()
+        .and_then(Iterator::last)
+        .filter(|s| !s.is_empty())
+    else {
+        return leaf_url.to_string();
+    };
+
+    let header_map = build_header_map(headers).unwrap_or_default();
+    let Some(leaf_body) = fetch_hls_text(
+        client,
+        &leaf_url,
+        &header_map,
+        HLS_LEAF_INSPECT_TIMEOUT,
+        HLS_LEAF_MAX_BYTES,
+    )
+    .await
+    else {
+        return leaf_url.to_string();
+    };
+
+    let clean_leaf = leaf_body.trim_start_matches('\u{feff}').trim_start();
+    if !clean_leaf.starts_with("#EXTM3U")
+        || clean_leaf.contains("#EXT-X-STREAM-INF")
+        || !clean_leaf.contains("#EXTINF")
+    {
+        return leaf_url.to_string();
+    }
+
+    for (cand_url, rel_leaf) in hls_master_candidates(&leaf_url) {
+        let Some(cand_body) = fetch_hls_text(
+            client,
+            &cand_url,
+            &header_map,
+            HLS_CANDIDATE_TIMEOUT,
+            HLS_MASTER_MAX_BYTES,
+        )
+        .await
+        else {
+            continue;
+        };
+        if is_matching_hls_master(&cand_body, &rel_leaf, leaf_filename) {
+            return cand_url.to_string();
+        }
+    }
+
+    leaf_url.to_string()
+}
 
 /// Returns `true` if `raw` points to an adaptive streaming manifest (HLS `.m3u8` or DASH `.mpd`)
 /// on any host.
@@ -696,6 +895,7 @@ fn estimate_video_preset_size(
 /// On YouTube/YouTube Music, probes without cookies first (avoiding YouTube's `web`-client SABR
 /// format restriction) and retries with browser cookies automatically if auth/age-gating is hit.
 pub async fn probe_media_url(
+    client: &reqwest::Client,
     managed_bin_dir: &Path,
     tool_config: &ToolConfig,
     url: &str,
@@ -708,6 +908,8 @@ pub async fn probe_media_url(
             "only http and https URLs are supported".to_string(),
         ));
     }
+
+    let effective_url = resolve_hls_master_url(client, parsed_url.as_str(), headers).await;
 
     let ((_, yt_dlp_opt), js_runtime) = tokio::join!(
         resolve_tool_path_async(
@@ -731,15 +933,15 @@ pub async fn probe_media_url(
         .iter()
         .any(|(k, v)| k.trim().eq_ignore_ascii_case("cookie") && !v.trim().is_empty());
 
-    if is_youtube_url(parsed_url.as_str()) {
+    if is_youtube_url(&effective_url) {
         // Primary: cookie-free so yt-dlp can use unauthenticated multi-client extraction (avoids web SABR).
-        match run_probe_once(&yt_dlp, parsed_url.as_str(), headers, None, js_ref).await {
+        match run_probe_once(&yt_dlp, &effective_url, headers, None, js_ref).await {
             Ok(result) => return Ok(result),
             Err(err) if has_cookies && error_requires_auth_cookies(&err.to_string()) => {
-                let cookie_file = create_scoped_cookie_file(parsed_url.as_str(), headers).await;
+                let cookie_file = create_scoped_cookie_file(&effective_url, headers).await;
                 return run_probe_once(
                     &yt_dlp,
-                    parsed_url.as_str(),
+                    &effective_url,
                     headers,
                     cookie_file.as_ref().map(TempCookieFile::path),
                     js_ref,
@@ -750,10 +952,10 @@ pub async fn probe_media_url(
         }
     }
 
-    let cookie_file = create_scoped_cookie_file(parsed_url.as_str(), headers).await;
+    let cookie_file = create_scoped_cookie_file(&effective_url, headers).await;
     match run_probe_once(
         &yt_dlp,
-        parsed_url.as_str(),
+        &effective_url,
         headers,
         cookie_file.as_ref().map(TempCookieFile::path),
         js_ref,
@@ -762,7 +964,7 @@ pub async fn probe_media_url(
     {
         Ok(result) => Ok(result),
         Err(err) if cookie_file.is_some() && error_suggests_cookie_free_retry(&err.to_string()) => {
-            run_probe_once(&yt_dlp, parsed_url.as_str(), headers, None, js_ref).await
+            run_probe_once(&yt_dlp, &effective_url, headers, None, js_ref).await
         }
         Err(err) => Err(enrich_auth_error(err, cookie_file.is_some())),
     }
@@ -993,6 +1195,11 @@ pub async fn run_media_transfer(
     let expected_part = dest_dir.join(format!("{resolved_filename}.part"));
     if record.temp_path.is_none() && !record.media_playlist {
         record.temp_path = Some(expected_part.to_string_lossy().into_owned());
+    }
+
+    let resolved_url = resolve_hls_master_url(&ctx.client, &record.url, &record.headers).await;
+    if resolved_url != record.url {
+        record.url = resolved_url;
     }
 
     record.status = DownloadStatus::Downloading;

@@ -15,10 +15,70 @@ const CONTEXT_MENU_ID = "phierdl-download-link";
 const HEALTH_TIMEOUT_MS = 1200;
 const HANDOFF_TIMEOUT_MS = 3500;
 const MAX_PENDING_REQUEST_HEADERS = 250;
+const SESSION_STATE_KEY = "phierdl_tab_media_v1";
 const inFlightDownloadIds = new Set();
 const pendingRequestHeaders = new Map();
 const tabStreams = new Map();
 const tabPageUrl = new Map();
+
+let hydratePromise = null;
+
+function ensureHydrated() {
+  if (!hydratePromise) {
+    hydratePromise = (async () => {
+      if (!chrome.storage?.session?.get) return;
+      try {
+        const stored = await chrome.storage.session.get(SESSION_STATE_KEY);
+        const state = stored?.[SESSION_STATE_KEY];
+        if (!state || typeof state !== "object") return;
+        if (state.streams && typeof state.streams === "object") {
+          for (const [k, list] of Object.entries(state.streams)) {
+            const tabId = Number(k);
+            if (Number.isInteger(tabId) && tabId >= 0 && Array.isArray(list) && !tabStreams.has(tabId)) {
+              tabStreams.set(tabId, list);
+            }
+          }
+        }
+        if (state.pageUrls && typeof state.pageUrls === "object") {
+          for (const [k, url] of Object.entries(state.pageUrls)) {
+            const tabId = Number(k);
+            if (Number.isInteger(tabId) && tabId >= 0 && typeof url === "string" && !tabPageUrl.has(tabId)) {
+              tabPageUrl.set(tabId, url);
+            }
+          }
+        }
+      } catch {
+        // Ignore session storage unavailability.
+      }
+    })();
+  }
+  return hydratePromise;
+}
+
+function persistTabState() {
+  if (!chrome.storage?.session?.set) return;
+  try {
+    const streams = {};
+    for (const [tabId, list] of tabStreams.entries()) {
+      if (Array.isArray(list) && list.length > 0) {
+        streams[String(tabId)] = list;
+      }
+    }
+    const pageUrls = {};
+    for (const [tabId, url] of tabPageUrl.entries()) {
+      if (typeof url === "string" && url) {
+        pageUrls[String(tabId)] = url;
+      }
+    }
+    void chrome.storage.session.set({
+      [SESSION_STATE_KEY]: { streams, pageUrls },
+    });
+  } catch {
+    // Ignore transient storage errors.
+  }
+}
+
+void ensureHydrated();
 
 function updateTabBadge(tabId) {
   if (typeof tabId !== "number" || tabId < 0 || !chrome.action?.setBadgeText) {
@@ -46,6 +106,7 @@ function updateTabBadge(tabId) {
 function clearTabStreams(tabId) {
   tabStreams.delete(tabId);
   updateTabBadge(tabId);
+  persistTabState();
 }
 
 function readHeaderValue(headers, targetName) {
@@ -246,6 +307,7 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     if (info.menuItemId !== CONTEXT_MENU_ID) return;
+    await ensureHydrated();
     const config = await getConfig();
     const pageUrl = info.pageUrl || tab?.url || "";
 
@@ -311,8 +373,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "phierdl-get-tab-media") {
     const tabId = typeof message.tabId === "number" ? message.tabId : -1;
-    sendResponse({ streams: tabId >= 0 ? tabStreams.get(tabId) || [] : [] });
-    return false;
+    void (async () => {
+      await ensureHydrated();
+      sendResponse({ streams: tabId >= 0 ? tabStreams.get(tabId) || [] : [] });
+    })();
+    return true;
   }
 
   if (message.type === "phierdl-handoff-stream") {
@@ -410,19 +475,28 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // Passive read-only media stream sniffer (HLS, DASH, progressive video/audio, subtitles).
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
-    tabPageUrl.delete(tabId);
-    tabStreams.delete(tabId);
+    void (async () => {
+      await ensureHydrated();
+      tabPageUrl.delete(tabId);
+      tabStreams.delete(tabId);
+      persistTabState();
+    })();
   });
 }
 
 if (chrome.tabs?.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (typeof changeInfo.url === "string") {
-      const prev = tabPageUrl.get(tabId);
-      if (prev && !sameTabDocument(prev, changeInfo.url)) {
-        clearTabStreams(tabId);
-      }
-      tabPageUrl.set(tabId, changeInfo.url);
+      const nextUrl = changeInfo.url;
+      void (async () => {
+        await ensureHydrated();
+        const prev = tabPageUrl.get(tabId);
+        if (prev && !sameTabDocument(prev, nextUrl)) {
+          clearTabStreams(tabId);
+        }
+        tabPageUrl.set(tabId, nextUrl);
+        persistTabState();
+      })();
     }
   });
 }
@@ -459,11 +533,17 @@ if (chrome.webRequest?.onHeadersReceived) {
     (details) => {
       if (details.tabId < 0) return;
       if (details.type === "main_frame") {
-        const prev = tabPageUrl.get(details.tabId);
-        if (prev && !sameTabDocument(prev, details.url)) {
-          clearTabStreams(details.tabId);
-        }
-        tabPageUrl.set(details.tabId, details.url);
+        const navTabId = details.tabId;
+        const navUrl = details.url;
+        void (async () => {
+          await ensureHydrated();
+          const prev = tabPageUrl.get(navTabId);
+          if (prev && !sameTabDocument(prev, navUrl)) {
+            clearTabStreams(navTabId);
+          }
+          tabPageUrl.set(navTabId, navUrl);
+          persistTabState();
+        })();
         return;
       }
       if (details.statusCode !== 200 && details.statusCode !== 206) return;
@@ -493,6 +573,7 @@ if (chrome.webRequest?.onHeadersReceived) {
 
       const tabId = details.tabId;
       void (async () => {
+        await ensureHydrated();
         let tabTitle = "";
         let pageUrl = tabPageUrl.get(tabId) || "";
         try {
@@ -524,6 +605,7 @@ if (chrome.webRequest?.onHeadersReceived) {
         });
         tabStreams.set(tabId, nextList);
         updateTabBadge(tabId);
+        persistTabState();
       })();
     },
     { urls: ["http://*/*", "https://*/*"] },

@@ -290,13 +290,43 @@ function looksLikeMediaSegmentUrl(urlObj, ext) {
   return false;
 }
 
+function looksLikeExplicitMasterPlaylist(urlObj) {
+  const pathLower = urlObj.pathname.toLowerCase();
+  const lastSeg = pathLower.slice(pathLower.lastIndexOf("/") + 1);
+  return lastSeg.includes("master") || lastSeg.includes("manifest");
+}
+
+function isExplicitMasterUrl(rawUrl) {
+  try {
+    return looksLikeExplicitMasterPlaylist(new URL(rawUrl));
+  } catch {
+    return false;
+  }
+}
+
+function getUrlDirectoryPrefix(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const slash = parsed.pathname.lastIndexOf("/");
+    const dir = slash >= 0 ? parsed.pathname.slice(0, slash + 1) : "/";
+    return `${parsed.origin}${dir}`;
+  } catch {
+    return null;
+  }
+}
+
 function looksLikeVariantPlaylist(urlObj) {
   const pathLower = urlObj.pathname.toLowerCase();
-  if (pathLower.includes("master") || pathLower.includes("manifest")) {
+  if (looksLikeExplicitMasterPlaylist(urlObj)) {
     return false;
   }
   return (
-    /(?:chunklist|media[_-]?\d|variant|tracks-|\b\d{3,4}p\b|_\d{3,4}x\d{3,4})/i.test(
+    /(?:chunklist|media[_-]?\d|variant|tracks-|prog_index|level[_-]?\d|stream[_-]?\d|index[_-]?[va]\d)/i.test(
+      pathLower,
+    ) ||
+    /(?:^|[/._-])\d{3,4}p(?:$|[/._-])/i.test(pathLower) ||
+    /[_/]\d{3,4}x\d{3,4}(?:$|[/._-])/i.test(pathLower) ||
+    /(?:^|[/._-])(?:audio|sound|aac|ac3|eac3|opus|video|vid|avc|hevc|h264|h265|vp9|av1)(?:$|[/._-]|\d)/i.test(
       pathLower,
     )
   );
@@ -417,15 +447,57 @@ export function classifyMediaCandidate({ url, mime, contentLength }) {
 
 function streamRankScore(item) {
   if (item.kind === "hls" || item.kind === "dash") {
-    return item.isMaster ? 40 : 30;
+    if (item.isMaster) {
+      return isExplicitMasterUrl(item.url) ? 50 : 40;
+    }
+    return 30;
   }
   if (item.kind === "video") return 20;
   if (item.kind === "audio") return 10;
   return 0;
 }
 
+function collapseSubordinateHlsVariants(mediaList) {
+  const masters = mediaList
+    .filter((item) => item.kind === "hls" && item.isMaster)
+    .map((item) => ({
+      url: item.url,
+      dirPrefix: getUrlDirectoryPrefix(item.url),
+      explicit: isExplicitMasterUrl(item.url),
+    }))
+    .filter((m) => Boolean(m.dirPrefix));
+
+  if (masters.length === 0) {
+    return mediaList;
+  }
+
+  return mediaList.filter((item) => {
+    if (item.kind !== "hls" || isExplicitMasterUrl(item.url)) {
+      return true;
+    }
+    const itemDir = getUrlDirectoryPrefix(item.url);
+    return !masters.some((m) => {
+      if (m.url === item.url) return false;
+      // Child subdirectory playlist (e.g. `.../1/1080p/playlist.m3u8` or `.../1/audio-en/playlist.m3u8`
+      // beneath `.../1/master.m3u8`).
+      if (item.url.startsWith(m.dirPrefix)) {
+        const rel = item.url.slice(m.dirPrefix.length);
+        if (rel.includes("/")) {
+          return true;
+        }
+      }
+      // Sibling non-master variant in the exact same directory as an explicit master playlist.
+      if (m.explicit && itemDir === m.dirPrefix && !item.isMaster) {
+        return true;
+      }
+      return false;
+    });
+  });
+}
+
 /**
- * Deduplicates and ranks per-tab detected media streams: master HLS/DASH playlists first,
+ * Deduplicates and ranks per-tab detected media streams: master HLS/DASH playlists first
+ * (collapsing subordinate video-only/audio-only child playlists beneath a captured master),
  * followed by variant manifests, progressive videos (largest first), audio, and subtitles.
  */
 export function upsertDetectedStream(existingList, entry, maxMedia = 12, maxSubtitles = 8) {
@@ -449,16 +521,29 @@ export function upsertDetectedStream(existingList, entry, maxMedia = 12, maxSubt
     });
   }
 
-  const media = list
+  const sortedMedia = list
     .filter((item) => item.kind !== "subtitle")
     .sort((a, b) => {
       const scoreDiff = streamRankScore(b) - streamRankScore(a);
       if (scoreDiff !== 0) return scoreDiff;
-      const sizeDiff = (b.contentLength || 0) - (a.contentLength || 0);
-      if (sizeDiff !== 0) return sizeDiff;
+      const aIsManifest = a.kind === "hls" || a.kind === "dash";
+      const bIsManifest = b.kind === "hls" || b.kind === "dash";
+      if (aIsManifest && bIsManifest) {
+        // Master manifests are tiny (~500 B–3 KB) whereas leaf segment playlists are much larger;
+        // prefer the smaller manifest on equal rank when both sizes are known.
+        const aLen = a.contentLength || 0;
+        const bLen = b.contentLength || 0;
+        if (aLen > 0 && bLen > 0 && aLen !== bLen) {
+          return aLen - bLen;
+        }
+      } else {
+        const sizeDiff = (b.contentLength || 0) - (a.contentLength || 0);
+        if (sizeDiff !== 0) return sizeDiff;
+      }
       return (b.seenAt || 0) - (a.seenAt || 0);
-    })
-    .slice(0, maxMedia);
+    });
+
+  const media = collapseSubordinateHlsVariants(sortedMedia).slice(0, maxMedia);
 
   const subtitles = list
     .filter((item) => item.kind === "subtitle")

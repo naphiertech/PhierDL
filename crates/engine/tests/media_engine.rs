@@ -1496,3 +1496,118 @@ exit 1
 
     engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn leaf_hls_variant_playlist_auto_upgrades_to_parent_master_playlist_with_audio() {
+    let master_body = concat!(
+        "#EXTM3U\n",
+        "#EXT-X-VERSION:7\n",
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"ENGLISH\",DEFAULT=YES,URI=\"audio-en/playlist.m3u8\"\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=8128000,RESOLUTION=1920x1080,AUDIO=\"audio\"\n",
+        "1080p/playlist.m3u8\n",
+    );
+    let leaf_body = concat!(
+        "#EXTM3U\n",
+        "#EXT-X-VERSION:7\n",
+        "#EXT-X-TARGETDURATION:4\n",
+        "#EXTINF:4.0,\n",
+        "seg-v0.png\n",
+    );
+
+    let router = Router::new()
+        .route(
+            "/hls/ep3/1/master.m3u8",
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                    master_body,
+                )
+            }),
+        )
+        .route(
+            "/hls/ep3/1/1080p/playlist.m3u8",
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                    leaf_body,
+                )
+            }),
+        )
+        .route(
+            "/hls/standalone/video.m3u8",
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                    leaf_body,
+                )
+            }),
+        );
+    let (base_url, server) = spawn_router(router).await;
+
+    let temp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let args_log = temp.path().join("yt_dlp_hls_args.log");
+    let slow_flag = temp.path().join("slow.flag");
+    let stub = write_stub_yt_dlp(temp.path(), &args_log, &slow_flag);
+
+    let engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: temp.path().join("hls.db"),
+            default_download_dir: temp.path().join("PhierDL"),
+        },
+        ToolConfig {
+            yt_dlp_override_path: Some(stub),
+            ..ToolConfig::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open hls engine: {e}"));
+
+    let leaf_url = format!("{base_url}/hls/ep3/1/1080p/playlist.m3u8");
+    let master_url = format!("{base_url}/hls/ep3/1/master.m3u8");
+    let standalone_url = format!("{base_url}/hls/standalone/video.m3u8");
+
+    // 1. Probing a video-only leaf variant upgrades to the parent master playlist carrying audio.
+    let probed = engine
+        .probe_media_url(&leaf_url, &BTreeMap::new())
+        .await
+        .unwrap_or_else(|e| panic!("probe leaf hls: {e}"));
+    assert_eq!(
+        probed.url, master_url,
+        "probe_media_url should upgrade leaf HLS variant to parent master playlist"
+    );
+
+    // 2. Starting a media transfer directly with the leaf URL also upgrades to master before invoking yt-dlp.
+    let mut rx = engine.subscribe();
+    let rec = engine
+        .add_download(AddDownloadRequest {
+            url: leaf_url.clone(),
+            filename: Some("Prison Break S4 E3.mp4".to_string()),
+            destination_dir: Some(temp.path().join("PhierDL")),
+            kind: DownloadKind::Media,
+            media_format: Some(MediaFormatPreset::Video1080p),
+            ..AddDownloadRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("add hls download: {e}"));
+    let _ = wait_for_status(&mut rx, &rec.id, DownloadStatus::Completed).await;
+
+    let logged = std::fs::read_to_string(&args_log).unwrap_or_else(|e| panic!("read args log: {e}"));
+    assert!(
+        logged.contains(&master_url),
+        "yt-dlp must receive upgraded master.m3u8 URL; logged:\n{logged}"
+    );
+    assert!(
+        !logged.contains(&leaf_url),
+        "yt-dlp should not be invoked with video-only leaf playlist when parent master exists; logged:\n{logged}"
+    );
+
+    // 3. Standalone muxed media playlist without any parent master stays untouched.
+    let standalone = engine
+        .probe_media_url(&standalone_url, &BTreeMap::new())
+        .await
+        .unwrap_or_else(|e| panic!("probe standalone hls: {e}"));
+    assert_eq!(standalone.url, standalone_url);
+
+    engine.shutdown().await;
+    server.abort();
+}

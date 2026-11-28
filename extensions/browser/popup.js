@@ -48,10 +48,11 @@ function streamSubtitle(stream) {
   } catch {
     host = stream.url;
   }
-  const size = formatStreamSize(stream.contentLength);
+  const isManifest = stream.kind === "hls" || stream.kind === "dash";
+  const size = isManifest ? null : formatStreamSize(stream.contentLength);
   const parts = [];
-  if (stream.isMaster && (stream.kind === "hls" || stream.kind === "dash")) {
-    parts.push("Master playlist");
+  if (isManifest) {
+    parts.push(stream.isMaster ? "Master playlist" : "Stream variant");
   }
   if (size) parts.push(size);
   if (host) parts.push(host);

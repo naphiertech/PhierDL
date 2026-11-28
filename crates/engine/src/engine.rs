@@ -298,6 +298,7 @@ impl DownloadEngine {
     ) -> Result<MediaProbeResult, EngineError> {
         let _ = build_header_map(headers)?;
         probe_media_url(
+            &self.inner.client,
             &self.inner.managed_bin_dir,
             &self.inner.tool_config,
             url,
