@@ -3,17 +3,16 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 const INITIAL_PEEK_DELAY_MS = 1800;
-const PEEK_DURATION_MS = 2200;
-const PEEK_CYCLE_MS = 6800;
+const PEEK_DURATION_MS = 2400;
+const PEEK_CYCLE_MS = 7200;
 
-function RustEmblemSvg({ size = 24 }: { size?: number }) {
+function RustEmblemSvg({ className }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 32 32"
-      width={size}
-      height={size}
       fill="none"
       aria-hidden="true"
+      className={className}
     >
       {/* Precision 12-tooth Rust gear ring */}
       <g fill="#ce422b">
@@ -66,7 +65,7 @@ export function RustHighlight() {
   const open = hovered || pinned;
   const showEmblem = open || peeking;
 
-  // Periodic subtle Rust language icon pop-up (honors prefers-reduced-motion & tab visibility)
+  // Periodic subtle Rust icon peek (honors prefers-reduced-motion & tab visibility)
   useEffect(() => {
     const reducedMotion =
       typeof window !== "undefined" &&
@@ -140,17 +139,17 @@ export function RustHighlight() {
         }
       }}
     >
-      {/* Periodic & hover-locked floating Rust language emblem tile */}
+      {/* Bare Rust language cogwheel icon (no box), emerging smoothly from the top-right shoulder */}
       <span
         aria-hidden="true"
         data-rust-emblem={showEmblem ? "visible" : "hidden"}
-        className={`pointer-events-none absolute -right-12 top-1 z-20 flex h-9 w-9 items-center justify-center rounded-[11px] border border-black/[0.08] bg-white shadow-[var(--shadow-floating)] transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1.28,0.36,1)] motion-reduce:transition-none sm:-right-6 sm:-top-7 sm:h-11 sm:w-11 sm:rounded-[13px] ${
+        className={`pointer-events-none absolute -right-10 top-1.5 z-20 inline-flex origin-bottom-left items-center justify-center transition-[opacity,transform,filter] motion-reduce:transition-none sm:-right-5 sm:-top-5 ${
           showEmblem
-            ? "translate-y-0 rotate-[6deg] scale-100 opacity-100"
-            : "translate-y-2 -rotate-[12deg] scale-75 opacity-0"
+            ? "translate-y-0 rotate-0 scale-100 opacity-100 blur-0 duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+            : "translate-y-1.5 -rotate-[16deg] scale-90 opacity-0 blur-[2px] duration-[260ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
         }`}
       >
-        <RustEmblemSvg size={24} />
+        <RustEmblemSvg className="h-7 w-7 drop-shadow-[0_4px_10px_rgba(206,66,43,0.16)] sm:h-9 sm:w-9" />
       </span>
 
       <button
@@ -163,7 +162,7 @@ export function RustHighlight() {
           setPinned(false);
         }}
         onClick={() => setPinned((prev) => !prev)}
-        className={`relative inline cursor-pointer border-b-2 border-dashed bg-transparent p-0 font-semibold tracking-inherit text-inherit transition-colors duration-200 ${
+        className={`relative inline cursor-pointer border-b-2 border-dashed bg-transparent p-0 font-semibold tracking-inherit text-inherit transition-colors duration-[320ms] ease-out ${
           open || peeking
             ? "border-[#ce422b]/70 text-[#ce422b]"
             : "border-black/20 text-[var(--color-ink)] hover:border-[#ce422b]/60 hover:text-[#ce422b]"
@@ -172,18 +171,20 @@ export function RustHighlight() {
         Rust
       </button>
 
-      {/* Anchored below the headline so it never collides with the sticky header */}
+      {/* Anchored below the headline with top-center origin for smooth emergence */}
       <span
         id={tooltipId}
         role="tooltip"
         aria-hidden={!open}
-        className={`pointer-events-none absolute left-1/2 top-full z-50 mt-3 w-[270px] -translate-x-1/2 rounded-[14px] border border-black/[0.08] bg-white p-3.5 text-left font-normal tracking-normal text-[var(--color-ink)] shadow-[var(--shadow-floating)] transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none sm:w-[296px] ${
-          open ? "translate-y-0 opacity-100" : "-translate-y-1.5 opacity-0"
+        className={`pointer-events-none absolute left-1/2 top-full z-50 mt-3 w-[270px] -translate-x-1/2 origin-top rounded-[14px] border border-black/[0.08] bg-white p-3.5 text-left font-normal tracking-normal text-[var(--color-ink)] shadow-[var(--shadow-floating)] transition-[opacity,transform] motion-reduce:transition-none sm:w-[296px] ${
+          open
+            ? "translate-y-0 scale-100 opacity-100 duration-[240ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
+            : "-translate-y-1 scale-[0.97] opacity-0 duration-[160ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
         }`}
       >
         <span className="flex items-center justify-between gap-2 border-b border-[var(--color-hairline)] pb-2">
           <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--color-ink)]">
-            <RustEmblemSvg size={15} />
+            <RustEmblemSvg className="h-4 w-4" />
             <span>Rust Edition 2024</span>
           </span>
           <span className="font-mono-tabular rounded-full bg-[#fdf1ef] px-2 py-0.5 text-[11px] font-medium text-[#ce422b]">
