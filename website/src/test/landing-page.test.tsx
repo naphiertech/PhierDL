@@ -250,12 +250,15 @@ describe("LandingPageView", () => {
       expect(within(stackSection).getAllByText(label)).toHaveLength(2);
     }
 
-    // Interactive "Rust" word in the hero headline reveals engine specs on hover and closes on Escape
+    // Interactive "Rust" word in the hero headline reveals engine specs + emblem on hover and closes on Escape
     const rustButton = screen.getByRole("button", { name: /^rust$/i });
+    const emblem = document.querySelector("[data-rust-emblem]");
     expect(rustButton).toHaveAttribute("aria-expanded", "false");
+    expect(emblem).toHaveAttribute("data-rust-emblem", "hidden");
 
     await user.hover(rustButton);
     expect(rustButton).toHaveAttribute("aria-expanded", "true");
+    expect(emblem).toHaveAttribute("data-rust-emblem", "visible");
     const tooltip = screen.getByRole("tooltip");
     expect(within(tooltip).getByText(/Rust Edition 2024/i)).toBeInTheDocument();
     expect(
@@ -264,6 +267,7 @@ describe("LandingPageView", () => {
 
     await user.keyboard("{Escape}");
     expect(rustButton).toHaveAttribute("aria-expanded", "false");
+    expect(emblem).toHaveAttribute("data-rust-emblem", "hidden");
   });
 
   it("plays the Browser Companion setup tutorial on scroll intersection and lets visitors jump across all 3 scenes", async () => {
