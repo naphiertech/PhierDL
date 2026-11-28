@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -59,7 +59,29 @@ function stubBrowserApis(reducedMotion: boolean) {
     },
   );
 
-  return { fillText, mockCtx, raf, caf };
+  let intersectionCallback: IntersectionObserverCallback | null = null;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(cb: IntersectionObserverCallback) {
+        intersectionCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+
+  const triggerIntersection = (isIntersecting: boolean) => {
+    act(() => {
+      intersectionCallback?.(
+        [{ isIntersecting } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+    });
+  };
+
+  return { fillText, mockCtx, raf, caf, triggerIntersection };
 }
 
 describe("LandingPageView", () => {
@@ -93,7 +115,9 @@ describe("LandingPageView", () => {
     expect(
       screen.getByRole("heading", { level: 2, name: /phierdl browser companion/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/chrome:\/\/extensions/i)).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/chrome:\/\/extensions/i).length,
+    ).toBeGreaterThanOrEqual(1);
 
     // Footer "Support the Creator" crediting Naphier with exact links
     const footer = screen.getByRole("contentinfo");
@@ -238,5 +262,45 @@ describe("LandingPageView", () => {
 
     await user.keyboard("{Escape}");
     expect(rustButton).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("plays the Browser Companion setup tutorial on scroll intersection and lets visitors jump across all 3 scenes", async () => {
+    const { triggerIntersection } = stubBrowserApis(false);
+    const user = userEvent.setup();
+
+    render(<LandingPageView release={TEST_RELEASE} />);
+
+    // Starts paused above the fold until scrolled into view
+    expect(
+      screen.getByRole("button", { name: /play setup tutorial/i }),
+    ).toBeInTheDocument();
+
+    // Scrolling into the Companion section auto-starts playback
+    triggerIntersection(true);
+    expect(
+      screen.getByRole("button", { name: /pause setup tutorial/i }),
+    ).toBeInTheDocument();
+
+    // Clicking step 2 switches to Pair locally scene (127.0.0.1:47832)
+    await user.click(
+      screen.getByRole("button", { name: /pair locally/i }),
+    );
+    expect(screen.getByText(/2\/3 · Pair locally/i)).toBeInTheDocument();
+    expect(screen.getByText(/127\.0\.0\.1:47832/i)).toBeInTheDocument();
+
+    // Clicking step 3 switches to One-click handoff scene (Detected media)
+    await user.click(
+      screen.getByRole("button", { name: /one-click handoff/i }),
+    );
+    expect(screen.getByText(/3\/3 · One-click handoff/i)).toBeInTheDocument();
+    expect(screen.getByText(/Detected media/i)).toBeInTheDocument();
+
+    // User can pause playback manually
+    await user.click(
+      screen.getByRole("button", { name: /pause setup tutorial/i }),
+    );
+    expect(
+      screen.getByRole("button", { name: /play setup tutorial/i }),
+    ).toBeInTheDocument();
   });
 });

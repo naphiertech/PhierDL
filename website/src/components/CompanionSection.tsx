@@ -1,8 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  ArrowDownToLine,
   Check,
   Copy,
   ExternalLink,
@@ -11,32 +10,90 @@ import {
   Radio,
 } from "lucide-react";
 
+import { CompanionStage } from "@/components/companion-tutorial/CompanionStage";
+import {
+  computePlaybackState,
+  SCENE_DURATION_MS,
+  TOTAL_DURATION_MS,
+  TUTORIAL_STEPS,
+} from "@/components/companion-tutorial/timeline";
 import { SITE_CONFIG } from "@/config/site";
 
-const DETECTED_STREAMS = [
-  {
-    id: "master",
-    badge: "HLS",
-    title: "Episode 04 — Master Playlist (1080p + AAC)",
-    meta: "cdn.example-stream.net · Referer captured",
-  },
-  {
-    id: "mp4",
-    badge: "MP4",
-    title: "trailer-60fps-direct.mp4",
-    meta: "media.example.org · 84.2 MB",
-  },
-  {
-    id: "sub",
-    badge: "SUB",
-    title: "episode-04-en.vtt",
-    meta: "Subtitle track",
-  },
-] as const;
+const STEP_ICONS = [Puzzle, KeyRound, Radio] as const;
 
 export function CompanionSection() {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [handedOffId, setHandedOffId] = useState<string | null>(null);
+  const [inView, setInView] = useState(false);
+  const [userPaused, setUserPaused] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
+      setReducedMotion(
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    const node = sectionRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.some((entry) => entry.isIntersecting);
+        setInView(visible);
+      },
+      { threshold: 0.3 },
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const isPlaying = inView && !userPaused && !reducedMotion;
+
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    let rafId = 0;
+    let lastNow = performance.now();
+
+    const tick = (now: number) => {
+      const delta = Math.min(100, Math.max(0, now - lastNow));
+      lastNow = now;
+      if (document.visibilityState === "visible") {
+        setElapsedMs((prev) => (prev + delta) % TOTAL_DURATION_MS);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying]);
+
+  const playback = computePlaybackState(elapsedMs, reducedMotion);
+
+  const handleSelectScene = (index: 0 | 1 | 2) => {
+    setElapsedMs(index * SCENE_DURATION_MS + (reducedMotion ? 0 : 10));
+  };
+
+  const handleTogglePlay = () => {
+    if (reducedMotion) {
+      setElapsedMs(
+        ((playback.sceneIndex + 1) % TUTORIAL_STEPS.length) * SCENE_DURATION_MS,
+      );
+      return;
+    }
+    setUserPaused((prev) => !prev);
+  };
 
   const copyCommand = async (key: string, text: string) => {
     try {
@@ -51,171 +108,128 @@ export function CompanionSection() {
   };
 
   return (
-    <section id="companion" className="bg-[#fafafa] py-24 sm:py-32">
+    <section
+      ref={sectionRef}
+      id="companion"
+      className="bg-[#fafafa] py-24 sm:py-32"
+    >
       <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
         <div className="mx-auto max-w-[540px] text-center">
           <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--color-ink)] sm:text-[48px]">
             PhierDL Browser Companion
           </h2>
           <p className="mt-3 text-[16px] leading-[1.55] text-[var(--color-body)]">
-            One Manifest V3 extension for Chrome, Edge, Brave, and Firefox.
+            Scroll-triggered walkthrough for Chrome, Edge, Brave, and Firefox.
           </p>
         </div>
 
-        {/* Scribblit-inspired visual left panel + ultra-short 3-point right stack */}
         <div className="mt-14 grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
+          {/* Left: Scroll-triggered 3-scene animated setup walkthrough */}
           <div className="lg:col-span-7">
-            <div className="rounded-[24px] border border-black/[0.05] bg-[#f0f0f0] p-4 sm:p-8">
-              <div
-                data-ui="phierdl-companion"
-                className="mx-auto max-w-[440px] rounded-[16px] border border-black/[0.06] bg-white p-5 shadow-[var(--shadow-floating)]"
-              >
-                <div className="flex items-center justify-between border-b border-[var(--color-hairline)] pb-3.5">
-                  <div className="flex items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-[var(--color-primary)] text-[var(--color-on-primary)]"
-                    >
-                      <ArrowDownToLine size={13} strokeWidth={1.75} />
-                    </span>
-                    <span className="text-[14px] font-semibold text-[var(--color-ink)]">
-                      PhierDL Companion
-                    </span>
-                  </div>
-                  <span className="font-mono-tabular inline-flex items-center gap-1.5 text-[12px] text-[var(--color-body)]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-link)]" />
-                    Connected · v0.1
-                  </span>
-                </div>
-
-                <ul className="mt-3.5 space-y-2">
-                  {DETECTED_STREAMS.map((stream) => {
-                    const sent = handedOffId === stream.id;
-                    return (
-                      <li
-                        key={stream.id}
-                        className="flex items-center justify-between gap-3 rounded-[10px] border border-[var(--color-hairline)] bg-[#fafafa] p-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono-tabular rounded-[6px] border border-[var(--color-hairline)] bg-white px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-ink)]">
-                              {stream.badge}
-                            </span>
-                            <span className="truncate text-[13px] font-medium text-[var(--color-ink)]">
-                              {stream.title}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 truncate text-[12px] text-[var(--color-mute)]">
-                            {stream.meta}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setHandedOffId(stream.id)}
-                          className="phier-press shrink-0 cursor-pointer rounded-full bg-[var(--color-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--color-on-primary)] hover:opacity-90"
-                        >
-                          {sent ? "Sent" : "Download"}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            </div>
+            <CompanionStage
+              playback={playback}
+              isPlaying={isPlaying}
+              reducedMotion={reducedMotion}
+              onTogglePlay={handleTogglePlay}
+              onSelectScene={handleSelectScene}
+            />
           </div>
 
-          <div className="space-y-7 lg:col-span-5">
-            <div className="flex gap-3.5">
-              <Puzzle
-                size={18}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="mt-0.5 shrink-0 text-[var(--color-ink)]"
-              />
-              <div>
-                <h3 className="text-[16px] font-semibold text-[var(--color-ink)]">
-                  Load unpacked
-                </h3>
-                <p className="mt-1 text-[14px] text-[var(--color-body)]">
-                  Select <code className="font-mono-tabular text-[13px]">extensions/browser/</code> in your browser.
-                </p>
-                <div className="mt-2.5 flex flex-wrap gap-2">
-                  {[
-                    { key: "chrome", label: "Chromium", url: "chrome://extensions" },
-                    {
-                      key: "firefox",
-                      label: "Firefox",
-                      url: "about:debugging#/runtime/this-firefox",
-                    },
-                  ].map((item) => (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => void copyCommand(item.key, item.url)}
-                      aria-label={`Copy ${item.label} extensions URL`}
-                      className="phier-press inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--color-hairline)] bg-white px-3 py-1 text-[12px] hover:bg-[var(--color-hairline-soft)]"
-                    >
-                      <code className="font-mono-tabular text-[var(--color-ink)]">
-                        {item.url}
-                      </code>
-                      {copiedKey === item.key ? (
-                        <Check
-                          size={12}
-                          strokeWidth={2}
-                          aria-hidden="true"
-                          className="text-[var(--color-link)]"
-                        />
-                      ) : (
-                        <Copy
-                          size={12}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                          className="text-[var(--color-mute)]"
-                        />
-                      )}
-                    </button>
-                  ))}
+          {/* Right: Synced clickable chapters + copyable extension URLs */}
+          <div className="space-y-4 lg:col-span-5">
+            {TUTORIAL_STEPS.map((step) => {
+              const Icon = STEP_ICONS[step.index];
+              const isActive = playback.sceneIndex === step.index;
+
+              return (
+                <div
+                  key={step.id}
+                  className={`rounded-[14px] border p-4 transition-colors duration-200 ${
+                    isActive
+                      ? "border-black/[0.10] bg-white shadow-[var(--shadow-whisper)]"
+                      : "border-transparent bg-transparent hover:bg-black/[0.02]"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectScene(step.index)}
+                    aria-pressed={isActive}
+                    className="flex w-full cursor-pointer items-start gap-3.5 text-left"
+                  >
+                    <Icon
+                      size={18}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                      className={`mt-0.5 shrink-0 transition-colors ${
+                        isActive
+                          ? "text-[var(--color-ink)]"
+                          : "text-[var(--color-mute)]"
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <h3
+                        className={`text-[15px] font-semibold transition-colors ${
+                          isActive
+                            ? "text-[var(--color-ink)]"
+                            : "text-[var(--color-body)]"
+                        }`}
+                      >
+                        {step.title}
+                      </h3>
+                      <p className="mt-1 text-[14px] text-[var(--color-body)]">
+                        {step.caption}
+                      </p>
+                    </div>
+                  </button>
+
+                  {step.id === "load" ? (
+                    <div className="mt-3 flex flex-wrap gap-2 pl-8">
+                      {[
+                        {
+                          key: "chrome",
+                          label: "Chromium",
+                          url: "chrome://extensions",
+                        },
+                        {
+                          key: "firefox",
+                          label: "Firefox",
+                          url: "about:debugging#/runtime/this-firefox",
+                        },
+                      ].map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => void copyCommand(item.key, item.url)}
+                          aria-label={`Copy ${item.label} extensions URL`}
+                          className="phier-press inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--color-hairline)] bg-[#fafafa] px-3 py-1 text-[12px] hover:bg-[var(--color-hairline-soft)]"
+                        >
+                          <code className="font-mono-tabular text-[var(--color-ink)]">
+                            {item.url}
+                          </code>
+                          {copiedKey === item.key ? (
+                            <Check
+                              size={12}
+                              strokeWidth={2}
+                              aria-hidden="true"
+                              className="text-[var(--color-link)]"
+                            />
+                          ) : (
+                            <Copy
+                              size={12}
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                              className="text-[var(--color-mute)]"
+                            />
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
-              </div>
-            </div>
+              );
+            })}
 
-            <div className="flex gap-3.5">
-              <KeyRound
-                size={18}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="mt-0.5 shrink-0 text-[var(--color-ink)]"
-              />
-              <div>
-                <h3 className="text-[16px] font-semibold text-[var(--color-ink)]">
-                  Pair locally
-                </h3>
-                <p className="mt-1 text-[14px] text-[var(--color-body)]">
-                  Paste your Pairing Token over loopback port{" "}
-                  <code className="font-mono-tabular text-[13px]">47832</code>.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex gap-3.5">
-              <Radio
-                size={18}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="mt-0.5 shrink-0 text-[var(--color-ink)]"
-              />
-              <div>
-                <h3 className="text-[16px] font-semibold text-[var(--color-ink)]">
-                  One-click handoff
-                </h3>
-                <p className="mt-1 text-[14px] text-[var(--color-body)]">
-                  Captures non-DRM streams cleanly. Falls back to browser when
-                  closed.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-1">
+            <div className="pl-4 pt-2">
               <a
                 href={SITE_CONFIG.github.extensionSourceUrl}
                 target="_blank"

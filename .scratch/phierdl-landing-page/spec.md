@@ -18,8 +18,12 @@ Deliver a serene, visual-first light monochrome Next.js (App Router) landing pag
    - **Dual-Row Opposite-Direction Tech Stack Marquee (`StackMarquee`)**: Bridges the hero UI showcase and the 2×2 feature grid with verified PhierDL languages and packages (`Rust`, `Tokio`, `Tauri v2`, `Reqwest`, `Axum`, `rusqlite`, `SHA-256` moving smoothly to the right on row 1; `TypeScript`, `React 19`, `Tailwind v4`, `Vite`, `Manifest V3`, `yt-dlp`, `FFmpeg`, `Vitest` moving smoothly to the left on row 2), pausing on hover and collapsing to a static wrapped layout under `prefers-reduced-motion`.
 2. **2×2 Monochrome Studio Illustration Grid (`EngineChapter`)**:
    - Four bespoke monochrome 3D studio renders (`Parallel Rust Engine`, `Universal Stream Sniffer`, `Demuxed Audio Preserved`, `100% Local & Private`) paired with single-line 6–8 word captions so visitors grasp PhierDL visually in seconds.
-3. **Browser Companion Visual Split (`CompanionSection`)**:
-   - Soft pearl gallery panel showcasing the interactive MV3 Stream Sniffer popup (`Connected · v0.1`, `HLS` / `MP4` / `SUB`, `Download` → `Sent`) beside 3 ultra-short scannable setup items with one-click copy pills (`chrome://extensions`, `about:debugging#/runtime/this-firefox`) and loopback port `47832`.
+3. **Scroll-Triggered Browser Companion Setup Tutorial (`CompanionSection` + `companion-tutorial/`)**:
+   - Soft pearl frame on the left hosting a real-time, 60fps 3-scene animated UI walkthrough triggered automatically via `IntersectionObserver` when scrolled into view (with Play/Pause + 3 segmented progress controls and instant static scene tabs under `prefers-reduced-motion`):
+     - Scene 1 (`Load unpacked`): Mini `chrome://extensions` browser frame toggling Developer mode, loading `extensions/browser/`, and installing `PhierDL Companion 0.1.0`.
+     - Scene 2 (`Pair locally`): Copying the Pairing token from PhierDL Settings (`127.0.0.1:47832`), pasting into `Connection & Filters`, and clicking `Save settings` until `Connected · v0.1` illuminates.
+     - Scene 3 (`One-click handoff`): Active streaming tab popping the `3` toolbar badge, opening `Detected media` (`HLS` / `MP4` / `SUB`), clicking `Download` → `Sent ✓`, and confirming handoff over `127.0.0.1:47832`.
+   - Synced clickable steps on the right (`Load unpacked`, `Pair locally`, `One-click handoff`) plus one-click copy pills (`chrome://extensions`, `about:debugging#/runtime/this-firefox`) and extension source link.
 4. **Minimal 4-Row Free & Open Source Comparison (`ComparisonSection`)**:
    - Unboxed, hairline-separated 4-row table comparing PhierDL against Browser and Paid Managers.
 5. **Monochrome Mist Visual CTA Banner & Airy Light Footer (`Footer`)**:
