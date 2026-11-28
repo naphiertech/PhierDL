@@ -9,11 +9,12 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/**", "**/crates/**"],
+      ignored: ["**/src-tauri/**", "**/crates/**", "**/website/**"],
     },
   },
   test: {
     environment: "jsdom",
+    include: ["src/**/*.{test,spec}.{ts,tsx}"],
     setupFiles: ["./src/test/setup.ts"],
     css: false,
   },

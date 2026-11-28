@@ -1,0 +1,212 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { LandingPageView } from "@/components/LandingPageView";
+import { SITE_CONFIG } from "@/config/site";
+import type { ReleaseInfo } from "@/lib/releases";
+
+const TEST_RELEASE: ReleaseInfo = {
+  version: "v1.5.2",
+  downloadUrl:
+    "https://github.com/naphiertech/PhierDL/releases/download/v1.5.2/phierdl-desktop.exe",
+  assetName: "phierdl-desktop.exe",
+  publishedAt: "2026-11-28T10:00:00Z",
+  isFallback: false,
+};
+
+function stubBrowserApis(reducedMotion: boolean) {
+  const fillText = vi.fn();
+  const clearRect = vi.fn();
+  const setTransform = vi.fn();
+  const mockCtx = {
+    clearRect,
+    fillText,
+    setTransform,
+    font: "",
+    fillStyle: "",
+    textBaseline: "top",
+  } as unknown as CanvasRenderingContext2D;
+
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(mockCtx);
+
+  const raf = vi.fn().mockReturnValue(42);
+  const caf = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", raf);
+  vi.stubGlobal("cancelAnimationFrame", caf);
+
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn().mockImplementation((query: string) => ({
+      matches:
+        query === "(prefers-reduced-motion: reduce)" ? reducedMotion : false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  );
+
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+
+  return { fillText, mockCtx, raf, caf };
+}
+
+describe("LandingPageView", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the Windows GitHub Releases CTA, honest platform note, Companion guide, and Naphier creator support links", () => {
+    stubBrowserApis(true);
+
+    render(<LandingPageView release={TEST_RELEASE} />);
+
+    const downloadLinks = screen.getAllByRole("link", {
+      name: /download for windows/i,
+    });
+    expect(downloadLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of downloadLinks) {
+      expect(link).toHaveAttribute("href", TEST_RELEASE.downloadUrl);
+    }
+
+    expect(screen.getAllByText(/v1\.5\.2/i).length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/macOS & Linux builds planned/i).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Browser Companion onboarding section
+    expect(
+      screen.getByRole("heading", { level: 2, name: /phierdl browser companion/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/chrome:\/\/extensions/i)).toBeInTheDocument();
+
+    // Footer "Support the Creator" crediting Naphier with exact links
+    const footer = screen.getByRole("contentinfo");
+    expect(
+      within(footer).getByText(/support the creator/i),
+    ).toBeInTheDocument();
+    expect(
+      within(footer).getAllByText(/Naphier/i).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    const creatorSiteLink = within(footer).getByRole("link", {
+      name: /naphierawalie\.tech/i,
+    });
+    expect(creatorSiteLink).toHaveAttribute(
+      "href",
+      SITE_CONFIG.creator.websiteUrl,
+    );
+
+    const githubProfileLink = within(footer).getByRole("link", {
+      name: /@naphiertech/i,
+    });
+    expect(githubProfileLink).toHaveAttribute(
+      "href",
+      SITE_CONFIG.creator.githubUrl,
+    );
+
+    const sponsorsLink = within(footer).getByRole("link", {
+      name: /sponsor on github/i,
+    });
+    expect(sponsorsLink).toHaveAttribute(
+      "href",
+      SITE_CONFIG.creator.sponsorsUrl,
+    );
+  });
+
+  it("lets visitors interact with the laptop PhierDL UI preview (filter transfers, pause/resume, inspect HLS ~ telemetry, toggle theme)", async () => {
+    stubBrowserApis(true);
+    const user = userEvent.setup();
+
+    render(<LandingPageView release={TEST_RELEASE} />);
+
+    const preview = screen.getByRole("region", {
+      name: /interactive phierdl desktop preview/i,
+    });
+
+    // Shows seeded HLS stream with honest `~` estimated total
+    expect(
+      within(preview).getAllByText(/~166\.2 MB/i).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Filter to Completed transfers — active HLS row hides, completed ISO stays visible
+    await user.click(
+      within(preview).getAllByRole("button", { name: /^completed/i })[0],
+    );
+    expect(
+      within(preview).queryByText(/~166\.2 MB/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(preview).getAllByText(/ubuntu-24\.04\.2-desktop-amd64\.iso/i)
+        .length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Return to All transfers and select the HLS row to verify fragment telemetry in Inspector
+    await user.click(
+      within(preview).getAllByRole("button", { name: /^all/i })[0],
+    );
+    await user.click(
+      within(preview).getByRole("button", {
+        name: /select transfer.*episode 04/i,
+      }),
+    );
+    expect(
+      within(preview).getAllByText(/seg 48\/142/i).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Pause a running transfer and verify status toggles to Paused
+    const pauseButton = within(preview).getByRole("button", {
+      name: /pause.*episode 04/i,
+    });
+    await user.click(pauseButton);
+    expect(
+      within(preview).getByRole("button", { name: /resume.*episode 04/i }),
+    ).toBeInTheDocument();
+
+    // Toggle inner preview light/dark chrome
+    const themeToggle = within(preview).getByRole("button", {
+      name: /switch preview to dark theme/i,
+    });
+    await user.click(themeToggle);
+    expect(
+      within(preview).getByRole("button", {
+        name: /switch preview to light theme/i,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("honors prefers-reduced-motion on the ASCII hero canvas, resolves valid Canvas 2D font, and cancels animation frames on unmount", () => {
+    const reduced = stubBrowserApis(true);
+    const { unmount: unmountReduced } = render(
+      <LandingPageView release={TEST_RELEASE} />,
+    );
+    expect(reduced.raf).not.toHaveBeenCalled();
+    expect(reduced.fillText).toHaveBeenCalled();
+    expect(reduced.mockCtx.font).not.toContain("var(");
+    unmountReduced();
+
+    vi.restoreAllMocks();
+    const animated = stubBrowserApis(false);
+    const { unmount: unmountAnimated } = render(
+      <LandingPageView release={TEST_RELEASE} />,
+    );
+    expect(animated.raf).toHaveBeenCalled();
+    unmountAnimated();
+    expect(animated.caf).toHaveBeenCalledWith(42);
+  });
+});

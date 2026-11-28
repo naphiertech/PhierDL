@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+/* Geist monochrome tokens derived directly from root DESIGN.md */
+:root {
+  --color-canvas: #fafafa;
+  --color-canvas-elevated: #ffffff;
+  --color-hairline: #ebebeb;
+  --color-hairline-soft: #f2f2f2;
+
+  --color-ink: #171717;
+  --color-primary: #171717;
+  --color-on-primary: #ffffff;
+  --color-body: #4d4d4d;
+  --color-mute: #8f8f8f;
+  --color-faint: #a1a1a1;
+
+  --color-link: #0070f3;
+  --color-link-deep: #0761d1;
+  --color-link-soft: #d3e5ff;
+
+  --color-error: #ee0000;
+  --color-warning: #f5a623;
+
+  --shadow-whisper: 0px 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-floating: 0px 2px 2px rgba(0, 0, 0, 0.04),
+    0px 8px 16px -4px rgba(0, 0, 0, 0.08);
+
+  --ease-out-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-quick: 150ms;
+  --duration-fast: 220ms;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-geist-sans), Inter, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-geist-mono), "JetBrains Mono", ui-monospace,
+    SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.phier-press {
+  transition:
+    transform var(--duration-quick) var(--ease-out-smooth),
+    background-color var(--duration-quick) var(--ease-out-smooth),
+    border-color var(--duration-quick) var(--ease-out-smooth),
+    color var(--duration-quick) var(--ease-out-smooth),
+    opacity var(--duration-quick) var(--ease-out-smooth);
+}
+
+.phier-press:active {
+  transform: scale(0.98);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-link);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phier-press,
+  .phier-press:active {
+    transition: none;
+    transform: none;
+  }
+}

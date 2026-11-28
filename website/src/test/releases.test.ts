@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { SITE_CONFIG } from "@/config/site";
+import { fetchLatestRelease } from "@/lib/releases";
+
+describe("fetchLatestRelease", () => {
+  it("extracts version and Windows .exe asset URL from a valid GitHub Release payload", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          tag_name: "v1.6.0",
+          html_url: "https://github.com/naphiertech/PhierDL/releases/tag/v1.6.0",
+          published_at: "2026-11-28T10:00:00Z",
+          assets: [
+            {
+              name: "phierdl-extension.zip",
+              browser_download_url:
+                "https://github.com/naphiertech/PhierDL/releases/download/v1.6.0/phierdl-extension.zip",
+            },
+            {
+              name: "phierdl-desktop.exe",
+              browser_download_url:
+                "https://github.com/naphiertech/PhierDL/releases/download/v1.6.0/phierdl-desktop.exe",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const release = await fetchLatestRelease(mockFetch);
+
+    expect(release).toEqual({
+      version: "v1.6.0",
+      downloadUrl:
+        "https://github.com/naphiertech/PhierDL/releases/download/v1.6.0/phierdl-desktop.exe",
+      assetName: "phierdl-desktop.exe",
+      publishedAt: "2026-11-28T10:00:00Z",
+      isFallback: false,
+    });
+  });
+
+  it("falls back to the release html_url when no Windows .exe asset is attached", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          tag_name: "v1.5.1",
+          html_url: "https://github.com/naphiertech/PhierDL/releases/tag/v1.5.1",
+          published_at: "2026-11-28T10:00:00Z",
+          assets: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const release = await fetchLatestRelease(mockFetch);
+
+    expect(release.version).toBe("v1.5.1");
+    expect(release.downloadUrl).toBe(
+      "https://github.com/naphiertech/PhierDL/releases/tag/v1.5.1",
+    );
+    expect(release.isFallback).toBe(false);
+  });
+
+  it("returns the static fallback release when GitHub responds with an error status", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(new Response("rate limited", { status: 403 }));
+
+    const release = await fetchLatestRelease(mockFetch);
+
+    expect(release).toEqual(SITE_CONFIG.fallbackRelease);
+  });
+
+  it("returns the static fallback release when the network request throws", async () => {
+    const mockFetch = vi.fn().mockRejectedValue(new Error("offline"));
+
+    const release = await fetchLatestRelease(mockFetch);
+
+    expect(release).toEqual(SITE_CONFIG.fallbackRelease);
+  });
+});
