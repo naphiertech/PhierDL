@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpDown, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowUpDown, RotateCcw, Trash2, X } from "lucide-react";
 
 import type { StatusFilter } from "./Sidebar";
 
@@ -18,6 +18,13 @@ interface ListFilterBarProps {
   completedCount: number;
   clearingCompleted: boolean;
   onClearCompleted: () => Promise<void>;
+  visibleCount: number;
+  checkedCount: number;
+  allVisibleChecked: boolean;
+  someVisibleChecked: boolean;
+  onToggleSelectAll: () => void;
+  onClearSelection: () => void;
+  onRequestBulkRemove: () => void;
 }
 
 const KIND_OPTIONS: Array<{ id: KindFilter; label: string }> = [
@@ -38,9 +45,24 @@ export function ListFilterBar({
   completedCount,
   clearingCompleted,
   onClearCompleted,
+  visibleCount,
+  checkedCount,
+  allVisibleChecked,
+  someVisibleChecked,
+  onToggleSelectAll,
+  onClearSelection,
+  onRequestBulkRemove,
 }: ListFilterBarProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate =
+        someVisibleChecked && !allVisibleChecked;
+    }
+  }, [someVisibleChecked, allVisibleChecked]);
 
   useEffect(() => {
     if (completedCount === 0) {
@@ -84,9 +106,65 @@ export function ListFilterBar({
   const hasActiveFilter =
     kindFilter !== "all" || (showStatusFilter && secondaryStatus !== "all");
 
+  if (checkedCount > 0) {
+    return (
+      <div
+        role="region"
+        aria-label="Bulk selection actions"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-4 py-2"
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] font-medium text-[var(--color-ink)]">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              checked={allVisibleChecked}
+              aria-label="Select all visible downloads"
+              onChange={onToggleSelectAll}
+              className="h-4 w-4 cursor-pointer rounded-[4px] accent-[var(--color-accent)]"
+            />
+            <span className="font-mono-tabular">
+              {checkedCount} selected
+            </span>
+          </label>
+
+          <button
+            type="button"
+            onClick={onClearSelection}
+            className="phier-press inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 text-[12px] font-medium text-[var(--color-body)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+          >
+            <X size={13} strokeWidth={1.5} aria-hidden="true" />
+            <span>Clear</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onRequestBulkRemove}
+          className="phier-press inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-error)] bg-[var(--color-surface)] px-2.5 text-[12px] font-medium text-[var(--color-error)] hover:bg-[var(--color-inset)]"
+        >
+          <Trash2 size={13} strokeWidth={1.5} aria-hidden="true" />
+          <span>Delete selected ({checkedCount})</span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-4 py-2">
       <div className="flex flex-wrap items-center gap-2">
+        {visibleCount > 0 ? (
+          <input
+            ref={selectAllRef}
+            type="checkbox"
+            checked={allVisibleChecked}
+            aria-label="Select all visible downloads"
+            title="Select all visible downloads"
+            onChange={onToggleSelectAll}
+            className="h-4 w-4 cursor-pointer rounded-[4px] accent-[var(--color-accent)]"
+          />
+        ) : null}
+
         <div
           role="radiogroup"
           aria-label="Filter by type"

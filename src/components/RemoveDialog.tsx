@@ -5,13 +5,22 @@ import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import type { DownloadRecord } from "../types/download";
 
 interface RemoveDialogProps {
-  download: DownloadRecord;
+  downloads: DownloadRecord[];
   onClose: () => void;
-  onConfirm: (id: string, deleteFile: boolean) => Promise<void>;
+  onConfirm: (ids: string[], deleteFile: boolean) => Promise<void>;
+}
+
+function isActiveForCancel(status: DownloadRecord["status"]): boolean {
+  return (
+    status === "downloading" ||
+    status === "probing" ||
+    status === "verifying" ||
+    status === "queued"
+  );
 }
 
 export function RemoveDialog({
-  download,
+  downloads,
   onClose,
   onConfirm,
 }: RemoveDialogProps) {
@@ -21,16 +30,22 @@ export function RemoveDialog({
   const [deleteFile, setDeleteFile] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canDeleteDiskFile =
-    download.status === "completed" &&
-    Boolean(download.finalPath) &&
-    !download.fileMissing;
+
+  const single = downloads.length === 1 ? downloads[0] : null;
+  const diskFileCount = downloads.filter(
+    (d) => d.status === "completed" && Boolean(d.finalPath) && !d.fileMissing,
+  ).length;
+  const activeCount = downloads.filter((d) => isActiveForCancel(d.status)).length;
+  const canDeleteDiskFile = diskFileCount > 0;
 
   async function handleConfirm() {
     setSubmitting(true);
     setError(null);
     try {
-      await onConfirm(download.id, canDeleteDiskFile && deleteFile);
+      await onConfirm(
+        downloads.map((d) => d.id),
+        canDeleteDiskFile && deleteFile,
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -53,7 +68,9 @@ export function RemoveDialog({
             id="remove-dialog-title"
             className="truncate text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
           >
-            Remove download
+            {single
+              ? "Remove download"
+              : `Remove ${downloads.length} downloads`}
           </h2>
           <button
             type="button"
@@ -66,13 +83,34 @@ export function RemoveDialog({
         </div>
 
         <div className="space-y-4 p-6">
-          <p className="break-words text-[14px] text-[var(--color-body)]">
-            Remove{" "}
-            <span className="font-medium text-[var(--color-ink)]">
-              {download.filename}
-            </span>{" "}
-            from history.
-          </p>
+          {single ? (
+            <p className="break-words text-[14px] text-[var(--color-body)]">
+              Remove{" "}
+              <span className="font-medium text-[var(--color-ink)]">
+                {single.filename}
+              </span>{" "}
+              from history.
+            </p>
+          ) : (
+            <p className="break-words text-[14px] text-[var(--color-body)]">
+              Remove{" "}
+              <span className="font-medium text-[var(--color-ink)]">
+                {downloads.length} selected downloads
+              </span>{" "}
+              from history.
+            </p>
+          )}
+
+          {!single && activeCount > 0 ? (
+            <p className="rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-3 py-2 text-[12px] text-[var(--color-body)]">
+              Includes{" "}
+              <span className="font-medium text-[var(--color-ink)]">
+                {activeCount} active{" "}
+                {activeCount === 1 ? "transfer" : "transfers"}
+              </span>{" "}
+              that will be cancelled and cleaned up.
+            </p>
+          ) : null}
 
           {canDeleteDiskFile ? (
             <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
@@ -81,7 +119,11 @@ export function RemoveDialog({
                 checked={deleteFile}
                 onChange={(e) => setDeleteFile(e.target.checked)}
               />
-              <span>Also delete file from disk</span>
+              <span>
+                {single
+                  ? "Also delete file from disk"
+                  : `Also delete ${diskFileCount} ${diskFileCount === 1 ? "file" : "files"} from disk`}
+              </span>
             </label>
           ) : null}
 
@@ -106,7 +148,7 @@ export function RemoveDialog({
               onClick={() => void handleConfirm()}
               className="phier-press h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
             >
-              Remove
+              {single ? "Remove" : `Remove ${downloads.length}`}
             </button>
           </div>
         </div>

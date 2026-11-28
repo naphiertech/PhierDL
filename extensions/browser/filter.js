@@ -94,6 +94,43 @@ export function extractExtension(filename, rawUrl) {
   return candidate.slice(dotIdx + 1).toLowerCase();
 }
 
+const SHORT_LINK_COOKIE_PARENTS = [
+  ["fb.watch", "https://www.facebook.com/"],
+  ["fb.gg", "https://www.facebook.com/"],
+  ["youtu.be", "https://www.youtube.com/"],
+  ["redd.it", "https://www.reddit.com/"],
+  ["vm.tiktok.com", "https://www.tiktok.com/"],
+  ["vt.tiktok.com", "https://www.tiktok.com/"],
+  ["b23.tv", "https://www.bilibili.com/"],
+  ["pin.it", "https://www.pinterest.com/"],
+  ["dai.ly", "https://www.dailymotion.com/"],
+];
+
+/**
+ * Returns the ordered list of URLs to query in `chrome.cookies.getAll` for a handoff target.
+ * Known short-link hosts include their parent platform origin so logged-in session cookies
+ * are attached before redirects resolve.
+ */
+export function resolveCookieLookupUrls(rawUrl) {
+  if (!isHttpUrl(rawUrl)) return [];
+  const trimmed = rawUrl.trim();
+  const urls = [trimmed];
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    for (const [shortHost, parentUrl] of SHORT_LINK_COOKIE_PARENTS) {
+      if (host === shortHost || host.endsWith(`.${shortHost}`)) {
+        if (!urls.includes(parentUrl)) {
+          urls.push(parentUrl);
+        }
+        break;
+      }
+    }
+  } catch {
+    // Ignore malformed URLs after initial check.
+  }
+  return urls;
+}
+
 export function normalizeMime(rawMime) {
   if (typeof rawMime !== "string") return "";
   const semi = rawMime.indexOf(";");

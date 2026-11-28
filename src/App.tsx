@@ -294,7 +294,11 @@ export default function App() {
     open: boolean;
     queue: QueueRecord | null;
   }>({ open: false, queue: null });
-  const [removeTarget, setRemoveTarget] = useState<DownloadRecord | null>(null);
+  const [removeTargets, setRemoveTargets] = useState<DownloadRecord[] | null>(
+    null,
+  );
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const lastCheckedIdRef = useRef<string | null>(null);
   const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -671,6 +675,85 @@ export default function App() {
     [downloads, selectedId],
   );
 
+  // Prune checked IDs whenever visible downloads change so hidden rows cannot be deleted.
+  useEffect(() => {
+    const visibleSet = new Set(filteredDownloads.map((d) => d.id));
+    setCheckedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (lastCheckedIdRef.current && !visibleSet.has(lastCheckedIdRef.current)) {
+      lastCheckedIdRef.current = null;
+    }
+  }, [filteredDownloads]);
+
+  const checkedDownloads = useMemo(
+    () => filteredDownloads.filter((d) => checkedIds.has(d.id)),
+    [filteredDownloads, checkedIds],
+  );
+
+  const allVisibleChecked =
+    filteredDownloads.length > 0 &&
+    checkedDownloads.length === filteredDownloads.length;
+  const someVisibleChecked =
+    checkedDownloads.length > 0 &&
+    checkedDownloads.length < filteredDownloads.length;
+
+  const handleToggleCheck = useCallback(
+    (id: string, shiftKey: boolean) => {
+      const anchorId = lastCheckedIdRef.current;
+      lastCheckedIdRef.current = id;
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && anchorId) {
+          const anchorIdx = filteredDownloads.findIndex(
+            (d) => d.id === anchorId,
+          );
+          const targetIdx = filteredDownloads.findIndex((d) => d.id === id);
+          if (anchorIdx >= 0 && targetIdx >= 0) {
+            const start = Math.min(anchorIdx, targetIdx);
+            const end = Math.max(anchorIdx, targetIdx);
+            for (let i = start; i <= end; i += 1) {
+              const row = filteredDownloads[i];
+              if (row) next.add(row.id);
+            }
+            return next;
+          }
+        }
+        if (next.has(id)) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+        return next;
+      });
+    },
+    [filteredDownloads],
+  );
+
+  const handleToggleSelectAll = useCallback(() => {
+    if (allVisibleChecked) {
+      setCheckedIds(new Set());
+      lastCheckedIdRef.current = null;
+      return;
+    }
+    setCheckedIds(new Set(filteredDownloads.map((d) => d.id)));
+  }, [allVisibleChecked, filteredDownloads]);
+
+  const handleClearSelection = useCallback(() => {
+    setCheckedIds(new Set());
+    lastCheckedIdRef.current = null;
+  }, []);
+
   const activeQueue = useMemo(
     () =>
       activeNav.kind === "queue"
@@ -731,7 +814,7 @@ export default function App() {
       const modalOpen =
         addOpen ||
         queueDialogState.open ||
-        removeTarget !== null ||
+        removeTargets !== null ||
         shortcutsOpen;
 
       if (event.key === "Escape") {
@@ -739,8 +822,8 @@ export default function App() {
           setShortcutsOpen(false);
           return;
         }
-        if (removeTarget) {
-          setRemoveTarget(null);
+        if (removeTargets) {
+          setRemoveTargets(null);
           return;
         }
         if (queueDialogState.open) {
@@ -756,6 +839,10 @@ export default function App() {
             setAddOpen(false);
             return [];
           });
+          return;
+        }
+        if (checkedDownloads.length > 0) {
+          handleClearSelection();
           return;
         }
         if (selectedId) {
@@ -849,9 +936,16 @@ export default function App() {
         return;
       }
 
-      if (event.key === "Delete" && selectedDownload) {
-        event.preventDefault();
-        setRemoveTarget(selectedDownload);
+      if (event.key === "Delete") {
+        if (checkedDownloads.length > 0) {
+          event.preventDefault();
+          setRemoveTargets(checkedDownloads);
+          return;
+        }
+        if (selectedDownload) {
+          event.preventDefault();
+          setRemoveTargets([selectedDownload]);
+        }
       }
     }
 
@@ -860,12 +954,14 @@ export default function App() {
   }, [
     activeNav,
     addOpen,
+    checkedDownloads,
     filteredDownloads,
+    handleClearSelection,
     handlePause,
     handleResume,
     handleToggleSidebar,
     queueDialogState.open,
-    removeTarget,
+    removeTargets,
     selectedDownload,
     selectedId,
     shortcutsOpen,
@@ -877,7 +973,7 @@ export default function App() {
       if (
         addOpen ||
         queueDialogState.open ||
-        removeTarget !== null ||
+        removeTargets !== null ||
         shortcutsOpen ||
         isInteractiveTarget(event.target)
       ) {
@@ -893,7 +989,7 @@ export default function App() {
 
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [addOpen, queueDialogState.open, removeTarget, shortcutsOpen]);
+  }, [addOpen, queueDialogState.open, removeTargets, shortcutsOpen]);
 
   async function handleAddDownload(request: AddDownloadRequest) {
     const created = await addDownload(request);
@@ -911,10 +1007,51 @@ export default function App() {
     }
   }
 
-  async function handleRemove(id: string, deleteFile: boolean) {
-    await removeDownload(id, deleteFile);
-    setDownloads((prev) => prev.filter((d) => d.id !== id));
-    setSelectedId((curr) => (curr === id ? null : curr));
+  async function handleRemoveMany(ids: string[], deleteFile: boolean) {
+    if (ids.length === 0) return;
+    if (ids.length === 1) {
+      const targetId = ids[0]!;
+      await removeDownload(targetId, deleteFile);
+      setDownloads((prev) => prev.filter((d) => d.id !== targetId));
+      setSelectedId((curr) => (curr === targetId ? null : curr));
+      setCheckedIds((prev) => {
+        if (!prev.has(targetId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+      return;
+    }
+
+    const results = await Promise.allSettled(
+      ids.map((id) => removeDownload(id, deleteFile)),
+    );
+    const removedIds = new Set<string>();
+    let firstError: unknown = null;
+    results.forEach((res, idx) => {
+      const id = ids[idx];
+      if (res.status === "fulfilled" && id) {
+        removedIds.add(id);
+      } else if (res.status === "rejected" && firstError === null) {
+        firstError = res.reason;
+      }
+    });
+
+    if (removedIds.size > 0) {
+      setDownloads((prev) => prev.filter((d) => !removedIds.has(d.id)));
+      setSelectedId((curr) => (curr && removedIds.has(curr) ? null : curr));
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of removedIds) next.delete(id);
+        return next;
+      });
+    }
+
+    if (firstError !== null) {
+      throw firstError instanceof Error
+        ? firstError
+        : new Error(String(firstError));
+    }
   }
 
   async function handleClearCompleted() {
@@ -1144,7 +1281,7 @@ export default function App() {
     if (
       addOpen ||
       queueDialogState.open ||
-      removeTarget !== null ||
+      removeTargets !== null ||
       shortcutsOpen
     ) {
       return;
@@ -1181,7 +1318,7 @@ export default function App() {
     if (
       addOpen ||
       queueDialogState.open ||
-      removeTarget !== null ||
+      removeTargets !== null ||
       shortcutsOpen
     ) {
       return;
@@ -1278,6 +1415,17 @@ export default function App() {
             completedCount={statusCounts.completed}
             clearingCompleted={clearingCompleted}
             onClearCompleted={handleClearCompleted}
+            visibleCount={filteredDownloads.length}
+            checkedCount={checkedDownloads.length}
+            allVisibleChecked={allVisibleChecked}
+            someVisibleChecked={someVisibleChecked}
+            onToggleSelectAll={handleToggleSelectAll}
+            onClearSelection={handleClearSelection}
+            onRequestBulkRemove={() => {
+              if (checkedDownloads.length > 0) {
+                setRemoveTargets(checkedDownloads);
+              }
+            }}
           />
         ) : null}
         {clipboardUrl ? (
@@ -1357,6 +1505,7 @@ export default function App() {
               <DownloadList
                 downloads={filteredDownloads}
                 selectedId={selectedId}
+                checkedIds={checkedIds}
                 focusSelectedSeq={focusSelectedSeq}
                 canReorderQueue={
                   activeNav.kind === "queue" && sortKey === "default"
@@ -1364,11 +1513,12 @@ export default function App() {
                 onSelect={(id) =>
                   setSelectedId((prev) => (prev === id ? null : id))
                 }
+                onToggleCheck={handleToggleCheck}
                 onPause={handlePause}
                 onResume={handleResume}
                 onRetry={handleRetry}
                 onCancel={handleCancel}
-                onRequestRemove={setRemoveTarget}
+                onRequestRemove={(item) => setRemoveTargets([item])}
                 onOpenFile={handleOpenFile}
                 onRevealFile={handleRevealFile}
                 onCopyUrl={handleCopyUrl}
@@ -1400,7 +1550,7 @@ export default function App() {
           onOpenFile={handleOpenFile}
           onRevealFile={handleRevealFile}
           onCopyUrl={handleCopyUrl}
-          onRequestRemove={setRemoveTarget}
+          onRequestRemove={(item) => setRemoveTargets([item])}
         />
       ) : null}
 
@@ -1447,11 +1597,11 @@ export default function App() {
         />
       ) : null}
 
-      {removeTarget ? (
+      {removeTargets && removeTargets.length > 0 ? (
         <RemoveDialog
-          download={removeTarget}
-          onClose={() => setRemoveTarget(null)}
-          onConfirm={handleRemove}
+          downloads={removeTargets}
+          onClose={() => setRemoveTargets(null)}
+          onConfirm={handleRemoveMany}
         />
       ) : null}
 

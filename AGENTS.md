@@ -11,3 +11,7 @@ Default five canonical roles (`needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Documentation gate
+
+Every user-facing feature or behavioral change MUST create or update its spec under `.scratch/<feature-slug>/spec.md` (with `Status:` kept current, plus `extensions/browser/README.md` when browser extension behavior changes) before declaring work done or committing. Never commit feature or behavior changes in `src/`, `crates/`, or `extensions/` without matching documentation.

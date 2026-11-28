@@ -1544,4 +1544,109 @@ describe("PhierDL App", () => {
       "https://cdn.example.com/archive.tar.gz",
     );
   });
+
+  it("supports multi-select checkboxes, Shift+click range, Select all, Escape clear, view pruning, and bulk delete", async () => {
+    const user = userEvent.setup();
+    const doneVideo = makeRecord({
+      id: "dl-1",
+      filename: "reel-1080p.mp4",
+      kind: "media",
+      status: "completed",
+      finalPath: "C:/Downloads/PhierDL/Video/reel-1080p.mp4",
+      fileMissing: false,
+      categoryId: "video",
+    });
+    const failedVideo = makeRecord({
+      id: "dl-2",
+      filename: "broken-clip.mp4",
+      kind: "media",
+      status: "failed",
+      errorMessage: "media tool error",
+      categoryId: "video",
+    });
+    const activeArchive = makeRecord({
+      id: "dl-3",
+      filename: "sdk-bundle.zip",
+      kind: "http",
+      status: "downloading",
+      categoryId: "archives",
+    });
+    mocks.listDownloads.mockResolvedValue([
+      doneVideo,
+      failedVideo,
+      activeArchive,
+    ]);
+
+    render(<App />);
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("reel-1080p.mp4")).toBeInTheDocument();
+
+    // Checking a row selects it for bulk actions without opening the Inspector.
+    const cb1 = screen.getByRole("checkbox", { name: /select reel-1080p\.mp4/i });
+    const cb3 = screen.getByRole("checkbox", { name: /select sdk-bundle\.zip/i });
+    await user.click(cb1);
+    expect(screen.queryByLabelText("Download inspector")).not.toBeInTheDocument();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+    // Shift+click on the 3rd row selects the contiguous range (all 3 rows).
+    fireEvent.click(cb3, { shiftKey: true });
+    expect(screen.getByText("3 selected")).toBeInTheDocument();
+
+    // Clear button deselects all; Select all re-selects; Escape clears selection.
+    await user.click(screen.getByRole("button", { name: /^clear$/i }));
+    expect(screen.queryByText(/selected/i)).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("checkbox", { name: /select all visible downloads/i }),
+    );
+    expect(screen.getByText("3 selected")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText(/selected/i)).not.toBeInTheDocument();
+
+    // Check 1 completed (with disk file) + 1 active transfer, then press Delete to open bulk RemoveDialog.
+    await user.click(
+      screen.getByRole("checkbox", { name: /select reel-1080p\.mp4/i }),
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: /select sdk-bundle\.zip/i }),
+    );
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+    // Move focus off the checkbox input so global Delete shortcut triggers bulk removal.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard("{Delete}");
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: /remove 2 downloads/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/1 active transfer/i),
+    ).toBeInTheDocument();
+    const deleteDiskCheckbox = within(dialog).getByRole("checkbox", {
+      name: /also delete 1 file from disk/i,
+    });
+    expect(deleteDiskCheckbox).not.toBeChecked();
+    await user.click(deleteDiskCheckbox);
+    await user.click(within(dialog).getByRole("button", { name: /remove 2/i }));
+
+    await waitFor(() => {
+      expect(mocks.removeDownload).toHaveBeenCalledWith("dl-1", true);
+      expect(mocks.removeDownload).toHaveBeenCalledWith("dl-3", true);
+      expect(within(main).queryByText("reel-1080p.mp4")).not.toBeInTheDocument();
+      expect(within(main).queryByText("sdk-bundle.zip")).not.toBeInTheDocument();
+    });
+    expect(within(main).getByText("broken-clip.mp4")).toBeInTheDocument();
+
+    // Selecting remaining failed item and switching to Completed view prunes hidden selection.
+    await user.click(
+      screen.getByRole("checkbox", { name: /select broken-clip\.mp4/i }),
+    );
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^completed/i }));
+    await waitFor(() => {
+      expect(screen.queryByText(/1 selected/i)).not.toBeInTheDocument();
+    });
+  });
 });

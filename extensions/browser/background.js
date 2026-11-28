@@ -3,6 +3,7 @@ import {
   extractBasename,
   isHttpUrl,
   normalizeConfig,
+  resolveCookieLookupUrls,
   shouldInterceptDownload,
 } from "./filter.js";
 
@@ -43,20 +44,38 @@ async function isPhierDLOnline(port) {
 
 async function readCookieHeader(url, incognito) {
   try {
+    const lookupUrls = resolveCookieLookupUrls(url);
+    if (lookupUrls.length === 0) return null;
+
+    let storeId;
     if (incognito) {
       if (typeof chrome.cookies.getAllCookieStores !== "function") {
         return null;
       }
       const stores = await chrome.cookies.getAllCookieStores();
-      const incogStore = stores.find((s) => s.id && s.id !== "0" && s.id !== "firefox-default");
+      const incogStore = stores.find(
+        (s) => s.id && s.id !== "0" && s.id !== "firefox-default",
+      );
       if (!incogStore) return null;
-      const cookies = await chrome.cookies.getAll({ url, storeId: incogStore.id });
-      if (!cookies || cookies.length === 0) return null;
-      return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+      storeId = incogStore.id;
     }
-    const cookies = await chrome.cookies.getAll({ url });
-    if (!cookies || cookies.length === 0) return null;
-    return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+
+    const seen = new Map();
+    for (const lookupUrl of lookupUrls) {
+      const query = storeId ? { url: lookupUrl, storeId } : { url: lookupUrl };
+      const cookies = await chrome.cookies.getAll(query);
+      if (!cookies) continue;
+      for (const cookie of cookies) {
+        if (cookie?.name && !seen.has(cookie.name)) {
+          seen.set(cookie.name, cookie.value);
+        }
+      }
+    }
+
+    if (seen.size === 0) return null;
+    return Array.from(seen.entries())
+      .map(([name, value]) => `${name}=${value}`)
+      .join("; ");
   } catch {
     return null;
   }

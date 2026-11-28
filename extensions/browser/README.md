@@ -21,6 +21,6 @@ Hands off matching downloads from Chrome, Edge, Brave, and Firefox to the PhierD
 
 ## Features & Fallback Behavior
 - Toggle **Intercept downloads** in the popup to pause or resume pre-Save-As capture immediately.
-- Click **Download current tab** in the popup (or right-click any link/video/page and choose **Download with PhierDL**) to hand off the active page or media URL directly with session cookies.
+- Click **Download current tab** in the popup (or right-click any link/video/page and choose **Download with PhierDL**) to hand off the active page or media URL directly with session cookies (short links such as `fb.watch`, `youtu.be`, `redd.it`, and `vm.tiktok.com` automatically attach their parent platform's cookies).
 - Browser downloads are only cancelled after PhierDL confirms acceptance (`201 Created` or `202 Accepted`).
 - If PhierDL is closed, unreachable, or rejects the handoff, the browser continues the download normally with zero interruption.

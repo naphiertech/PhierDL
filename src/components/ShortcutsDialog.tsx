@@ -13,9 +13,10 @@ const SHORTCUTS: Array<{ keys: string[]; label: string }> = [
   { keys: ["Ctrl", "B"], label: "Toggle sidebar" },
   { keys: ["Ctrl", "V"], label: "Paste URL to download" },
   { keys: ["↑", "↓"], label: "Select previous / next download" },
+  { keys: ["Shift", "Click"], label: "Select range of downloads" },
   { keys: ["Space"], label: "Pause or resume selected download" },
-  { keys: ["Delete"], label: "Remove selected download" },
-  { keys: ["Esc"], label: "Close dialog, inspector, or settings" },
+  { keys: ["Delete"], label: "Remove selected or checked downloads" },
+  { keys: ["Esc"], label: "Close dialog, clear selection, or close inspector" },
   { keys: ["?"], label: "Show keyboard shortcuts" },
 ];
 

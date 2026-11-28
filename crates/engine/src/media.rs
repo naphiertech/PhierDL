@@ -39,14 +39,50 @@ const MEDIA_SITE_HOSTS: &[&str] = &[
     "x.com",
     "twitter.com",
     "instagram.com",
+    "threads.net",
+    "threads.com",
     "reddit.com",
     "redd.it",
     "bilibili.com",
+    "b23.tv",
     "rumble.com",
     "bandcamp.com",
     "facebook.com",
     "fb.watch",
+    "fb.gg",
     "streamable.com",
+    "kick.com",
+    "pinterest.com",
+    "pin.it",
+    "linkedin.com",
+    "loom.com",
+    "odysee.com",
+];
+
+/// Maps known multi-subdomain and short-link media hosts to their parent cookie domain
+/// so Netscape cookie jars cover redirects and API/player subdomains safely.
+const SUBDOMAIN_COOKIE_DOMAINS: &[(&str, &str)] = &[
+    ("youtube.com", ".youtube.com"),
+    ("youtu.be", ".youtube.com"),
+    ("facebook.com", ".facebook.com"),
+    ("fb.watch", ".facebook.com"),
+    ("fb.gg", ".facebook.com"),
+    ("instagram.com", ".instagram.com"),
+    ("threads.net", ".threads.net"),
+    ("threads.com", ".threads.com"),
+    ("tiktok.com", ".tiktok.com"),
+    ("x.com", ".x.com"),
+    ("twitter.com", ".twitter.com"),
+    ("reddit.com", ".reddit.com"),
+    ("redd.it", ".reddit.com"),
+    ("twitch.tv", ".twitch.tv"),
+    ("vimeo.com", ".vimeo.com"),
+    ("bilibili.com", ".bilibili.com"),
+    ("b23.tv", ".bilibili.com"),
+    ("pinterest.com", ".pinterest.com"),
+    ("pin.it", ".pinterest.com"),
+    ("linkedin.com", ".linkedin.com"),
+    ("kick.com", ".kick.com"),
 ];
 
 const DIRECT_NON_MEDIA_EXTENSIONS: &[&str] = &[
@@ -101,7 +137,7 @@ pub fn is_youtube_url(raw: &str) -> bool {
 }
 
 /// Returns `true` if a `yt-dlp` error indicates authentication/age-gating where retrying with
-/// browser cookies can unlock the stream.
+/// browser cookies (or handing off from the browser extension) can unlock the stream.
 fn error_requires_auth_cookies(err_msg: &str) -> bool {
     let lower = err_msg.to_ascii_lowercase();
     lower.contains("sign in")
@@ -111,7 +147,43 @@ fn error_requires_auth_cookies(err_msg: &str) -> bool {
         || lower.contains("premium members")
         || lower.contains("private video")
         || lower.contains("login required")
+        || lower.contains("logged in")
+        || lower.contains("not logged-in")
+        || lower.contains("registered users")
+        || lower.contains("cookies are needed")
+        || lower.contains("authentication required")
         || lower.contains("use --cookies")
+        || lower.contains("only available for")
+        || lower.contains("cannot parse data")
+}
+
+/// Appends an actionable browser-extension hint when a cookie-free attempt hits a login wall.
+fn enrich_auth_error(err: EngineError, had_cookies: bool) -> EngineError {
+    if had_cookies {
+        return err;
+    }
+    match err {
+        EngineError::MediaTool(msg) if error_requires_auth_cookies(&msg) => EngineError::MediaTool(
+            format!(
+                "{msg} — Sign-in required: open this page in your browser and send it via the PhierDL extension."
+            ),
+        ),
+        other => other,
+    }
+}
+
+/// Resolves the Netscape cookie domain and `include_subdomains` flag for a target URL host.
+fn cookie_scope_for_host(host: &str) -> (&str, bool) {
+    let lower = host.to_ascii_lowercase();
+    for &(suffix, cookie_domain) in SUBDOMAIN_COOKIE_DOMAINS {
+        if lower
+            .strip_suffix(suffix)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        {
+            return (cookie_domain, true);
+        }
+    }
+    (host, false)
 }
 
 /// Returns `true` if a `yt-dlp` error with cookies indicates SABR/web-client format exhaustion
@@ -146,7 +218,7 @@ pub fn build_probe_args(
     if let Some(cookie_path) = cookies_file {
         args.push(format!("--cookies={}", cookie_path.to_string_lossy()));
     }
-    if !is_youtube_url(url) {
+    if !is_media_site_url(url) {
         append_safe_header_args(&mut args, headers);
     }
     args.push("--".to_string());
@@ -198,6 +270,10 @@ pub fn build_download_args(spec: &MediaDownloadArgsSpec<'_>) -> Vec<String> {
 
     args.push("-f".to_string());
     args.push(spec.preset.format_selector().to_string());
+    if let Some(sort) = spec.preset.format_sort() {
+        args.push("-S".to_string());
+        args.push(sort.to_string());
+    }
 
     if spec.preset.is_audio_only() {
         args.push("-x".to_string());
@@ -236,9 +312,10 @@ pub fn build_download_args(spec: &MediaDownloadArgsSpec<'_>) -> Vec<String> {
     args.push(format!("--paths={}", spec.dest_dir.to_string_lossy()));
     args.push(format!("--output={}", spec.output_template));
 
-    // For YouTube/YouTube Music, let yt-dlp manage its own InnerTube per-client User-Agent
-    // and Referer headers rather than overriding them with Chrome's desktop UA.
-    if !is_youtube_url(spec.url) {
+    // For known media sites (YouTube, Facebook, Instagram, TikTok, etc.), let yt-dlp manage
+    // its own extractor-tuned User-Agent and Referer headers rather than overriding them with
+    // desktop browser headers. Keep custom header forwarding for generic probed URLs.
+    if !is_media_site_url(spec.url) {
         append_safe_header_args(&mut args, spec.headers);
     }
 
@@ -329,13 +406,14 @@ async fn create_scoped_cookie_file(
         {
             continue;
         }
-        // YouTube shares auth cookies (SAPISID/SID) across `.youtube.com` subdomains
-        // (`www.youtube.com`, `music.youtube.com`); scope other hosts strictly to exact host.
-        if is_youtube_url(url) {
-            content.push_str(&format!(".youtube.com\tTRUE\t/\t{secure_flag}\t0\t{n}\t{v}\n"));
-        } else {
-            content.push_str(&format!("{host}\tFALSE\t/\t{secure_flag}\t0\t{n}\t{v}\n"));
-        }
+        // Scope known multi-subdomain media platforms (`.facebook.com`, `.youtube.com`, etc.)
+        // with `TRUE` so cookies survive redirects and API/player subdomain hops; keep unknown
+        // hosts strictly scoped to exact host (`FALSE`).
+        let (cookie_domain, include_subdomains) = cookie_scope_for_host(host);
+        let sub_flag = if include_subdomains { "TRUE" } else { "FALSE" };
+        content.push_str(&format!(
+            "{cookie_domain}\t{sub_flag}\t/\t{secure_flag}\t0\t{n}\t{v}\n"
+        ));
         count += 1;
     }
     if count == 0 {
@@ -415,11 +493,24 @@ fn parse_optional_u64(raw: &str) -> Option<u64> {
 
 #[derive(Debug, Deserialize)]
 struct RawYtDlpFormat {
+    width: Option<u32>,
     height: Option<u32>,
     vcodec: Option<String>,
     acodec: Option<String>,
     filesize: Option<u64>,
     filesize_approx: Option<u64>,
+}
+
+impl RawYtDlpFormat {
+    /// Returns the video's shorter dimension (`min(width, height)`) when both are known so
+    /// vertical Reels/Shorts/TikToks (`1080x1920`) report `1080` rather than `1920`.
+    fn effective_resolution(&self) -> Option<u32> {
+        match (self.width, self.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some(w.min(h)),
+            (_, Some(h)) if h > 0 => Some(h),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -466,11 +557,11 @@ pub fn parse_probe_json(url: &str, raw_json: &str) -> Result<MediaProbeResult, E
         || url_has_list_param
         || playlist_count.is_some_and(|c| c > 1);
 
-    let max_video_height = parsed
+    let max_video_res = parsed
         .formats
         .iter()
         .filter(|f| f.vcodec.as_deref() != Some("none"))
-        .filter_map(|f| f.height)
+        .filter_map(RawYtDlpFormat::effective_resolution)
         .max();
 
     let best_audio_size = parsed
@@ -485,9 +576,9 @@ pub fn parse_probe_json(url: &str, raw_json: &str) -> Result<MediaProbeResult, E
 
     let mut formats = Vec::new();
     for preset in MediaFormatPreset::ALL {
-        if let Some(cap_height) = preset.max_height()
-            && let Some(max_h) = max_video_height
-            && max_h < cap_height
+        if let Some(cap_res) = preset.max_height()
+            && let Some(max_res) = max_video_res
+            && max_res < cap_res
         {
             continue;
         }
@@ -526,12 +617,17 @@ fn estimate_video_preset_size(
     let best_video = formats
         .iter()
         .filter(|f| f.vcodec.as_deref() != Some("none"))
-        .filter(|f| match (max_height, f.height) {
-            (Some(cap), Some(h)) => h <= cap,
+        .filter(|f| match (max_height, f.effective_resolution()) {
+            (Some(cap), Some(res)) => res <= cap,
             (Some(_), None) => false,
             (None, _) => true,
         })
-        .max_by_key(|f| (f.height.unwrap_or(0), f.filesize.or(f.filesize_approx).unwrap_or(0)))?;
+        .max_by_key(|f| {
+            (
+                f.effective_resolution().unwrap_or(0),
+                f.filesize.or(f.filesize_approx).unwrap_or(0),
+            )
+        })?;
 
     let video_size = best_video.filesize.or(best_video.filesize_approx)?;
     if best_video.acodec.as_deref() == Some("none") {
@@ -595,7 +691,7 @@ pub async fn probe_media_url(
                 )
                 .await;
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(enrich_auth_error(err, has_cookies)),
         }
     }
 
@@ -613,7 +709,7 @@ pub async fn probe_media_url(
         Err(err) if cookie_file.is_some() && error_suggests_cookie_free_retry(&err.to_string()) => {
             run_probe_once(&yt_dlp, parsed_url.as_str(), headers, None, js_ref).await
         }
-        Err(err) => Err(err),
+        Err(err) => Err(enrich_auth_error(err, cookie_file.is_some())),
     }
 }
 
@@ -943,7 +1039,7 @@ pub async fn run_media_transfer(
                 AttemptOutcome::Completed(fp) => fp,
             }
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(enrich_auth_error(err, has_cookies)),
     };
 
     let fallback_path = dest_dir.join(&resolved_filename);

@@ -530,17 +530,21 @@ impl MediaFormatPreset {
 
     pub const fn format_selector(self) -> &'static str {
         match self {
-            Self::BestMp4 => "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-            Self::Video1080p => {
-                "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]"
-            }
-            Self::Video720p => {
-                "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]"
-            }
-            Self::Video480p => {
-                "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]"
-            }
+            Self::BestMp4 | Self::Video1080p | Self::Video720p | Self::Video480p => "bv*+ba/b",
             Self::AudioMp3 | Self::AudioM4a => "bestaudio/best",
+        }
+    }
+
+    /// `yt-dlp` format-sort (`-S`) expression preferring MP4/M4A and resolution-aware caps.
+    /// Using `res:<N>` compares `min(width, height)` so portrait Reels/Shorts/TikToks (`1080x1920`)
+    /// and streams lacking explicit height metadata fall back cleanly instead of failing.
+    pub const fn format_sort(self) -> Option<&'static str> {
+        match self {
+            Self::BestMp4 => Some("ext:mp4:m4a"),
+            Self::Video1080p => Some("res:1080,ext:mp4:m4a"),
+            Self::Video720p => Some("res:720,ext:mp4:m4a"),
+            Self::Video480p => Some("res:480,ext:mp4:m4a"),
+            Self::AudioMp3 | Self::AudioM4a => None,
         }
     }
 }

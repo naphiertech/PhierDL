@@ -31,6 +31,7 @@ export declare function extractExtension(
   filename: string,
   rawUrl: string,
 ): string;
+export declare function resolveCookieLookupUrls(rawUrl: unknown): string[];
 export declare function normalizeMime(rawMime: unknown): string;
 export declare function shouldInterceptDownload(
   item: BrowserDownloadItemLike,

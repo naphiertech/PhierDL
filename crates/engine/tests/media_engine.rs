@@ -272,6 +272,17 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     assert!(is_media_site_url("https://youtu.be/dQw4w9WgXcQ"));
     assert!(is_media_site_url("https://music.youtube.com/watch?v=abc&list=PL123"));
     assert!(is_media_site_url("https://vimeo.com/123456"));
+    assert!(is_media_site_url("https://www.facebook.com/reel/1156615013468242"));
+    assert!(is_media_site_url("https://www.facebook.com/watch/?v=998877"));
+    assert!(is_media_site_url("https://www.facebook.com/share/r/1AbCdEf/"));
+    assert!(is_media_site_url("https://fb.watch/abc123/"));
+    assert!(is_media_site_url("https://fb.gg/v/abc123/"));
+    assert!(is_media_site_url("https://www.threads.net/@user/post/123"));
+    assert!(is_media_site_url("https://kick.com/streamer/videos/123"));
+    assert!(is_media_site_url("https://pin.it/abc123"));
+    assert!(is_media_site_url("https://b23.tv/abc123"));
+    assert!(is_media_site_url("https://www.loom.com/share/abc123"));
+    assert!(is_media_site_url("https://odysee.com/@channel/video"));
     assert!(!is_media_site_url("https://www.mediafire.com/file/abc/archive.zip"));
     assert!(!is_media_site_url("https://youtube.com/static/sdk.zip"));
     assert!(is_media_site_url("https://youtube.com/.zip"));
@@ -292,46 +303,57 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     let mut headers = BTreeMap::new();
     headers.insert("Cookie".to_string(), "SID=abc".to_string());
     headers.insert("Authorization".to_string(), "Bearer secret".to_string());
-    headers.insert("Referer".to_string(), "https://vimeo.com/".to_string());
+    headers.insert("Referer".to_string(), "https://video.example.org/".to_string());
     headers.insert("User-Agent".to_string(), "Mozilla/5.0 Chrome/131".to_string());
     headers.insert("X-Bad\r\nKey".to_string(), "evil".to_string());
 
-    // Non-YouTube probe preserves safe headers, passes cookies and JS runtime, strips credentials.
-    let vimeo_probe_args = build_probe_args(
-        "https://vimeo.com/123456",
+    // Generic custom-probed URL preserves safe headers, passes cookies and JS runtime, strips credentials.
+    let generic_probe_args = build_probe_args(
+        "https://video.example.org/watch/123456",
         &headers,
         Some(Path::new("C:/tmp/cookies.txt")),
         Some(("node", Path::new("C:/Tools/node.exe"))),
     );
-    assert!(vimeo_probe_args.contains(&"--dump-single-json".to_string()));
-    assert!(vimeo_probe_args.contains(&"--no-playlist".to_string()));
-    assert!(vimeo_probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
-    assert!(vimeo_probe_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
-    assert!(vimeo_probe_args.contains(&"--add-header=Referer:https://vimeo.com/".to_string()));
+    assert!(generic_probe_args.contains(&"--dump-single-json".to_string()));
+    assert!(generic_probe_args.contains(&"--no-playlist".to_string()));
+    assert!(generic_probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
+    assert!(generic_probe_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
     assert!(
-        !vimeo_probe_args
+        generic_probe_args.contains(&"--add-header=Referer:https://video.example.org/".to_string())
+    );
+    assert!(
+        !generic_probe_args
             .iter()
             .any(|a| a.contains("SID=abc") || a.contains("Bearer secret") || a.contains("evil")),
         "Cookie, Authorization, and malformed headers must never pass via global --add-header"
     );
 
-    // YouTube/YouTube Music probe omits Chrome User-Agent/Referer overrides so yt-dlp's InnerTube clients work.
-    let yt_probe_args = build_probe_args(
+    // Known media sites (YouTube, Facebook, Instagram, TikTok, Vimeo) omit browser UA/Referer overrides
+    // so yt-dlp's extractors use their native API/client headers.
+    for media_url in [
         "https://music.youtube.com/watch?v=abc&list=PL1",
-        &headers,
-        None,
-        Some(("node", Path::new("C:/Tools/node.exe"))),
-    );
-    assert!(yt_probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
-    assert!(
-        !yt_probe_args.iter().any(|a| a.starts_with("--add-header=")),
-        "YouTube/YouTube Music must not override InnerTube client headers via --add-header"
-    );
+        "https://www.facebook.com/reel/1156615013468242",
+        "https://www.instagram.com/reel/abc123/",
+        "https://www.tiktok.com/@user/video/123456",
+        "https://vimeo.com/123456",
+    ] {
+        let probe_args = build_probe_args(
+            media_url,
+            &headers,
+            None,
+            Some(("node", Path::new("C:/Tools/node.exe"))),
+        );
+        assert!(probe_args.contains(&"--js-runtimes=node:C:/Tools/node.exe".to_string()));
+        assert!(
+            !probe_args.iter().any(|a| a.starts_with("--add-header=")),
+            "Known media site {media_url} must not override extractor headers via --add-header"
+        );
+    }
 
-    // Single video (--no-playlist, --no-simulate, --no-quiet, --continue on resume) + rate limit + ffmpeg + js_runtime.
+    // Single video (--no-playlist, --no-simulate, --no-quiet, --continue on resume) + portrait-safe -f/-S + rate limit + ffmpeg + js_runtime.
     let video_args = build_download_args(&MediaDownloadArgsSpec {
-        url: "https://www.youtube.com/watch?v=abc&list=PL1",
-        preset: MediaFormatPreset::Video720p,
+        url: "https://www.facebook.com/reel/1156615013468242",
+        preset: MediaFormatPreset::Video1080p,
         media_playlist: false,
         dest_dir: Path::new("C:/Downloads/Video"),
         output_template: "100%% demo.%(ext)s",
@@ -347,6 +369,10 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     assert!(video_args.contains(&"--no-quiet".to_string()));
     assert!(video_args.contains(&"--no-playlist".to_string()));
     assert!(video_args.contains(&"--continue".to_string()));
+    assert!(video_args.contains(&"-f".to_string()));
+    assert!(video_args.contains(&"bv*+ba/b".to_string()));
+    assert!(video_args.contains(&"-S".to_string()));
+    assert!(video_args.contains(&"res:1080,ext:mp4:m4a".to_string()));
     assert!(video_args.contains(&"--merge-output-format".to_string()));
     assert!(video_args.contains(&"--limit-rate".to_string()));
     assert!(video_args.contains(&"262144".to_string()));
@@ -357,8 +383,27 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     assert!(video_args.contains(&"--cookies=C:/tmp/cookies.txt".to_string()));
     assert!(
         !video_args.iter().any(|a| a.starts_with("--add-header=")),
-        "YouTube downloads must not override InnerTube headers via --add-header"
+        "Known media site downloads must not override extractor headers via --add-header"
     );
+
+    // BestMp4 uses ext:mp4:m4a sort without resolution cap; AudioMp3 omits -S.
+    let best_args = build_download_args(&MediaDownloadArgsSpec {
+        url: "https://www.youtube.com/watch?v=abc",
+        preset: MediaFormatPreset::BestMp4,
+        media_playlist: false,
+        dest_dir: Path::new("C:/Downloads/Video"),
+        output_template: "best.%(ext)s",
+        force_overwrite: false,
+        resume: false,
+        ffmpeg_path: None,
+        rate_limit_bps: None,
+        headers: &BTreeMap::new(),
+        cookies_file: None,
+        js_runtime: None,
+    });
+    assert!(best_args.contains(&"bv*+ba/b".to_string()));
+    assert!(best_args.contains(&"-S".to_string()));
+    assert!(best_args.contains(&"ext:mp4:m4a".to_string()));
 
     // Audio preset + playlist opt-in (--yes-playlist) + fresh start (--no-continue).
     let audio_args = build_download_args(&MediaDownloadArgsSpec {
@@ -377,6 +422,7 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     });
     assert!(audio_args.contains(&"--yes-playlist".to_string()));
     assert!(audio_args.contains(&"--no-continue".to_string()));
+    assert!(!audio_args.contains(&"-S".to_string()));
     assert!(audio_args.contains(&"-x".to_string()));
     assert!(audio_args.contains(&"--audio-format".to_string()));
     assert!(audio_args.contains(&"mp3".to_string()));
@@ -406,6 +452,59 @@ fn media_url_detection_arg_generation_escaping_and_progress_parsing() {
     assert!(probe.formats.iter().any(|f| f.preset == MediaFormatPreset::Video720p));
     assert!(!probe.formats.iter().any(|f| f.preset == MediaFormatPreset::Video1080p));
     assert!(probe.formats.iter().any(|f| f.preset == MediaFormatPreset::AudioMp3));
+
+    // Portrait Facebook Reel (1080x1920): effective resolution is min(1080, 1920) = 1080p,
+    // so 1080p preset is offered and receives the stream's estimated filesize.
+    let reel_probe = parse_probe_json(
+        "https://www.facebook.com/reel/1156615013468242",
+        r#"{"title":"Vertical Reel","duration":32,"formats":[{"width":1080,"height":1920,"vcodec":"avc1","acodec":"none","filesize":8000000},{"width":720,"height":1280,"vcodec":"avc1","acodec":"none","filesize":4000000},{"vcodec":"none","acodec":"mp4a","filesize":500000}]}"#,
+    )
+    .unwrap_or_else(|e| panic!("reel probe parse: {e}"));
+    let reel_1080 = reel_probe
+        .formats
+        .iter()
+        .find(|f| f.preset == MediaFormatPreset::Video1080p)
+        .unwrap_or_else(|| panic!("expected 1080p preset for 1080x1920 portrait reel"));
+    assert_eq!(reel_1080.filesize_approx, Some(8_500_000));
+
+    // Portrait 720x1280 reel must NOT falsely offer 1080p just because height is 1280.
+    let reel_720_probe = parse_probe_json(
+        "https://www.facebook.com/reel/720reel",
+        r#"{"title":"720p Reel","duration":15,"formats":[{"width":720,"height":1280,"vcodec":"avc1","acodec":"mp4a","filesize":3000000}]}"#,
+    )
+    .unwrap_or_else(|e| panic!("720 reel probe parse: {e}"));
+    assert!(
+        !reel_720_probe
+            .formats
+            .iter()
+            .any(|f| f.preset == MediaFormatPreset::Video1080p),
+        "720x1280 portrait reel has effective resolution 720p and should not offer 1080p"
+    );
+    assert!(
+        reel_720_probe
+            .formats
+            .iter()
+            .any(|f| f.preset == MediaFormatPreset::Video720p)
+    );
+
+    // Facebook Watch stream with missing height metadata (`hd`/`sd` only) still offers presets cleanly.
+    let no_height_probe = parse_probe_json(
+        "https://www.facebook.com/watch/?v=998877",
+        r#"{"title":"Watch Clip","formats":[{"vcodec":"avc1","acodec":"mp4a","filesize":12000000}]}"#,
+    )
+    .unwrap_or_else(|e| panic!("no-height probe parse: {e}"));
+    assert!(
+        no_height_probe
+            .formats
+            .iter()
+            .any(|f| f.preset == MediaFormatPreset::BestMp4)
+    );
+    assert!(
+        no_height_probe
+            .formats
+            .iter()
+            .any(|f| f.preset == MediaFormatPreset::Video1080p)
+    );
 }
 
 #[tokio::test]
@@ -1235,6 +1334,121 @@ exit 0
     assert!(
         env_text.contains("PYTHONUTF8=1|PYTHONIOENCODING=utf-8"),
         "yt-dlp must be spawned with UTF-8 Python stdio env vars; got: {env_text}"
+    );
+
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn facebook_shortlink_scopes_subdomain_cookies_and_cookie_free_login_wall_hints_extension() {
+    let temp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let cookie_dump = temp.path().join("fb_cookies.txt");
+
+    let stub = if cfg!(windows) {
+        let script = temp.path().join("yt-dlp-fb.cmd");
+        let ps_script = temp.path().join("yt-dlp-fb.ps1");
+        let ps_body = format!(
+            r#"$cookieDump = '{cookie_dump}'
+$cookiePath = $null
+foreach ($a in $args) {{
+  if ($a.StartsWith('--cookies=')) {{
+    $cookiePath = $a.Substring(10)
+  }}
+}}
+if ($cookiePath -and (Test-Path $cookiePath)) {{
+  Copy-Item -Path $cookiePath -Destination $cookieDump -Force
+  Write-Output '{{"title":"FB Reel","uploader":"Creator","duration":25,"formats":[{{"width":1080,"height":1920,"vcodec":"avc1","acodec":"mp4a","filesize":4096}}]}}'
+  exit 0
+}}
+[Console]::Error.WriteLine('ERROR: [facebook] 1156615013468242: This video is only available for registered users')
+exit 1
+"#,
+            cookie_dump = cookie_dump.display().to_string().replace('\'', "''"),
+        );
+        std::fs::write(&ps_script, ps_body).unwrap_or_else(|e| panic!("write fb ps1: {e}"));
+        let cmd_body = format!(
+            "@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" %*\r\n",
+            ps_script.display()
+        );
+        std::fs::write(&script, cmd_body).unwrap_or_else(|e| panic!("write fb cmd: {e}"));
+        script
+    } else {
+        let script = temp.path().join("yt-dlp-fb.sh");
+        let body = format!(
+            r#"#!/usr/bin/env sh
+COOKIE_PATH=""
+for arg in "$@"; do
+  case "$arg" in
+    --cookies=*) COOKIE_PATH="${{arg#--cookies=}}" ;;
+  esac
+done
+if [ -n "$COOKIE_PATH" ] && [ -f "$COOKIE_PATH" ]; then
+  cp "$COOKIE_PATH" '{}'
+  echo '{{"title":"FB Reel","uploader":"Creator","duration":25,"formats":[{{"width":1080,"height":1920,"vcodec":"avc1","acodec":"mp4a","filesize":4096}}]}}'
+  exit 0
+fi
+echo "ERROR: [facebook] 1156615013468242: This video is only available for registered users" >&2
+exit 1
+"#,
+            cookie_dump.display()
+        );
+        std::fs::write(&script, body).unwrap_or_else(|e| panic!("write fb sh: {e}"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&script)
+                .unwrap_or_else(|e| panic!("meta: {e}"))
+                .permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap_or_else(|e| panic!("chmod: {e}"));
+        }
+        script
+    };
+
+    let engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: temp.path().join("fb.db"),
+            default_download_dir: temp.path().join("PhierDL"),
+        },
+        ToolConfig {
+            yt_dlp_override_path: Some(stub),
+            ..ToolConfig::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open fb engine: {e}"));
+
+    // 1. Pasting a login-walled Facebook Reel without cookies appends the actionable extension hint.
+    let err = match engine
+        .probe_media_url(
+            "https://www.facebook.com/reel/1156615013468242",
+            &BTreeMap::new(),
+        )
+        .await
+    {
+        Err(e) => e,
+        Ok(res) => panic!("cookie-free login-walled Facebook reel should error; got {res:?}"),
+    };
+    let err_msg = err.to_string();
+    assert!(
+        err_msg.contains("Sign-in required: open this page in your browser and send it via the PhierDL extension."),
+        "expected extension sign-in hint in error; got: {err_msg}"
+    );
+
+    // 2. Handing off an `fb.watch` short link with browser cookies scopes cookies to `.facebook.com` (`TRUE`).
+    let mut headers = BTreeMap::new();
+    headers.insert("Cookie".to_string(), "c_user=10001; xs=token99".to_string());
+    let probed = engine
+        .probe_media_url("https://fb.watch/reel123/", &headers)
+        .await
+        .unwrap_or_else(|e| panic!("fb.watch probe with cookies should succeed: {e}"));
+    assert_eq!(probed.title, "FB Reel");
+
+    let dumped =
+        std::fs::read_to_string(&cookie_dump).unwrap_or_else(|e| panic!("read fb cookies: {e}"));
+    assert!(
+        dumped.contains(".facebook.com\tTRUE\t/\tTRUE\t0\tc_user\t10001"),
+        "fb.watch cookies must be scoped to .facebook.com with include_subdomains=TRUE; got:\n{dumped}"
     );
 
     engine.shutdown().await;

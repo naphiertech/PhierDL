@@ -27,9 +27,11 @@ import type { DownloadRecord, DownloadStatus } from "../types/download";
 interface DownloadListProps {
   downloads: DownloadRecord[];
   selectedId: string | null;
+  checkedIds: ReadonlySet<string>;
   focusSelectedSeq?: number;
   canReorderQueue: boolean;
   onSelect: (id: string) => void;
+  onToggleCheck: (id: string, shiftKey: boolean) => void;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
   onRetry: (id: string) => Promise<void>;
@@ -68,9 +70,11 @@ function hostOf(rawUrl: string): string {
 export function DownloadList({
   downloads,
   selectedId,
+  checkedIds,
   focusSelectedSeq = 0,
   canReorderQueue,
   onSelect,
+  onToggleCheck,
   onPause,
   onResume,
   onRetry,
@@ -146,6 +150,7 @@ export function DownloadList({
               item.status === "verifying" ||
               item.status === "queued";
             const isSelected = selectedId === item.id;
+            const isChecked = checkedIds.has(item.id);
             const canPause =
               item.status === "downloading" ||
               item.status === "probing" ||
@@ -178,11 +183,30 @@ export function DownloadList({
                 className={`cursor-pointer border-l-2 px-3 py-3 transition-colors @[600px]:px-4 ${
                   isSelected
                     ? "border-l-[var(--color-accent)] bg-[var(--color-canvas)]"
-                    : "border-l-transparent hover:bg-[var(--color-canvas)]"
+                    : isChecked
+                      ? "border-l-[var(--color-ink)] bg-[var(--color-canvas)]"
+                      : "border-l-transparent hover:bg-[var(--color-canvas)]"
                 }`}
               >
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 @[780px]:grid-cols-[minmax(200px,1fr)_auto_auto] @[780px]:items-center @[780px]:gap-x-4">
-                  <div className="min-w-0">
+                <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 @[780px]:grid-cols-[auto_minmax(200px,1fr)_auto_auto] @[780px]:items-center @[780px]:gap-x-4">
+                  <div
+                    className="col-start-1 row-start-1 flex pt-0.5 @[780px]:pt-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      aria-label={`Select ${item.filename}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleCheck(item.id, e.shiftKey);
+                      }}
+                      onChange={() => {}}
+                      className="h-4 w-4 cursor-pointer rounded-[4px] accent-[var(--color-accent)]"
+                    />
+                  </div>
+
+                  <div className="col-start-2 row-start-1 min-w-0">
                     <div className="flex min-w-0 items-center gap-2">
                       <p
                         className="min-w-0 truncate text-[14px] font-medium text-[var(--color-ink)]"
@@ -220,7 +244,7 @@ export function DownloadList({
                     </p>
                   </div>
 
-                  <div className="col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-left @[780px]:col-span-1 @[780px]:flex-nowrap @[780px]:gap-4 @[780px]:text-right">
+                  <div className="col-span-2 col-start-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-left @[780px]:col-span-1 @[780px]:col-start-3 @[780px]:flex-nowrap @[780px]:gap-4 @[780px]:text-right">
                     <span className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--color-body)] @[780px]:w-36">
                       {sizeLabel}
                     </span>
@@ -251,7 +275,7 @@ export function DownloadList({
                   </div>
 
                   <div
-                    className="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-1 @[780px]:col-start-3"
+                    className="col-start-3 row-start-1 flex shrink-0 items-center justify-end gap-1 @[780px]:col-start-4"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {canReorderQueue && onMovePriority ? (

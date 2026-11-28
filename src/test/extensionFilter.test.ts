@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CONFIG,
   normalizeConfig,
+  resolveCookieLookupUrls,
   shouldInterceptDownload,
 } from "../../extensions/browser/filter.js";
 
@@ -187,5 +188,36 @@ describe("Browser extension interception filter", () => {
         base,
       ),
     ).toBe(false);
+  });
+
+  it("resolves parent platform cookie lookup URLs for known short links", () => {
+    expect(resolveCookieLookupUrls("https://fb.watch/abc123/")).toEqual([
+      "https://fb.watch/abc123/",
+      "https://www.facebook.com/",
+    ]);
+    expect(resolveCookieLookupUrls("https://fb.gg/v/reel42/")).toEqual([
+      "https://fb.gg/v/reel42/",
+      "https://www.facebook.com/",
+    ]);
+    expect(resolveCookieLookupUrls("https://youtu.be/dQw4w9WgXcQ")).toEqual([
+      "https://youtu.be/dQw4w9WgXcQ",
+      "https://www.youtube.com/",
+    ]);
+    expect(resolveCookieLookupUrls("https://redd.it/xyz789")).toEqual([
+      "https://redd.it/xyz789",
+      "https://www.reddit.com/",
+    ]);
+    expect(resolveCookieLookupUrls("https://vm.tiktok.com/ZM123/")).toEqual([
+      "https://vm.tiktok.com/ZM123/",
+      "https://www.tiktok.com/",
+    ]);
+    expect(resolveCookieLookupUrls("https://vt.tiktok.com/ZS456/")).toEqual([
+      "https://vt.tiktok.com/ZS456/",
+      "https://www.tiktok.com/",
+    ]);
+    expect(resolveCookieLookupUrls("https://www.facebook.com/reel/123")).toEqual([
+      "https://www.facebook.com/reel/123",
+    ]);
+    expect(resolveCookieLookupUrls("blob:https://www.facebook.com/123")).toEqual([]);
   });
 });
