@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1356,5 +1363,185 @@ describe("PhierDL App", () => {
     expect(
       within(inspector).queryByTestId("segment-progress-bar"),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders semantic category icons and toggles collapsible sidebar with localStorage persistence", async () => {
+    const user = userEvent.setup();
+    mocks.listCategories.mockResolvedValue([
+      ...DEFAULT_CATEGORIES,
+      {
+        id: "audio",
+        name: "Audio",
+        extensions: ["mp3"],
+        destinationDir: null,
+        isBuiltin: true,
+        sortOrder: 4,
+      },
+      {
+        id: "software",
+        name: "Software",
+        extensions: ["exe"],
+        destinationDir: null,
+        isBuiltin: true,
+        sortOrder: 5,
+      },
+      {
+        id: "images",
+        name: "Images",
+        extensions: ["png"],
+        destinationDir: null,
+        isBuiltin: true,
+        sortOrder: 6,
+      },
+      {
+        id: "other",
+        name: "Other",
+        extensions: [],
+        destinationDir: null,
+        isBuiltin: true,
+        sortOrder: 7,
+      },
+    ]);
+
+    render(<App />);
+
+    const videoBtn = await screen.findByRole("button", { name: /video/i });
+    const videoIcon = videoBtn.querySelector('[data-category-icon="video"]');
+    expect(videoIcon).toBeInTheDocument();
+    expect(videoIcon?.getAttribute("class")).toContain("lucide-film");
+    expect(videoIcon?.getAttribute("class")).not.toContain("lucide-folder");
+
+    const docsIcon = screen
+      .getByRole("button", { name: /documents/i })
+      .querySelector('[data-category-icon="documents"]');
+    expect(docsIcon?.getAttribute("class")).toContain("lucide-file-text");
+
+    const audioIcon = screen
+      .getByRole("button", { name: /audio/i })
+      .querySelector('[data-category-icon="audio"]');
+    expect(audioIcon?.getAttribute("class")).toContain("lucide-music");
+
+    const collapseBtn = screen.getByRole("button", {
+      name: /collapse sidebar/i,
+    });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    await user.click(collapseBtn);
+
+    const expandBtn = screen.getByRole("button", { name: /expand sidebar/i });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    expect(expandBtn.closest("aside")).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    );
+
+    // Nav buttons remain accessible by name in collapsed icon-rail mode.
+    await user.click(screen.getByRole("button", { name: /^video$/i }));
+    expect(
+      await screen.findByRole("heading", { name: /^video$/i }),
+    ).toBeInTheDocument();
+
+    await user.click(expandBtn);
+    expect(
+      screen.getByRole("button", { name: /collapse sidebar/i }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("button", { name: /collapse sidebar/i }).closest("aside"),
+    ).toHaveAttribute("data-collapsed", "false");
+  });
+
+  it("supports sort/quick-filters, inline Clear completed confirmation, Ctrl+B, shortcuts modal, and URL paste", async () => {
+    const user = userEvent.setup();
+    const smallDirect = makeRecord({
+      id: "dl-a",
+      filename: "zebra.zip",
+      kind: "http",
+      status: "completed",
+      totalBytes: 1024,
+      downloadedBytes: 1024,
+      categoryId: "archives",
+    });
+    const bigMedia = makeRecord({
+      id: "dl-b",
+      filename: "alpha.mp4",
+      kind: "media",
+      status: "downloading",
+      totalBytes: 50 * 1024 * 1024,
+      downloadedBytes: 10 * 1024 * 1024,
+      speedBps: 2 * 1024 * 1024,
+      categoryId: "video",
+    });
+    mocks.listDownloads.mockResolvedValue([smallDirect, bigMedia]);
+
+    render(<App />);
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("zebra.zip")).toBeInTheDocument();
+    expect(within(main).getByText("alpha.mp4")).toBeInTheDocument();
+
+    // Kind quick-filter (Media only -> hides Direct, Reset restores).
+    await user.click(screen.getByRole("radio", { name: /^media$/i }));
+    expect(within(main).queryByText("zebra.zip")).not.toBeInTheDocument();
+    expect(within(main).getByText("alpha.mp4")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^reset$/i }));
+    expect(within(main).getByText("zebra.zip")).toBeInTheDocument();
+
+    // Sort by Name (A-Z) places alpha.mp4 before zebra.zip.
+    await user.selectOptions(
+      screen.getByLabelText(/sort downloads/i),
+      "name",
+    );
+    const list = within(main).getByRole("listbox", { name: /^downloads$/i });
+    const options = within(list).getAllByRole("option");
+    expect(options[0]).toHaveTextContent("alpha.mp4");
+    expect(options[1]).toHaveTextContent("zebra.zip");
+
+    // Two-step inline Clear completed removes completed item from history without deleting disk file.
+    const clearBtn = screen.getByRole("button", { name: /clear completed/i });
+    await user.click(clearBtn);
+    expect(mocks.removeDownload).not.toHaveBeenCalled();
+    const confirmBtn = screen.getByRole("button", {
+      name: /confirm clear \(1\)/i,
+    });
+    await user.click(confirmBtn);
+    await waitFor(() => {
+      expect(mocks.removeDownload).toHaveBeenCalledWith("dl-a", false);
+      expect(within(main).queryByText("zebra.zip")).not.toBeInTheDocument();
+    });
+
+    // Ctrl+B toggles sidebar collapsed state.
+    await user.keyboard("{Control>}b{/Control}");
+    expect(
+      screen.getByRole("button", { name: /expand sidebar/i }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Control>}b{/Control}");
+    expect(
+      screen.getByRole("button", { name: /collapse sidebar/i }),
+    ).toBeInTheDocument();
+
+    // '?' opens Keyboard shortcuts dialog; Escape closes it.
+    await user.keyboard("?");
+    expect(
+      screen.getByRole("heading", { name: /keyboard shortcuts/i }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("heading", { name: /keyboard shortcuts/i }),
+    ).not.toBeInTheDocument();
+
+    // Global paste ignores plain text, opens pre-filled AddDownloadDialog for valid HTTPS URL.
+    fireEvent.paste(window, {
+      clipboardData: { getData: () => "not a url" },
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.paste(window, {
+      clipboardData: {
+        getData: () => "https://cdn.example.com/archive.tar.gz",
+      },
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText(/^url$/i)).toHaveValue(
+      "https://cdn.example.com/archive.tar.gz",
+    );
   });
 });

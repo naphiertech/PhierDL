@@ -1132,3 +1132,110 @@ async fn youtube_and_yt_music_cookie_free_primary_with_auth_cookie_fallback_and_
 
     engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn media_transfer_sets_utf8_env_and_recovers_fallback_path_for_unicode_filenames() {
+    let temp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let dl_dir = temp.path().join("PhierDL");
+    let env_log = temp.path().join("env.log");
+
+    // Stub writes the real emoji-bearing file directly into `<dl_dir>/Video/`, logs PYTHONUTF8/PYTHONIOENCODING,
+    // and intentionally prints a corrupted (emoji-stripped) PHIERDL_FILE line to prove fallback recovery.
+    let expected_video_dir = dl_dir.join("Video");
+    let stub = if cfg!(windows) {
+        let script = temp.path().join("yt-dlp-unicode.cmd");
+        let ps_script = temp.path().join("yt-dlp-unicode.ps1");
+        let ps_body = format!(
+            r#"$envLog = '{env_log}'
+Add-Content -Path $envLog -Value ("PYTHONUTF8=" + $env:PYTHONUTF8 + "|PYTHONIOENCODING=" + $env:PYTHONIOENCODING)
+$dest = '{dest_dir}'
+$trophy = [char]::ConvertFromUtf32(0x1F3C6)
+$target = Join-Path $dest ("EMIRATES NBA CUP " + $trophy + " HIGHLIGHTS.mp4")
+[System.IO.File]::WriteAllBytes($target, [byte[]](1..2048 | ForEach-Object {{ $_ % 251 }}))
+$corrupted = Join-Path $dest "EMIRATES NBA CUP  HIGHLIGHTS.mp4"
+Write-Output ("PHIERDL_FILE|" + $corrupted)
+exit 0
+"#,
+            env_log = env_log.display().to_string().replace('\'', "''"),
+            dest_dir = expected_video_dir.display().to_string().replace('\'', "''"),
+        );
+        std::fs::write(&ps_script, ps_body).unwrap_or_else(|e| panic!("write ps1: {e}"));
+        let cmd_body = format!(
+            "@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"\r\n",
+            ps_script.display()
+        );
+        std::fs::write(&script, cmd_body).unwrap_or_else(|e| panic!("write cmd: {e}"));
+        script
+    } else {
+        let script = temp.path().join("yt-dlp-unicode.sh");
+        let body = format!(
+            r#"#!/usr/bin/env sh
+printf 'PYTHONUTF8=%s|PYTHONIOENCODING=%s\n' "$PYTHONUTF8" "$PYTHONIOENCODING" >> '{}'
+DEST='{}'
+TARGET="$DEST/EMIRATES NBA CUP 🏆 HIGHLIGHTS.mp4"
+head -c 2048 /dev/zero > "$TARGET"
+printf 'PHIERDL_FILE|%s/corrupted.mp4\n' "$DEST"
+exit 0
+"#,
+            env_log.display(),
+            expected_video_dir.display(),
+        );
+        std::fs::write(&script, body).unwrap_or_else(|e| panic!("write sh: {e}"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&script)
+                .unwrap_or_else(|e| panic!("meta: {e}"))
+                .permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap_or_else(|e| panic!("chmod: {e}"));
+        }
+        script
+    };
+
+    let engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: temp.path().join("phierdl.db"),
+            default_download_dir: dl_dir.clone(),
+        },
+        ToolConfig {
+            yt_dlp_override_path: Some(stub),
+            ..ToolConfig::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open engine: {e}"));
+
+    let mut rx = engine.subscribe();
+    let rec = engine
+        .add_download(AddDownloadRequest {
+            url: "https://www.youtube.com/watch?v=nba123".to_string(),
+            filename: Some("EMIRATES NBA CUP 🏆 HIGHLIGHTS".to_string()),
+            kind: DownloadKind::Media,
+            media_format: Some(MediaFormatPreset::BestMp4),
+            ..AddDownloadRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("add download: {e}"));
+
+    wait_for_status(&mut rx, &rec.id, DownloadStatus::Completed).await;
+
+    let fetched = engine
+        .get_download(&rec.id)
+        .await
+        .unwrap_or_else(|e| panic!("get download: {e}"));
+    assert!(
+        !fetched.file_missing,
+        "completed emoji-titled media file must not be marked file_missing; final_path={:?}",
+        fetched.final_path
+    );
+    assert_eq!(fetched.total_bytes, Some(2048));
+
+    let env_text = std::fs::read_to_string(&env_log).unwrap_or_else(|e| panic!("read env: {e}"));
+    assert!(
+        env_text.contains("PYTHONUTF8=1|PYTHONIOENCODING=utf-8"),
+        "yt-dlp must be spawned with UTF-8 Python stdio env vars; got: {env_text}"
+    );
+
+    engine.shutdown().await;
+}

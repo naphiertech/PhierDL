@@ -43,9 +43,11 @@ interface AddDownloadDialogProps {
 }
 
 const LABEL_CLASS =
-  "mb-1 block text-[14px] font-medium text-[var(--color-ink)]";
+  "mb-1 block text-[13px] font-medium text-[var(--color-ink)]";
 const INPUT_CLASS =
-  "w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+  "h-9 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+const TEXTAREA_CLASS =
+  "w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
 
 function sameUrlOrigin(a: string, b: string): boolean {
   try {
@@ -372,19 +374,231 @@ export function AddDownloadDialog({
       ? "Confirm download"
       : "New download";
 
+  const transferOptionsFields = (
+    <div className="min-w-0 space-y-3">
+      {isMediaCandidate ? (
+        <div>
+          <label htmlFor="dl-filename" className={LABEL_CLASS}>
+            Filename
+          </label>
+          <input
+            id="dl-filename"
+            type="text"
+            value={filename}
+            onChange={(e) => {
+              setFilename(e.target.value);
+              setFilenameEdited(true);
+            }}
+            placeholder="Auto-detected"
+            className={INPUT_CLASS}
+          />
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="min-w-0">
+            <label htmlFor="dl-filename" className={LABEL_CLASS}>
+              Filename
+            </label>
+            <input
+              id="dl-filename"
+              type="text"
+              autoFocus={isConfirmMode && !isMediaCandidate}
+              value={filename}
+              onChange={(e) => {
+                setFilename(e.target.value);
+                setFilenameEdited(true);
+              }}
+              placeholder="Auto-detected"
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div className="min-w-0">
+            <label htmlFor="dl-queue" className={LABEL_CLASS}>
+              Queue
+            </label>
+            <select
+              id="dl-queue"
+              value={queueId}
+              onChange={(e) => setQueueId(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              {queues.map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      <div>
+        <label htmlFor="dl-dir" className={LABEL_CLASS}>
+          Destination folder
+        </label>
+        <div className="flex items-center gap-2">
+          <input
+            id="dl-dir"
+            type="text"
+            value={destinationDir}
+            onChange={(e) => setDestinationDir(e.target.value)}
+            placeholder={
+              autoCategorize
+                ? `Auto (${defaultDir}/<Category>)`
+                : defaultDir || "Default folder"
+            }
+            className={`font-mono-tabular ${INPUT_CLASS}`}
+          />
+          <button
+            type="button"
+            aria-label="Browse destination folder"
+            onClick={() => void handleBrowse()}
+            className="phier-press inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+          >
+            <FolderOpen size={16} strokeWidth={1.5} />
+            <span>Browse</span>
+          </button>
+        </div>
+      </div>
+
+      {isMediaCandidate ? (
+        <div className="grid grid-cols-2 gap-3">
+          <div className="min-w-0">
+            <label htmlFor="dl-queue" className={LABEL_CLASS}>
+              Queue
+            </label>
+            <select
+              id="dl-queue"
+              value={queueId}
+              onChange={(e) => setQueueId(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              {queues.map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="min-w-0">
+            <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
+              Speed limit (KB/s)
+            </label>
+            <input
+              id="dl-speed-limit"
+              type="number"
+              min={0}
+              value={speedLimitKb}
+              onChange={(e) => setSpeedLimitKb(e.target.value)}
+              placeholder="Unlimited"
+              className={`font-mono-tabular phier-no-spin ${INPUT_CLASS}`}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="min-w-0">
+            <label htmlFor="dl-connections" className={LABEL_CLASS}>
+              Connections
+            </label>
+            <input
+              id="dl-connections"
+              type="number"
+              min={1}
+              max={16}
+              value={maxConnections}
+              onChange={(e) => setMaxConnections(e.target.value)}
+              className={`font-mono-tabular ${INPUT_CLASS}`}
+            />
+          </div>
+
+          <div className="min-w-0">
+            <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
+              Speed limit (KB/s)
+            </label>
+            <input
+              id="dl-speed-limit"
+              type="number"
+              min={0}
+              value={speedLimitKb}
+              onChange={(e) => setSpeedLimitKb(e.target.value)}
+              placeholder="Unlimited"
+              className={`font-mono-tabular phier-no-spin ${INPUT_CLASS}`}
+            />
+          </div>
+        </div>
+      )}
+
+      <div
+        className={
+          isMediaCandidate ? "space-y-3" : "grid grid-cols-1 gap-3 sm:grid-cols-2"
+        }
+      >
+        <div className="min-w-0">
+          <label htmlFor="dl-checksum" className={LABEL_CLASS}>
+            Expected checksum
+          </label>
+          <input
+            id="dl-checksum"
+            type="text"
+            value={expectedChecksum}
+            onChange={(e) => setExpectedChecksum(e.target.value)}
+            placeholder="SHA-256, SHA-512, MD5, or SHA-1"
+            className={`font-mono-tabular ${INPUT_CLASS}`}
+          />
+        </div>
+
+        <div className="min-w-0">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <label
+              htmlFor="dl-headers"
+              className="block text-[13px] font-medium text-[var(--color-ink)]"
+            >
+              Custom headers
+            </label>
+            {attachedHeaderCount > 0 ? (
+              <span className="font-mono-tabular text-[11px] text-[var(--color-mute)]">
+                {attachedHeaderCount} browser{" "}
+                {attachedHeaderCount === 1 ? "header" : "headers"} attached
+              </span>
+            ) : handoffOriginChanged ? (
+              <span className="font-mono-tabular text-[11px] text-[var(--color-mute)]">
+                Browser headers cleared (URL origin changed)
+              </span>
+            ) : null}
+          </div>
+          <textarea
+            id="dl-headers"
+            rows={2}
+            value={headersRaw}
+            onChange={(e) => setHeadersRaw(e.target.value)}
+            placeholder="Authorization: Bearer token"
+            className={`font-mono-tabular ${TEXTAREA_CLASS}`}
+          />
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-download-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4"
+      className="phier-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]"
     >
-      <div className="flex max-h-[calc(100vh-32px)] w-full max-w-lg flex-col rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
-        <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-hairline)] px-6 py-4">
+      <div
+        className={`phier-modal-enter flex max-h-[calc(100vh-32px)] w-full flex-col overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)] ${
+          isMediaCandidate ? "max-w-3xl" : "max-w-2xl"
+        }`}
+      >
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-hairline)] px-6 py-4">
           <div className="min-w-0">
             {isConfirmMode || isMediaCandidate ? (
-              <p className="font-mono-tabular mb-1 text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              <p className="font-mono-tabular mb-0.5 truncate text-[12px] font-medium uppercase text-[var(--color-mute)]">
                 {isMediaCandidate
                   ? isConfirmMode
                     ? "Browser handoff · Media"
@@ -400,7 +614,7 @@ export function AddDownloadDialog({
             ) : null}
             <h2
               id="add-download-title"
-              className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
+              className="truncate text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
             >
               {dialogTitle}
             </h2>
@@ -409,7 +623,7 @@ export function AddDownloadDialog({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
+            className="phier-press flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
           >
             <X size={16} strokeWidth={1.5} />
           </button>
@@ -417,391 +631,262 @@ export function AddDownloadDialog({
 
         <form
           onSubmit={handleSubmit}
-          className="phier-scroll space-y-4 overflow-y-auto p-6"
+          className="flex min-h-0 flex-1 flex-col"
         >
-          <div>
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <label
-                htmlFor="dl-url"
-                className="block text-[14px] font-medium text-[var(--color-ink)]"
-              >
-                URL
-              </label>
-              {!isMediaCandidate && url.trim().startsWith("http") ? (
-                <button
-                  type="button"
-                  onClick={() => setMediaModeOverride(true)}
-                  className="text-[12px] font-medium text-[var(--color-mute)] transition-colors hover:text-[var(--color-ink)]"
-                >
-                  Probe as media
-                </button>
-              ) : null}
-            </div>
-            <input
-              id="dl-url"
-              type="url"
-              autoFocus={!isConfirmMode && !isMediaCandidate}
-              required
-              value={url}
-              onChange={(e) => {
-                setUrl(e.target.value);
-                setMediaModeOverride(false);
-              }}
-              placeholder="https://example.com/archive.tar.gz"
-              className={INPUT_CLASS}
-            />
-          </div>
-
-          {isMediaCandidate ? (
-            <section
-              aria-label="Media formats"
-              className="space-y-3 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
-            >
-              {probingMedia ? (
-                <div
-                  role="status"
-                  className="flex items-center gap-2 text-[14px] text-[var(--color-body)]"
-                >
-                  <Loader2
-                    size={16}
-                    strokeWidth={1.5}
-                    className="animate-spin text-[var(--color-mute)]"
-                  />
-                  <span>Probing available media formats...</span>
-                </div>
-              ) : ytDlpMissing ? (
-                <div role="alert" className="space-y-3">
-                  <div>
-                    <p className="text-[14px] font-medium text-[var(--color-ink)]">
-                      yt-dlp is required for video-site downloads
-                    </p>
-                    <p className="mt-1 text-[12px] text-[var(--color-mute)]">
-                      Install the managed yt-dlp binary into PhierDL&apos;s
-                      local bin folder to pick formats and download this video.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={installingYtDlp}
-                    onClick={() => void handleInlineInstallYtDlp()}
-                    className="inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
-                  >
-                    <Download size={16} strokeWidth={1.5} />
-                    <span>
-                      {installingYtDlp ? "Installing yt-dlp..." : "Install yt-dlp"}
-                    </span>
-                  </button>
-                  {mediaProbeError && !isMissingYtDlpError(mediaProbeError) ? (
-                    <p className="text-[12px] text-[var(--color-error)]">
-                      {mediaProbeError}
-                    </p>
-                  ) : null}
-                </div>
-              ) : mediaProbeError ? (
-                <div role="alert" className="space-y-2">
-                  <p className="text-[12px] text-[var(--color-error)]">
-                    {mediaProbeError}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void runProbe(url)}
-                    className="inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
-                  >
-                    Retry probe
-                  </button>
-                </div>
-              ) : mediaProbe ? (
-                <>
-                  <div className="space-y-1">
-                    <p className="text-[14px] font-semibold text-[var(--color-ink)]">
-                      {mediaProbe.title}
-                    </p>
-                    <p className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
-                      {[
-                        mediaProbe.uploader,
-                        mediaProbe.durationSeconds !== null
-                          ? formatDuration(mediaProbe.durationSeconds)
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
-                  </div>
-
-                  <div
-                    role="radiogroup"
-                    aria-label="Media quality"
-                    className="space-y-1"
-                  >
-                    {mediaProbe.formats.map((opt, idx) => {
-                      const selected = selectedPreset === opt.preset;
-                      return (
-                        <button
-                          key={opt.preset}
-                          ref={(el) => {
-                            formatRadioRefs.current[idx] = el;
-                          }}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          tabIndex={selected ? 0 : -1}
-                          onKeyDown={(e) => handleFormatKeyDown(e, idx)}
-                          onClick={() => setSelectedPreset(opt.preset)}
-                          className={`flex h-9 w-full items-center justify-between rounded-[var(--radius-sm)] border px-3 text-left text-[14px] transition-colors ${
-                            selected
-                              ? "border-[var(--color-hairline)] border-l-2 border-l-[var(--color-accent)] bg-[var(--color-surface)] font-medium text-[var(--color-ink)]"
-                              : "border-transparent bg-transparent text-[var(--color-body)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            {opt.audioOnly ? (
-                              <Music
-                                size={16}
-                                strokeWidth={1.5}
-                                className="text-[var(--color-mute)]"
-                              />
-                            ) : (
-                              <Film
-                                size={16}
-                                strokeWidth={1.5}
-                                className="text-[var(--color-mute)]"
-                              />
-                            )}
-                            <span>{opt.label}</span>
-                          </span>
-                          <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
-                            {opt.filesizeApprox
-                              ? `~${formatBytes(opt.filesizeApprox)}`
-                              : opt.ext.toUpperCase()}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {mediaProbe.isPlaylist ? (
-                    <label className="flex items-center gap-2 border-t border-[var(--color-hairline)] pt-3 text-[14px] text-[var(--color-ink)]">
-                      <input
-                        type="checkbox"
-                        checked={mediaPlaylist}
-                        onChange={(e) => setMediaPlaylist(e.target.checked)}
-                      />
-                      <span>
-                        Download entire playlist
-                        {mediaProbe.playlistCount
-                          ? ` (${mediaProbe.playlistCount} items)`
-                          : ""}
-                      </span>
-                    </label>
-                  ) : null}
-                </>
-              ) : null}
-            </section>
-          ) : null}
-
-          <div className="grid grid-cols-2 gap-3">
+          <div className="phier-scroll flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div>
-              <label htmlFor="dl-filename" className={LABEL_CLASS}>
-                Filename
-              </label>
-              <input
-                id="dl-filename"
-                type="text"
-                autoFocus={isConfirmMode && !isMediaCandidate}
-                value={filename}
-                onChange={(e) => {
-                  setFilename(e.target.value);
-                  setFilenameEdited(true);
-                }}
-                placeholder="Auto-detected"
-                className={INPUT_CLASS}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="dl-queue" className={LABEL_CLASS}>
-                Queue
-              </label>
-              <select
-                id="dl-queue"
-                value={queueId}
-                onChange={(e) => setQueueId(e.target.value)}
-                className={INPUT_CLASS}
-              >
-                {queues.map((q) => (
-                  <option key={q.id} value={q.id}>
-                    {q.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="dl-dir" className={LABEL_CLASS}>
-              Destination folder
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="dl-dir"
-                type="text"
-                value={destinationDir}
-                onChange={(e) => setDestinationDir(e.target.value)}
-                placeholder={
-                  autoCategorize
-                    ? `Auto (${defaultDir}/<Category>)`
-                    : defaultDir || "Default folder"
-                }
-                className={`font-mono-tabular ${INPUT_CLASS}`}
-              />
-              <button
-                type="button"
-                aria-label="Browse destination folder"
-                onClick={() => void handleBrowse()}
-                className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
-              >
-                <FolderOpen size={16} strokeWidth={1.5} />
-                <span>Browse</span>
-              </button>
-            </div>
-          </div>
-
-          <div className={isMediaCandidate ? "" : "grid grid-cols-2 gap-3"}>
-            {!isMediaCandidate ? (
-              <div>
-                <label htmlFor="dl-connections" className={LABEL_CLASS}>
-                  Connections
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="dl-url"
+                  className="block text-[13px] font-medium text-[var(--color-ink)]"
+                >
+                  URL
                 </label>
-                <input
-                  id="dl-connections"
-                  type="number"
-                  min={1}
-                  max={16}
-                  value={maxConnections}
-                  onChange={(e) => setMaxConnections(e.target.value)}
-                  className={`font-mono-tabular ${INPUT_CLASS}`}
-                />
+                {!isMediaCandidate && url.trim().startsWith("http") ? (
+                  <button
+                    type="button"
+                    onClick={() => setMediaModeOverride(true)}
+                    className="shrink-0 text-[12px] font-medium text-[var(--color-mute)] transition-colors hover:text-[var(--color-ink)]"
+                  >
+                    Probe as media
+                  </button>
+                ) : null}
+              </div>
+              <input
+                id="dl-url"
+                type="url"
+                autoFocus={!isConfirmMode && !isMediaCandidate}
+                required
+                value={url}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setMediaModeOverride(false);
+                }}
+                placeholder="https://example.com/archive.tar.gz"
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            {isMediaCandidate ? (
+              <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
+                <section
+                  aria-label="Media formats"
+                  className="phier-view-enter min-w-0 space-y-3 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
+                >
+                  {probingMedia ? (
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 py-4 text-[14px] text-[var(--color-body)]"
+                    >
+                      <Loader2
+                        size={16}
+                        strokeWidth={1.5}
+                        className="shrink-0 animate-spin text-[var(--color-mute)]"
+                      />
+                      <span>Probing available media formats...</span>
+                    </div>
+                  ) : ytDlpMissing ? (
+                    <div role="alert" className="space-y-3">
+                      <div>
+                        <p className="text-[14px] font-medium text-[var(--color-ink)]">
+                          yt-dlp is required for video-site downloads
+                        </p>
+                        <p className="mt-1 text-[12px] text-[var(--color-mute)]">
+                          Install the managed yt-dlp binary into PhierDL&apos;s
+                          local bin folder to pick formats and download this
+                          video.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={installingYtDlp}
+                        onClick={() => void handleInlineInstallYtDlp()}
+                        className="phier-press inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
+                      >
+                        <Download size={16} strokeWidth={1.5} />
+                        <span>
+                          {installingYtDlp
+                            ? "Installing yt-dlp..."
+                            : "Install yt-dlp"}
+                        </span>
+                      </button>
+                      {mediaProbeError &&
+                      !isMissingYtDlpError(mediaProbeError) ? (
+                        <p className="text-[12px] text-[var(--color-error)]">
+                          {mediaProbeError}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : mediaProbeError ? (
+                    <div role="alert" className="space-y-2">
+                      <p className="break-words text-[12px] text-[var(--color-error)]">
+                        {mediaProbeError}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void runProbe(url)}
+                        className="phier-press inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+                      >
+                        Retry probe
+                      </button>
+                    </div>
+                  ) : mediaProbe ? (
+                    <>
+                      <div className="min-w-0 space-y-1">
+                        <p
+                          className="line-clamp-2 text-[14px] font-semibold text-[var(--color-ink)]"
+                          title={mediaProbe.title}
+                        >
+                          {mediaProbe.title}
+                        </p>
+                        <p className="font-mono-tabular truncate text-[12px] text-[var(--color-mute)]">
+                          {[
+                            mediaProbe.uploader,
+                            mediaProbe.durationSeconds !== null
+                              ? formatDuration(mediaProbe.durationSeconds)
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </div>
+
+                      <div
+                        role="radiogroup"
+                        aria-label="Media quality"
+                        className="space-y-1"
+                      >
+                        {mediaProbe.formats.map((opt, idx) => {
+                          const selected = selectedPreset === opt.preset;
+                          return (
+                            <button
+                              key={opt.preset}
+                              ref={(el) => {
+                                formatRadioRefs.current[idx] = el;
+                              }}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              tabIndex={selected ? 0 : -1}
+                              onKeyDown={(e) => handleFormatKeyDown(e, idx)}
+                              onClick={() => setSelectedPreset(opt.preset)}
+                              className={`phier-press flex h-9 w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-3 text-left text-[13px] ${
+                                selected
+                                  ? "border-[var(--color-hairline)] border-l-2 border-l-[var(--color-accent)] bg-[var(--color-surface)] font-medium text-[var(--color-ink)]"
+                                  : "border-transparent bg-transparent text-[var(--color-body)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                {opt.audioOnly ? (
+                                  <Music
+                                    size={15}
+                                    strokeWidth={1.5}
+                                    className="shrink-0 text-[var(--color-mute)]"
+                                  />
+                                ) : (
+                                  <Film
+                                    size={15}
+                                    strokeWidth={1.5}
+                                    className="shrink-0 text-[var(--color-mute)]"
+                                  />
+                                )}
+                                <span className="truncate">{opt.label}</span>
+                              </span>
+                              <span className="font-mono-tabular shrink-0 whitespace-nowrap text-[12px] text-[var(--color-mute)]">
+                                {opt.filesizeApprox
+                                  ? `~${formatBytes(opt.filesizeApprox)}`
+                                  : opt.ext.toUpperCase()}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {mediaProbe.isPlaylist ? (
+                        <label className="flex items-center gap-2 border-t border-[var(--color-hairline)] pt-3 text-[13px] text-[var(--color-ink)]">
+                          <input
+                            type="checkbox"
+                            checked={mediaPlaylist}
+                            onChange={(e) => setMediaPlaylist(e.target.checked)}
+                          />
+                          <span>
+                            Download entire playlist
+                            {mediaProbe.playlistCount
+                              ? ` (${mediaProbe.playlistCount} items)`
+                              : ""}
+                          </span>
+                        </label>
+                      ) : null}
+                    </>
+                  ) : null}
+                </section>
+
+                {transferOptionsFields}
+              </div>
+            ) : (
+              transferOptionsFields
+            )}
+
+            {duplicateConflict ? (
+              <div
+                role="alert"
+                className="space-y-3 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-3"
+              >
+                <div>
+                  <p className="text-[14px] font-medium text-[var(--color-ink)]">
+                    File already exists
+                  </p>
+                  <p className="font-mono-tabular mt-1 break-all text-[12px] text-[var(--color-body)]">
+                    {duplicateConflict.path}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void submitWithPolicy("auto_rename")}
+                    className="phier-press h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[12px] font-medium text-[var(--color-on-primary)] hover:opacity-90"
+                  >
+                    Auto-rename
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void submitWithPolicy("overwrite")}
+                    className="phier-press h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+                  >
+                    Overwrite existing
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateConflict(null)}
+                    className="phier-press h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-body)] hover:bg-[var(--color-inset)]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             ) : null}
 
-            <div>
-              <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
-                Speed limit (KB/s)
-              </label>
-              <input
-                id="dl-speed-limit"
-                type="number"
-                min={0}
-                value={speedLimitKb}
-                onChange={(e) => setSpeedLimitKb(e.target.value)}
-                placeholder="Unlimited"
-                className={`font-mono-tabular ${INPUT_CLASS}`}
-              />
-            </div>
+            {error ? (
+              <p role="alert" className="text-[12px] text-[var(--color-error)]">
+                {error}
+              </p>
+            ) : null}
           </div>
 
-          <div>
-            <label htmlFor="dl-checksum" className={LABEL_CLASS}>
-              Expected checksum
-            </label>
-            <input
-              id="dl-checksum"
-              type="text"
-              value={expectedChecksum}
-              onChange={(e) => setExpectedChecksum(e.target.value)}
-              placeholder="SHA-256, SHA-512, MD5, or SHA-1 digest"
-              className={`font-mono-tabular ${INPUT_CLASS}`}
-            />
-          </div>
-
-          <div>
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <label
-                htmlFor="dl-headers"
-                className="block text-[14px] font-medium text-[var(--color-ink)]"
-              >
-                Custom headers
-              </label>
-              {attachedHeaderCount > 0 ? (
-                <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
-                  {attachedHeaderCount} browser{" "}
-                  {attachedHeaderCount === 1 ? "header" : "headers"} attached
-                </span>
-              ) : handoffOriginChanged ? (
-                <span className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
-                  Browser headers cleared (URL origin changed)
-                </span>
-              ) : null}
-            </div>
-            <textarea
-              id="dl-headers"
-              rows={2}
-              value={headersRaw}
-              onChange={(e) => setHeadersRaw(e.target.value)}
-              placeholder="Authorization: Bearer token"
-              className={`font-mono-tabular ${INPUT_CLASS}`}
-            />
-          </div>
-
-          {duplicateConflict ? (
-            <div
-              role="alert"
-              className="space-y-3 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-3"
-            >
-              <div>
-                <p className="text-[14px] font-medium text-[var(--color-ink)]">
-                  File already exists
-                </p>
-                <p className="font-mono-tabular mt-1 break-all text-[12px] text-[var(--color-body)]">
-                  {duplicateConflict.path}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void submitWithPolicy("auto_rename")}
-                  className="h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[12px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
-                >
-                  Auto-rename
-                </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void submitWithPolicy("overwrite")}
-                  className="h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
-                >
-                  Overwrite existing
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDuplicateConflict(null)}
-                  className="h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[12px] font-medium text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {error ? (
-            <p role="alert" className="text-[12px] text-[var(--color-error)]">
-              {error}
-            </p>
-          ) : null}
-
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--color-hairline)] bg-[var(--color-canvas)] px-6 py-3">
             <button
               type="button"
               onClick={onClose}
-              className="h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+              className="phier-press h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || ytDlpMissing || probingMedia}
-              className="h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="phier-press h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-4 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
             >
               {submitting ? "Starting" : "Download"}
             </button>

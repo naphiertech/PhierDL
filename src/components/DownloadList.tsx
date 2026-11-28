@@ -55,7 +55,7 @@ const STATUS_LABELS: Record<DownloadStatus, string> = {
 };
 
 const ICON_BTN =
-  "flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)] disabled:opacity-40";
+  "phier-press flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)] disabled:opacity-40";
 
 function hostOf(rawUrl: string): string {
   try {
@@ -98,7 +98,7 @@ export function DownloadList({
   if (downloads.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center p-6">
-        <div className="flex w-full max-w-sm flex-col items-center rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-8 text-center">
+        <div className="phier-view-enter flex w-full max-w-sm flex-col items-center rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-8 text-center">
           <span className="mb-3 flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] text-[var(--color-mute)]">
             <ArrowDownToLine size={16} strokeWidth={1.5} />
           </span>
@@ -111,7 +111,7 @@ export function DownloadList({
           <button
             type="button"
             onClick={onOpenAddDialog}
-            className="mt-4 inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+            className="phier-press mt-4 inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
           >
             Add download
           </button>
@@ -121,7 +121,7 @@ export function DownloadList({
   }
 
   return (
-    <div className="phier-scroll flex-1 overflow-y-auto p-6">
+    <div className="phier-scroll @container flex-1 overflow-y-auto p-3 @[600px]:p-6">
       <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)]">
         <ul
           role="listbox"
@@ -175,23 +175,26 @@ export function DownloadList({
                     onSelect(item.id);
                   }
                 }}
-                className={`cursor-pointer border-l-2 px-4 py-3 transition-colors ${
+                className={`cursor-pointer border-l-2 px-3 py-3 transition-colors @[600px]:px-4 ${
                   isSelected
                     ? "border-l-[var(--color-accent)] bg-[var(--color-canvas)]"
                     : "border-l-transparent hover:bg-[var(--color-canvas)]"
                 }`}
               >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <p className="truncate text-[14px] font-medium text-[var(--color-ink)]">
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 @[780px]:grid-cols-[minmax(200px,1fr)_auto_auto] @[780px]:items-center @[780px]:gap-x-4">
+                  <div className="min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <p
+                        className="min-w-0 truncate text-[14px] font-medium text-[var(--color-ink)]"
+                        title={item.filename}
+                      >
                         {item.filename}
                       </p>
                       {item.checksumStatus === "verified" ? (
                         <span
                           title="Checksum verified"
                           aria-label="Checksum verified"
-                          className="text-[var(--color-ink)]"
+                          className="shrink-0 text-[var(--color-ink)]"
                         >
                           <ShieldCheck size={16} strokeWidth={1.5} />
                         </span>
@@ -200,42 +203,42 @@ export function DownloadList({
                         <span
                           title="Checksum mismatch"
                           aria-label="Checksum mismatch"
-                          className="text-[var(--color-error)]"
+                          className="shrink-0 text-[var(--color-error)]"
                         >
                           <ShieldAlert size={16} strokeWidth={1.5} />
                         </span>
                       ) : null}
                       {isCompleted && item.fileMissing ? (
-                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 text-[12px] text-[var(--color-error)]">
-                          <AlertTriangle size={16} strokeWidth={1.5} />
+                        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 text-[12px] text-[var(--color-error)]">
+                          <AlertTriangle size={14} strokeWidth={1.5} />
                           <span>Missing file</span>
                         </span>
                       ) : null}
                     </div>
-                    <p className="mt-1 truncate text-[12px] text-[var(--color-mute)]">
+                    <p className="mt-0.5 truncate text-[12px] text-[var(--color-mute)]">
                       {hostOf(item.finalUrl ?? item.url)}
                     </p>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-4 text-right">
-                    <span className="font-mono-tabular w-36 text-[12px] text-[var(--color-body)]">
+                  <div className="col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-left @[780px]:col-span-1 @[780px]:flex-nowrap @[780px]:gap-4 @[780px]:text-right">
+                    <span className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--color-body)] @[780px]:w-36">
                       {sizeLabel}
                     </span>
-                    <span className="font-mono-tabular w-24 text-[12px] text-[var(--color-ink)]">
+                    <span className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--color-ink)] @[780px]:w-20">
                       {item.status === "downloading"
                         ? formatSpeed(item.speedBps)
                         : "--"}
                     </span>
-                    <span className="font-mono-tabular w-16 text-[12px] text-[var(--color-mute)]">
+                    <span className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--color-mute)] @[780px]:w-14">
                       {item.status === "downloading"
                         ? formatEta(item.etaSeconds)
                         : "--"}
                     </span>
-                    <span className="font-mono-tabular w-16 text-[12px] text-[var(--color-body)]">
+                    <span className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--color-body)] @[780px]:w-14">
                       {pct !== null ? `${pct.toFixed(1)}%` : "--"}
                     </span>
                     <span
-                      className={`w-24 text-[12px] font-medium ${
+                      className={`whitespace-nowrap text-[12px] font-medium @[780px]:w-24 ${
                         isFailed || isNeedsRefresh
                           ? "text-[var(--color-error)]"
                           : isCompleted
@@ -245,116 +248,116 @@ export function DownloadList({
                     >
                       {STATUS_LABELS[item.status]}
                     </span>
+                  </div>
 
-                    <div
-                      className="flex items-center justify-end gap-1"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {canReorderQueue && onMovePriority ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            aria-label={`Move ${item.filename} up`}
-                            onClick={() => void onMovePriority(item.id, "up")}
-                            className={ICON_BTN}
-                          >
-                            <ArrowUp size={16} strokeWidth={1.5} />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === downloads.length - 1}
-                            aria-label={`Move ${item.filename} down`}
-                            onClick={() => void onMovePriority(item.id, "down")}
-                            className={ICON_BTN}
-                          >
-                            <ArrowDown size={16} strokeWidth={1.5} />
-                          </button>
-                        </>
-                      ) : null}
-
-                      {canPause ? (
+                  <div
+                    className="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-1 @[780px]:col-start-3"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {canReorderQueue && onMovePriority ? (
+                      <>
                         <button
                           type="button"
-                          aria-label={`Pause ${item.filename}`}
-                          onClick={() => void onPause(item.id)}
+                          disabled={idx === 0}
+                          aria-label={`Move ${item.filename} up`}
+                          onClick={() => void onMovePriority(item.id, "up")}
                           className={ICON_BTN}
                         >
-                          <Pause size={16} strokeWidth={1.5} />
+                          <ArrowUp size={16} strokeWidth={1.5} />
                         </button>
-                      ) : null}
-                      {canResume ? (
                         <button
                           type="button"
-                          aria-label={`Resume ${item.filename}`}
-                          onClick={() => void onResume(item.id)}
+                          disabled={idx === downloads.length - 1}
+                          aria-label={`Move ${item.filename} down`}
+                          onClick={() => void onMovePriority(item.id, "down")}
                           className={ICON_BTN}
                         >
-                          <Play size={16} strokeWidth={1.5} />
+                          <ArrowDown size={16} strokeWidth={1.5} />
                         </button>
-                      ) : null}
-                      {canRetry ? (
-                        <button
-                          type="button"
-                          aria-label={`Retry ${item.filename}`}
-                          onClick={() => void onRetry(item.id)}
-                          className={ICON_BTN}
-                        >
-                          <RotateCw size={16} strokeWidth={1.5} />
-                        </button>
-                      ) : null}
-                      {canCancel ? (
-                        <button
-                          type="button"
-                          aria-label={`Cancel ${item.filename}`}
-                          onClick={() => void onCancel(item.id, true)}
-                          className={ICON_BTN}
-                        >
-                          <X size={16} strokeWidth={1.5} />
-                        </button>
-                      ) : null}
+                      </>
+                    ) : null}
 
-                      {isCompleted && item.finalPath && !item.fileMissing ? (
-                        <>
-                          <button
-                            type="button"
-                            aria-label={`Open ${item.filename}`}
-                            onClick={() => void onOpenFile(item.finalPath!)}
-                            className={ICON_BTN}
-                          >
-                            <ExternalLink size={16} strokeWidth={1.5} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Reveal ${item.filename}`}
-                            onClick={() => void onRevealFile(item.finalPath!)}
-                            className={ICON_BTN}
-                          >
-                            <FolderOpen size={16} strokeWidth={1.5} />
-                          </button>
-                        </>
-                      ) : null}
-
-                      {isCompleted ? (
-                        <button
-                          type="button"
-                          aria-label={`Copy URL for ${item.filename}`}
-                          onClick={() => void onCopyUrl(item.url)}
-                          className={ICON_BTN}
-                        >
-                          <Copy size={16} strokeWidth={1.5} />
-                        </button>
-                      ) : null}
-
+                    {canPause ? (
                       <button
                         type="button"
-                        aria-label={`Remove ${item.filename}`}
-                        onClick={() => onRequestRemove(item)}
+                        aria-label={`Pause ${item.filename}`}
+                        onClick={() => void onPause(item.id)}
                         className={ICON_BTN}
                       >
-                        <Trash2 size={16} strokeWidth={1.5} />
+                        <Pause size={16} strokeWidth={1.5} />
                       </button>
-                    </div>
+                    ) : null}
+                    {canResume ? (
+                      <button
+                        type="button"
+                        aria-label={`Resume ${item.filename}`}
+                        onClick={() => void onResume(item.id)}
+                        className={ICON_BTN}
+                      >
+                        <Play size={16} strokeWidth={1.5} />
+                      </button>
+                    ) : null}
+                    {canRetry ? (
+                      <button
+                        type="button"
+                        aria-label={`Retry ${item.filename}`}
+                        onClick={() => void onRetry(item.id)}
+                        className={ICON_BTN}
+                      >
+                        <RotateCw size={16} strokeWidth={1.5} />
+                      </button>
+                    ) : null}
+                    {canCancel ? (
+                      <button
+                        type="button"
+                        aria-label={`Cancel ${item.filename}`}
+                        onClick={() => void onCancel(item.id, true)}
+                        className={ICON_BTN}
+                      >
+                        <X size={16} strokeWidth={1.5} />
+                      </button>
+                    ) : null}
+
+                    {isCompleted && item.finalPath && !item.fileMissing ? (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={`Open ${item.filename}`}
+                          onClick={() => void onOpenFile(item.finalPath!)}
+                          className={ICON_BTN}
+                        >
+                          <ExternalLink size={16} strokeWidth={1.5} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Reveal ${item.filename}`}
+                          onClick={() => void onRevealFile(item.finalPath!)}
+                          className={ICON_BTN}
+                        >
+                          <FolderOpen size={16} strokeWidth={1.5} />
+                        </button>
+                      </>
+                    ) : null}
+
+                    {isCompleted ? (
+                      <button
+                        type="button"
+                        aria-label={`Copy URL for ${item.filename}`}
+                        onClick={() => void onCopyUrl(item.url)}
+                        className={ICON_BTN}
+                      >
+                        <Copy size={16} strokeWidth={1.5} />
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      aria-label={`Remove ${item.filename}`}
+                      onClick={() => onRequestRemove(item)}
+                      className={ICON_BTN}
+                    >
+                      <Trash2 size={16} strokeWidth={1.5} />
+                    </button>
                   </div>
                 </div>
 

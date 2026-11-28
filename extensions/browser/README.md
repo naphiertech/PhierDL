@@ -16,10 +16,11 @@ Hands off matching downloads from Chrome, Edge, Brave, and Firefox to the PhierD
 ## Pairing with PhierDL
 1. Open PhierDL → **Settings** → **Browser integration**.
 2. Copy the **Pairing token** (and confirm the **Loopback port**, default `47832`).
-3. Click the **PhierDL Companion** toolbar icon, paste the token, and click **Save**.
-4. The status badge updates to `Online` when PhierDL is running.
+3. Click the **PhierDL Companion** toolbar icon, open **Connection & Filters** (auto-expanded when offline or unpaired), paste the token, and click **Save settings**.
+4. The status badge updates to `Connected · v0.1` when PhierDL is running.
 
-## Fallback Behavior
-- Browser downloads are only cancelled after PhierDL confirms acceptance (`201 Created`).
+## Features & Fallback Behavior
+- Toggle **Intercept downloads** in the popup to pause or resume pre-Save-As capture immediately.
+- Click **Download current tab** in the popup (or right-click any link/video/page and choose **Download with PhierDL**) to hand off the active page or media URL directly with session cookies.
+- Browser downloads are only cancelled after PhierDL confirms acceptance (`201 Created` or `202 Accepted`).
 - If PhierDL is closed, unreachable, or rejects the handoff, the browser continues the download normally with zero interruption.
-- Right-click any link and choose **Download with PhierDL** to send it directly regardless of extension/size filters.

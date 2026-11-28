@@ -122,13 +122,13 @@ export function QueueDialog({
       role="dialog"
       aria-modal="true"
       aria-labelledby="queue-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4"
+      className="phier-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]"
     >
-      <div className="w-full max-w-md rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
-        <div className="flex items-center justify-between border-b border-[var(--color-hairline)] px-6 py-4">
+      <div className="phier-modal-enter w-full max-w-md rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)]">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--color-hairline)] px-6 py-4">
           <h2
             id="queue-dialog-title"
-            className="text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
+            className="truncate text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]"
           >
             {queue ? "Configure queue" : "New queue"}
           </h2>
@@ -136,7 +136,7 @@ export function QueueDialog({
             type="button"
             onClick={onClose}
             aria-label="Close queue dialog"
-            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
+            className="phier-press flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
           >
             <X size={16} strokeWidth={1.5} />
           </button>
@@ -187,7 +187,7 @@ export function QueueDialog({
             </label>
 
             {scheduleEnabled ? (
-              <div className="space-y-3">
+              <div className="phier-view-enter space-y-3">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label

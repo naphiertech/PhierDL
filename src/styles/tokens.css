@@ -26,6 +26,13 @@
 
   --shadow-whisper: 0px 1px 1px rgba(0, 0, 0, 0.04);
   --shadow-floating: 0px 2px 2px rgba(0, 0, 0, 0.04), 0px 8px 16px -4px rgba(0, 0, 0, 0.08);
+
+  /* Motion tokens (Emil Kowalski / transitions.dev) */
+  --ease-out-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-quick: 150ms;
+  --duration-fast: 220ms;
+  --duration-panel: 240ms;
 }
 
 /* Inverted neutral graphite dark ramp (zero blue/purple cast, 8% ink hairlines) */

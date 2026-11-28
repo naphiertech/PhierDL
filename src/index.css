@@ -59,6 +59,105 @@
   background-color: var(--color-mute);
 }
 
+/* Remove native number input spinners where compact tabular fields clip */
+.phier-no-spin::-webkit-inner-spin-button,
+.phier-no-spin::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.phier-no-spin {
+  -moz-appearance: textfield;
+}
+
+/* Purposeful UI motion primitives */
+@keyframes phier-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes phier-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes phier-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes phier-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes phier-banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.phier-backdrop-enter {
+  animation: phier-backdrop-in var(--duration-quick) var(--ease-out-smooth) both;
+}
+
+.phier-modal-enter {
+  transform-origin: center;
+  animation: phier-modal-in var(--duration-fast) var(--ease-out-smooth) both;
+}
+
+.phier-drawer-enter {
+  animation: phier-drawer-in var(--duration-panel) var(--ease-drawer) both;
+}
+
+.phier-view-enter {
+  animation: phier-view-in 180ms var(--ease-out-smooth) both;
+}
+
+.phier-banner-enter {
+  animation: phier-banner-in 180ms var(--ease-out-smooth) both;
+}
+
+.phier-press {
+  transition:
+    background-color var(--duration-quick) ease,
+    border-color var(--duration-quick) ease,
+    color var(--duration-quick) ease,
+    opacity var(--duration-quick) ease,
+    transform 120ms var(--ease-out-smooth);
+}
+
+.phier-press:not(:disabled):active {
+  transform: scale(0.97);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

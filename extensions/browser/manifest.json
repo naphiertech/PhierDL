@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "Hands off browser downloads with cookies and headers to PhierDL over authenticated 127.0.0.1 loopback.",
   "permissions": [
+    "activeTab",
     "downloads",
     "cookies",
     "contextMenus",

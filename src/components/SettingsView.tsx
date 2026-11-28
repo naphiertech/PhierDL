@@ -44,9 +44,9 @@ interface SettingsViewProps {
 }
 
 const INPUT_CLASS =
-  "h-9 w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+  "h-9 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
 const GHOST_BTN =
-  "inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
+  "phier-press inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]";
 const THEME_MODES: ThemeMode[] = ["light", "dark", "system"];
 
 export function SettingsView({
@@ -375,559 +375,588 @@ export function SettingsView({
   }
 
   return (
-    <div className="phier-scroll flex-1 overflow-y-auto p-6">
-      <div className="mx-auto max-w-3xl space-y-6">
-        {/* General & Transfers */}
-        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
-              General
-            </h2>
-            {saveMessage ? (
-              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
-                <Check size={16} strokeWidth={1.5} />
-                <span>{saveMessage}</span>
-              </span>
-            ) : null}
-          </div>
-
-          <form onSubmit={handleGeneralSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="settings-default-dir"
-                className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
-              >
-                Default download directory
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="settings-default-dir"
-                  type="text"
-                  value={draft.defaultDownloadDir}
-                  onChange={(e) =>
-                    setDraft({ ...draft, defaultDownloadDir: e.target.value })
-                  }
-                  className={`font-mono-tabular ${INPUT_CLASS}`}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleBrowseDefaultDir()}
-                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
-                >
-                  <FolderOpen size={16} strokeWidth={1.5} />
-                  <span>Browse</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label
-                  htmlFor="settings-max-conn"
-                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
-                >
-                  Default max connections (1–16)
-                </label>
-                <input
-                  id="settings-max-conn"
-                  type="number"
-                  min={1}
-                  max={16}
-                  value={draft.defaultMaxConnections}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      defaultMaxConnections:
-                        Number.parseInt(e.target.value, 10) || 1,
-                    })
-                  }
-                  className={`font-mono-tabular ${INPUT_CLASS}`}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="settings-max-retries"
-                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
-                >
-                  Retry attempts on transient errors
-                </label>
-                <input
-                  id="settings-max-retries"
-                  type="number"
-                  min={0}
-                  max={20}
-                  value={draft.maxRetries}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      maxRetries: Number.parseInt(e.target.value, 10) || 0,
-                    })
-                  }
-                  className={`font-mono-tabular ${INPUT_CLASS}`}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-1">
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={draft.autoResumeOnStartup}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      autoResumeOnStartup: e.target.checked,
-                    })
-                  }
-                />
-                <span>Auto-resume interrupted downloads on startup</span>
-              </label>
-
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={draft.autoCategorize}
-                  onChange={(e) =>
-                    setDraft({ ...draft, autoCategorize: e.target.checked })
-                  }
-                />
-                <span>
-                  Automatically sort downloads into category subfolders
+    <div className="phier-scroll @container flex-1 overflow-y-auto p-4 @[640px]:p-6">
+      <div className="mx-auto max-w-6xl space-y-4 @[640px]:space-y-5">
+        {/* Row 1: General | Appearance */}
+        <div className="grid grid-cols-1 items-stretch gap-4 @[900px]:grid-cols-2 @[640px]:gap-5">
+          {/* General & Transfers */}
+          <section className="flex flex-col rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                General
+              </h2>
+              {saveMessage ? (
+                <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                  <Check size={16} strokeWidth={1.5} />
+                  <span>{saveMessage}</span>
                 </span>
-              </label>
+              ) : null}
             </div>
 
-            <div>
-              <label
-                htmlFor="settings-duplicate-policy"
-                className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
-              >
-                Duplicate filename policy
-              </label>
-              <select
-                id="settings-duplicate-policy"
-                value={draft.duplicatePolicy}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    duplicatePolicy: e.target.value as DuplicatePolicy,
-                  })
-                }
-                className={INPUT_CLASS}
-              >
-                <option value="auto_rename">
-                  Auto-rename (file (1).ext)
-                </option>
-                <option value="overwrite">Overwrite existing file</option>
-                <option value="prompt">Prompt before downloading</option>
-              </select>
-            </div>
-
-            {generalError ? (
-              <p role="alert" className="text-[12px] text-[var(--color-error)]">
-                {generalError}
-              </p>
-            ) : null}
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={saving}
-                className="h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-4 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                Save preferences
-              </button>
-            </div>
-          </form>
-        </section>
-
-        {/* Appearance: Theme & Accent */}
-        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
-          <h2 className="font-mono-tabular mb-4 text-[12px] font-medium uppercase text-[var(--color-mute)]">
-            Appearance
-          </h2>
-
-          <div className="space-y-6">
-            <div>
-              <p className="mb-2 text-[14px] font-medium text-[var(--color-ink)]">
-                Theme mode
-              </p>
-              <div
-                role="radiogroup"
-                aria-label="Theme mode"
-                className="grid grid-cols-3 gap-2"
-              >
-                {THEME_MODES.map((mode, idx) => {
-                  const selected = settings.themeMode === mode;
-                  const label =
-                    mode === "light"
-                      ? "Light"
-                      : mode === "dark"
-                        ? "Dark"
-                        : "System";
-                  return (
-                    <button
-                      key={mode}
-                      ref={(el) => {
-                        themeRadioRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      tabIndex={selected ? 0 : -1}
-                      onKeyDown={(e) => handleThemeKeyDown(e, idx)}
-                      onClick={() => void handleSelectTheme(mode)}
-                      className={`h-9 rounded-[var(--radius-sm)] border text-[14px] font-medium transition-colors ${
-                        selected
-                          ? "border-[var(--color-accent)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
-                          : "border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <p className="mb-1 text-[14px] font-medium text-[var(--color-ink)]">
-                Accent color
-              </p>
-              <p className="mb-3 text-[12px] text-[var(--color-mute)]">
-                Applies strictly to active progress fills, selected indicators,
-                and focus rings.
-              </p>
-
-              <div className="flex flex-wrap gap-2">
-                {ACCENT_PRESETS.map((preset) => {
-                  const isSelected =
-                    settings.accentColor.toLowerCase() ===
-                    preset.value.toLowerCase();
-                  const swatchColor =
-                    resolvedTheme === "dark" ? preset.darkHex : preset.lightHex;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() =>
-                        void handleSelectPresetAccent(preset.value)
-                      }
-                      className={`inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border px-3 text-[12px] font-medium transition-colors ${
-                        isSelected
-                          ? "border-[var(--color-accent)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
-                          : "border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="h-3 w-3 rounded-full border border-[var(--color-hairline)]"
-                        style={{ backgroundColor: swatchColor }}
-                      />
-                      <span>{preset.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <form
-                onSubmit={handleApplyCustomHex}
-                className="mt-4 flex items-end gap-2"
-              >
-                <div className="w-48">
-                  <label
-                    htmlFor="custom-accent-hex"
-                    className="mb-1 block text-[12px] text-[var(--color-mute)]"
+            <form
+              onSubmit={handleGeneralSubmit}
+              className="flex flex-1 flex-col space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="settings-default-dir"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Default download directory
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="settings-default-dir"
+                    type="text"
+                    value={draft.defaultDownloadDir}
+                    onChange={(e) =>
+                      setDraft({ ...draft, defaultDownloadDir: e.target.value })
+                    }
+                    className={`font-mono-tabular ${INPUT_CLASS}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleBrowseDefaultDir()}
+                    className="phier-press inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
                   >
-                    Custom hex (min 4.5:1 contrast)
+                    <FolderOpen size={16} strokeWidth={1.5} />
+                    <span>Browse</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="settings-max-conn"
+                    className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                  >
+                    Default max connections (1–16)
                   </label>
                   <input
-                    id="custom-accent-hex"
-                    type="text"
-                    value={customHex}
+                    id="settings-max-conn"
+                    type="number"
+                    min={1}
+                    max={16}
+                    value={draft.defaultMaxConnections}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        defaultMaxConnections:
+                          Number.parseInt(e.target.value, 10) || 1,
+                      })
+                    }
+                    className={`font-mono-tabular ${INPUT_CLASS}`}
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label
+                    htmlFor="settings-max-retries"
+                    className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                  >
+                    Retry attempts on transient errors
+                  </label>
+                  <input
+                    id="settings-max-retries"
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={draft.maxRetries}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        maxRetries: Number.parseInt(e.target.value, 10) || 0,
+                      })
+                    }
+                    className={`font-mono-tabular ${INPUT_CLASS}`}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-0.5">
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoResumeOnStartup}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        autoResumeOnStartup: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Auto-resume interrupted downloads on startup</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoCategorize}
+                    onChange={(e) =>
+                      setDraft({ ...draft, autoCategorize: e.target.checked })
+                    }
+                  />
+                  <span>
+                    Automatically sort downloads into category subfolders
+                  </span>
+                </label>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-duplicate-policy"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Duplicate filename policy
+                </label>
+                <select
+                  id="settings-duplicate-policy"
+                  value={draft.duplicatePolicy}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      duplicatePolicy: e.target.value as DuplicatePolicy,
+                    })
+                  }
+                  className={INPUT_CLASS}
+                >
+                  <option value="auto_rename">
+                    Auto-rename (file (1).ext)
+                  </option>
+                  <option value="overwrite">Overwrite existing file</option>
+                  <option value="prompt">Prompt before downloading</option>
+                </select>
+              </div>
+
+              {generalError ? (
+                <p
+                  role="alert"
+                  className="text-[12px] text-[var(--color-error)]"
+                >
+                  {generalError}
+                </p>
+              ) : null}
+
+              <div className="mt-auto flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="phier-press h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-4 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
+                >
+                  Save preferences
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* Appearance: Theme & Accent */}
+          <section className="flex flex-col rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5">
+            <h2 className="font-mono-tabular mb-4 text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              Appearance
+            </h2>
+
+            <div className="space-y-5">
+              <div>
+                <p className="mb-2 text-[14px] font-medium text-[var(--color-ink)]">
+                  Theme mode
+                </p>
+                <div
+                  role="radiogroup"
+                  aria-label="Theme mode"
+                  className="grid grid-cols-3 gap-2"
+                >
+                  {THEME_MODES.map((mode, idx) => {
+                    const selected = settings.themeMode === mode;
+                    const label =
+                      mode === "light"
+                        ? "Light"
+                        : mode === "dark"
+                          ? "Dark"
+                          : "System";
+                    return (
+                      <button
+                        key={mode}
+                        ref={(el) => {
+                          themeRadioRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        tabIndex={selected ? 0 : -1}
+                        onKeyDown={(e) => handleThemeKeyDown(e, idx)}
+                        onClick={() => void handleSelectTheme(mode)}
+                        className={`phier-press h-9 rounded-[var(--radius-sm)] border text-[14px] font-medium ${
+                          selected
+                            ? "border-[var(--color-accent)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
+                            : "border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-1 text-[14px] font-medium text-[var(--color-ink)]">
+                  Accent color
+                </p>
+                <p className="mb-3 text-[12px] text-[var(--color-mute)]">
+                  Applies strictly to active progress fills, selected indicators,
+                  and focus rings.
+                </p>
+
+                <div className="flex flex-wrap gap-2">
+                  {ACCENT_PRESETS.map((preset) => {
+                    const isSelected =
+                      settings.accentColor.toLowerCase() ===
+                      preset.value.toLowerCase();
+                    const swatchColor =
+                      resolvedTheme === "dark"
+                        ? preset.darkHex
+                        : preset.lightHex;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() =>
+                          void handleSelectPresetAccent(preset.value)
+                        }
+                        className={`phier-press inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border px-3 text-[12px] font-medium ${
+                          isSelected
+                            ? "border-[var(--color-accent)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
+                            : "border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-3 w-3 rounded-full border border-[var(--color-hairline)]"
+                          style={{ backgroundColor: swatchColor }}
+                        />
+                        <span>{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <form
+                  onSubmit={handleApplyCustomHex}
+                  className="mt-4 flex flex-wrap items-end gap-2"
+                >
+                  <div className="w-48">
+                    <label
+                      htmlFor="custom-accent-hex"
+                      className="mb-1 block text-[12px] text-[var(--color-mute)]"
+                    >
+                      Custom hex (min 4.5:1 contrast)
+                    </label>
+                    <input
+                      id="custom-accent-hex"
+                      type="text"
+                      value={customHex}
+                      onChange={(e) => {
+                        setCustomHex(e.target.value);
+                        setAccentError(null);
+                      }}
+                      placeholder="#0070f3"
+                      className={`font-mono-tabular ${INPUT_CLASS}`}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="phier-press inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+                  >
+                    Apply accent
+                  </button>
+                </form>
+
+                {accentError ? (
+                  <p
+                    role="alert"
+                    className="mt-2 text-[12px] text-[var(--color-error)]"
+                  >
+                    {accentError}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* Row 2: Desktop & Notifications | Browser Integration */}
+        <div className="grid grid-cols-1 items-stretch gap-4 @[900px]:grid-cols-2 @[640px]:gap-5">
+          {/* Desktop Tray, Notifications & Clipboard */}
+          <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5">
+            <h2 className="font-mono-tabular mb-4 text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              Desktop & Notifications
+            </h2>
+
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                  System tray & clipboard
+                </p>
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.closeToTray}
+                    onChange={(e) =>
+                      void commitDesktopPatch({ closeToTray: e.target.checked })
+                    }
+                  />
+                  <span>Minimize to system tray when closing window</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.clipboardMonitorEnabled}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        clipboardMonitorEnabled: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>
+                    Monitor clipboard for downloadable URLs (quiet in-app banner)
+                  </span>
+                </label>
+              </div>
+
+              <div className="space-y-2 border-t border-[var(--color-hairline)] pt-4">
+                <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                  Native desktop notifications
+                </p>
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.notifyOnComplete}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        notifyOnComplete: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Notify on download completion</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.notifyOnFailure}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        notifyOnFailure: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Notify on download failure</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.notifyOnNeedsRefresh}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        notifyOnNeedsRefresh: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Notify when a download link expires</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.notifyOnQueueComplete}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        notifyOnQueueComplete: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Notify when a queue finishes all downloads</span>
+                </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                    <input
+                      type="checkbox"
+                      checked={settings.notificationSoundsEnabled}
+                      onChange={(e) =>
+                        void commitDesktopPatch({
+                          notificationSoundsEnabled: e.target.checked,
+                        })
+                      }
+                    />
+                    <span>Enable notification sounds</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleTestSound()}
+                    className={GHOST_BTN}
+                  >
+                    <Volume2 size={16} strokeWidth={1.5} />
+                    <span>Test sound</span>
+                  </button>
+                </div>
+              </div>
+
+              {desktopError ? (
+                <p
+                  role="alert"
+                  className="text-[12px] text-[var(--color-error)]"
+                >
+                  {desktopError}
+                </p>
+              ) : null}
+            </div>
+          </section>
+
+          {/* Browser Integration (127.0.0.1 loopback bridge) */}
+          <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                Browser integration
+              </h2>
+              {bridgeMessage ? (
+                <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                  <Check size={16} strokeWidth={1.5} />
+                  <span>{bridgeMessage}</span>
+                </span>
+              ) : null}
+            </div>
+
+            <div className="space-y-4">
+              <p className="text-[12px] text-[var(--color-mute)]">
+                Local HTTP bridge bound strictly to{" "}
+                <span className="font-mono-tabular text-[var(--color-ink)]">
+                  127.0.0.1:{settings.loopbackPort}
+                </span>{" "}
+                for the PhierDL Manifest V3 companion extension.
+              </p>
+
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.autoStartBrowserDownloads}
+                  onChange={(e) =>
+                    void commitBridgePatch({
+                      autoStartBrowserDownloads: e.target.checked,
+                    })
+                  }
+                />
+                <span>Auto-start browser downloads silently</span>
+              </label>
+
+              <form
+                onSubmit={handleSaveLoopbackPort}
+                className="flex flex-wrap items-end gap-2"
+              >
+                <div className="w-40">
+                  <label
+                    htmlFor="settings-loopback-port"
+                    className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                  >
+                    Loopback port
+                  </label>
+                  <input
+                    id="settings-loopback-port"
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={portInput}
                     onChange={(e) => {
-                      setCustomHex(e.target.value);
-                      setAccentError(null);
+                      setPortInput(e.target.value);
+                      setBridgeError(null);
                     }}
-                    placeholder="#0070f3"
                     className={`font-mono-tabular ${INPUT_CLASS}`}
                   />
                 </div>
                 <button
                   type="submit"
-                  className="inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
+                  disabled={saving}
+                  className="phier-press inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)] disabled:opacity-50"
                 >
-                  Apply accent
+                  Save port
                 </button>
               </form>
 
-              {accentError ? (
+              <div>
+                <label
+                  htmlFor="settings-pairing-token"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Pairing token
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    id="settings-pairing-token"
+                    type="text"
+                    readOnly
+                    value={settings.loopbackAuthToken}
+                    className={`font-mono-tabular min-w-[180px] flex-1 ${INPUT_CLASS}`}
+                  />
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyToken()}
+                      className="phier-press inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+                    >
+                      {tokenCopied ? (
+                        <Check size={16} strokeWidth={1.5} />
+                      ) : (
+                        <Copy size={16} strokeWidth={1.5} />
+                      )}
+                      <span>{tokenCopied ? "Copied" : "Copy token"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleRegenerateToken()}
+                      className="phier-press inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)] disabled:opacity-50"
+                    >
+                      <RefreshCw size={16} strokeWidth={1.5} />
+                      <span>Regenerate</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {bridgeError ? (
                 <p
                   role="alert"
-                  className="mt-2 text-[12px] text-[var(--color-error)]"
+                  className="text-[12px] text-[var(--color-error)]"
                 >
-                  {accentError}
+                  {bridgeError}
                 </p>
               ) : null}
             </div>
-          </div>
-        </section>
+          </section>
+        </div>
 
-        {/* Desktop Tray, Notifications & Clipboard */}
-        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
-          <h2 className="font-mono-tabular mb-4 text-[12px] font-medium uppercase text-[var(--color-mute)]">
-            Desktop & Notifications
-          </h2>
-
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
-                System tray & clipboard
-              </p>
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={settings.closeToTray}
-                  onChange={(e) =>
-                    void commitDesktopPatch({ closeToTray: e.target.checked })
-                  }
-                />
-                <span>Minimize to system tray when closing window</span>
-              </label>
-
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={settings.clipboardMonitorEnabled}
-                  onChange={(e) =>
-                    void commitDesktopPatch({
-                      clipboardMonitorEnabled: e.target.checked,
-                    })
-                  }
-                />
-                <span>
-                  Monitor clipboard for downloadable URLs (quiet in-app banner)
-                </span>
-              </label>
-            </div>
-
-            <div className="space-y-2 border-t border-[var(--color-hairline)] pt-4">
-              <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
-                Native desktop notifications
-              </p>
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={settings.notifyOnComplete}
-                  onChange={(e) =>
-                    void commitDesktopPatch({
-                      notifyOnComplete: e.target.checked,
-                    })
-                  }
-                />
-                <span>Notify on download completion</span>
-              </label>
-
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={settings.notifyOnFailure}
-                  onChange={(e) =>
-                    void commitDesktopPatch({
-                      notifyOnFailure: e.target.checked,
-                    })
-                  }
-                />
-                <span>Notify on download failure</span>
-              </label>
-
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={settings.notifyOnNeedsRefresh}
-                  onChange={(e) =>
-                    void commitDesktopPatch({
-                      notifyOnNeedsRefresh: e.target.checked,
-                    })
-                  }
-                />
-                <span>Notify when a download link expires</span>
-              </label>
-
-              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                <input
-                  type="checkbox"
-                  checked={settings.notifyOnQueueComplete}
-                  onChange={(e) =>
-                    void commitDesktopPatch({
-                      notifyOnQueueComplete: e.target.checked,
-                    })
-                  }
-                />
-                <span>Notify when a queue finishes all downloads</span>
-              </label>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-                  <input
-                    type="checkbox"
-                    checked={settings.notificationSoundsEnabled}
-                    onChange={(e) =>
-                      void commitDesktopPatch({
-                        notificationSoundsEnabled: e.target.checked,
-                      })
-                    }
-                  />
-                  <span>Enable notification sounds</span>
-                </label>
-
-                <button
-                  type="button"
-                  onClick={() => void handleTestSound()}
-                  className={GHOST_BTN}
-                >
-                  <Volume2 size={16} strokeWidth={1.5} />
-                  <span>Test sound</span>
-                </button>
-              </div>
-            </div>
-
-            {desktopError ? (
-              <p role="alert" className="text-[12px] text-[var(--color-error)]">
-                {desktopError}
-              </p>
-            ) : null}
-          </div>
-        </section>
-
-        {/* Browser Integration (127.0.0.1 loopback bridge) */}
-        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
-              Browser integration
-            </h2>
-            {bridgeMessage ? (
-              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
-                <Check size={16} strokeWidth={1.5} />
-                <span>{bridgeMessage}</span>
-              </span>
-            ) : null}
-          </div>
-
-          <div className="space-y-4">
-            <p className="text-[12px] text-[var(--color-mute)]">
-              Local HTTP bridge bound strictly to{" "}
-              <span className="font-mono-tabular text-[var(--color-ink)]">
-                127.0.0.1:{settings.loopbackPort}
-              </span>{" "}
-              for the PhierDL Manifest V3 companion extension.
-            </p>
-
-            <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
-              <input
-                type="checkbox"
-                checked={settings.autoStartBrowserDownloads}
-                onChange={(e) =>
-                  void commitBridgePatch({
-                    autoStartBrowserDownloads: e.target.checked,
-                  })
-                }
-              />
-              <span>Auto-start browser downloads silently</span>
-            </label>
-
-            <form
-              onSubmit={handleSaveLoopbackPort}
-              className="flex items-end gap-2"
-            >
-              <div className="w-44">
-                <label
-                  htmlFor="settings-loopback-port"
-                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
-                >
-                  Loopback port
-                </label>
-                <input
-                  id="settings-loopback-port"
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  value={portInput}
-                  onChange={(e) => {
-                    setPortInput(e.target.value);
-                    setBridgeError(null);
-                  }}
-                  className={`font-mono-tabular ${INPUT_CLASS}`}
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)] disabled:opacity-50"
-              >
-                Save port
-              </button>
-            </form>
-
-            <div>
-              <label
-                htmlFor="settings-pairing-token"
-                className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
-              >
-                Pairing token
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="settings-pairing-token"
-                  type="text"
-                  readOnly
-                  value={settings.loopbackAuthToken}
-                  className={`font-mono-tabular ${INPUT_CLASS}`}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleCopyToken()}
-                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]"
-                >
-                  {tokenCopied ? (
-                    <Check size={16} strokeWidth={1.5} />
-                  ) : (
-                    <Copy size={16} strokeWidth={1.5} />
-                  )}
-                  <span>{tokenCopied ? "Copied" : "Copy token"}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleRegenerateToken()}
-                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)] disabled:opacity-50"
-                >
-                  <RefreshCw size={16} strokeWidth={1.5} />
-                  <span>Regenerate</span>
-                </button>
-              </div>
-            </div>
-
-            {bridgeError ? (
-              <p role="alert" className="text-[12px] text-[var(--color-error)]">
-                {bridgeError}
-              </p>
-            ) : null}
-          </div>
-        </section>
-
-        {/* Media tools (yt-dlp & ffmpeg) */}
+        {/* Row 3: Media tools (full-width 2-up tiles) */}
         <section
           aria-label="Media tools"
-          className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6"
+          className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5"
         >
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
-              Media tools
-            </h2>
-            <div className="flex items-center gap-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                Media tools
+              </h2>
+              <p className="mt-1 text-[12px] text-[var(--color-mute)]">
+                Used for YouTube and video-site downloads. PhierDL checks its
+                managed bin folder first and automatically reuses system PATH
+                tools when available.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
               {toolsMessage ? (
                 <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
                   <Check size={16} strokeWidth={1.5} />
@@ -946,13 +975,7 @@ export function SettingsView({
             </div>
           </div>
 
-          <p className="mb-4 text-[12px] text-[var(--color-mute)]">
-            Used for YouTube and video-site downloads. PhierDL checks its
-            managed bin folder first and automatically reuses system PATH tools
-            when available.
-          </p>
-
-          <div className="divide-y divide-[var(--color-hairline)] rounded-[var(--radius-sm)] border border-[var(--color-hairline)]">
+          <div className="grid grid-cols-1 gap-3 @[720px]:grid-cols-2">
             {(
               [
                 {
@@ -980,14 +1003,14 @@ export function SettingsView({
               return (
                 <div
                   key={kind}
-                  className="flex items-center justify-between gap-4 p-4"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-3.5 sm:flex-nowrap"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono-tabular text-[14px] font-medium text-[var(--color-ink)]">
                         {label}
                       </span>
-                      <span className="font-mono-tabular inline-flex h-6 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 text-[12px] text-[var(--color-body)]">
+                      <span className="font-mono-tabular inline-flex h-6 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[12px] text-[var(--color-body)]">
                         {sourceLabel}
                       </span>
                       {info?.version ? (
@@ -1011,7 +1034,7 @@ export function SettingsView({
                     className={
                       installed
                         ? GHOST_BTN
-                        : "inline-flex h-8 shrink-0 items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                        : "phier-press inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
                     }
                   >
                     <Download size={16} strokeWidth={1.5} />
@@ -1040,9 +1063,9 @@ export function SettingsView({
           ) : null}
         </section>
 
-        {/* Categories */}
-        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-6">
-          <div className="mb-4 flex items-center justify-between">
+        {/* Row 4: Categories (full-width responsive 2-column grid) */}
+        <section className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5">
+          <div className="mb-4 flex items-center justify-between gap-2">
             <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
               Categories
             </h2>
@@ -1052,7 +1075,7 @@ export function SettingsView({
               </p>
             ) : null}
           </div>
-          <div className="divide-y divide-[var(--color-hairline)]">
+          <div className="grid grid-cols-1 gap-3 @[760px]:grid-cols-2">
             {categories.map((cat) => {
               const edit = catEdits[cat.id] ?? {
                 extensions: cat.extensions.join(", "),
@@ -1062,16 +1085,16 @@ export function SettingsView({
               return (
                 <div
                   key={cat.id}
-                  className="space-y-2 py-3 first:pt-0 last:pb-0"
+                  className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-3.5"
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[14px] font-medium text-[var(--color-ink)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-[14px] font-medium text-[var(--color-ink)]">
                         {cat.name}
                       </span>
                       {savedCategoryId === cat.id ? (
-                        <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
-                          <Check size={16} strokeWidth={1.5} />
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                          <Check size={14} strokeWidth={1.5} />
                           <span>Saved</span>
                         </span>
                       ) : null}
@@ -1084,8 +1107,8 @@ export function SettingsView({
                       Save {cat.name}
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="min-w-0">
                       <label
                         htmlFor={`cat-ext-${cat.id}`}
                         className="mb-1 block text-[12px] text-[var(--color-mute)]"
@@ -1116,7 +1139,7 @@ export function SettingsView({
                         className={`font-mono-tabular ${INPUT_CLASS} disabled:opacity-60`}
                       />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label
                         htmlFor={`cat-dir-${cat.id}`}
                         className="mb-1 block text-[12px] text-[var(--color-mute)]"
@@ -1145,7 +1168,7 @@ export function SettingsView({
                           type="button"
                           aria-label={`Browse folder for ${cat.name}`}
                           onClick={() => void handleBrowseCategoryDir(cat.id)}
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
+                          className="phier-press flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
                         >
                           <FolderOpen size={16} strokeWidth={1.5} />
                         </button>

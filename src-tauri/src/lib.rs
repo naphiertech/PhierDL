@@ -662,7 +662,8 @@ pub fn run() {
 
     let default_download_dir = dirs::download_dir()
         .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("PhierDL");
 
     let data_dir = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))

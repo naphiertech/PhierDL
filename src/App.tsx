@@ -1,18 +1,32 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Clipboard, Plus, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
+import { ArrowDownToLine, Clipboard, Plus, X } from "lucide-react";
 
 import { AddDownloadDialog } from "./components/AddDownloadDialog";
 import { DownloadList } from "./components/DownloadList";
 import { InspectorDrawer } from "./components/InspectorDrawer";
+import {
+  ListFilterBar,
+  type KindFilter,
+  type SortOption,
+} from "./components/ListFilterBar";
 import { QueueDialog } from "./components/QueueDialog";
 import { RemoveDialog } from "./components/RemoveDialog";
 import { SettingsView } from "./components/SettingsView";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import {
   Sidebar,
   type ActiveNav,
   type StatusFilter,
 } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
+import { computePercent } from "./lib/format";
 import {
   addDownload,
   cancelDownload,
@@ -184,6 +198,30 @@ function applyDownloadEvent(
   }
 }
 
+const VALID_SORT_OPTIONS = new Set<SortOption>([
+  "default",
+  "name",
+  "size",
+  "speed",
+  "progress",
+]);
+
+function extractHttpUrl(raw: string): string | null {
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch {
+      // Ignore non-URL lines.
+    }
+  }
+  return null;
+}
+
 function isInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -217,6 +255,30 @@ export default function App() {
     kind: "status",
     status: "all",
   });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("phierdl.sidebarCollapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  const [secondaryStatus, setSecondaryStatus] = useState<StatusFilter>("all");
+  const [sortKey, setSortKey] = useState<SortOption>(() => {
+    try {
+      const stored = window.localStorage.getItem("phierdl.sortKey");
+      if (stored && VALID_SORT_OPTIONS.has(stored as SortOption)) {
+        return stored as SortOption;
+      }
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+    return "default";
+  });
+  const [clearingCompleted, setClearingCompleted] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [dragUrlActive, setDragUrlActive] = useState(false);
+  const dragDepthRef = useRef(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusSelectedSeq, setFocusSelectedSeq] = useState(0);
@@ -513,8 +575,26 @@ export default function App() {
     return total;
   }, [downloads]);
 
+  const handleSortKeyChange = useCallback((next: SortOption) => {
+    setSortKey(next);
+    try {
+      window.localStorage.setItem("phierdl.sortKey", next);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }, []);
+
+  const handleSelectNav = useCallback((next: ActiveNav) => {
+    setActiveNav(next);
+    setSecondaryStatus("all");
+  }, []);
+
   const filteredDownloads = useMemo(() => {
     const trimmed = searchQuery.trim().toLowerCase();
+    const applySecondaryStatus =
+      (activeNav.kind === "queue" || activeNav.kind === "category") &&
+      secondaryStatus !== "all";
+
     const byLocalFilter = downloads.filter((item) => {
       if (activeNav.kind === "status") {
         if (!STATUS_PREDICATES[activeNav.status](item)) return false;
@@ -522,6 +602,13 @@ export default function App() {
         if (item.queueId !== activeNav.queueId) return false;
       } else if (activeNav.kind === "category") {
         if (item.categoryId !== activeNav.categoryId) return false;
+      }
+      if (applySecondaryStatus && !STATUS_PREDICATES[secondaryStatus](item)) {
+        return false;
+      }
+      if (kindFilter !== "all") {
+        const itemKind = item.kind ?? "http";
+        if (itemKind !== kindFilter) return false;
       }
       if (trimmed) {
         const hay =
@@ -536,11 +623,48 @@ export default function App() {
         ? byLocalFilter.filter((d) => queriedIds.includes(d.id))
         : byLocalFilter;
 
-    if (activeNav.kind === "queue") {
-      return [...result].sort((a, b) => a.queuePosition - b.queuePosition);
+    if (sortKey === "default") {
+      if (activeNav.kind === "queue") {
+        return [...result].sort((a, b) => a.queuePosition - b.queuePosition);
+      }
+      return result;
     }
-    return result;
-  }, [downloads, activeNav, searchQuery, queriedIds]);
+
+    return [...result].sort((a, b) => {
+      if (sortKey === "name") {
+        return a.filename.localeCompare(b.filename, undefined, {
+          sensitivity: "base",
+        });
+      }
+      if (sortKey === "size") {
+        const sizeA = a.totalBytes ?? a.downloadedBytes;
+        const sizeB = b.totalBytes ?? b.downloadedBytes;
+        return sizeB - sizeA;
+      }
+      if (sortKey === "speed") {
+        const speedA = a.status === "downloading" ? a.speedBps : -1;
+        const speedB = b.status === "downloading" ? b.speedBps : -1;
+        return speedB - speedA;
+      }
+      const pctA =
+        a.status === "completed"
+          ? 100
+          : (computePercent(a.downloadedBytes, a.totalBytes) ?? -1);
+      const pctB =
+        b.status === "completed"
+          ? 100
+          : (computePercent(b.downloadedBytes, b.totalBytes) ?? -1);
+      return pctB - pctA;
+    });
+  }, [
+    downloads,
+    activeNav,
+    searchQuery,
+    queriedIds,
+    kindFilter,
+    secondaryStatus,
+    sortKey,
+  ]);
 
   const selectedDownload = useMemo(
     () => downloads.find((d) => d.id === selectedId) ?? null,
@@ -587,14 +711,34 @@ export default function App() {
     }
   }, []);
 
-  // Global keyboard shortcuts (Ticket 06).
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("phierdl.sidebarCollapsed", String(next));
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+      return next;
+    });
+  }, []);
+
+  // Global keyboard shortcuts (Ticket 06 + v1.2 Ctrl+B / ?).
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
-      const modalOpen = addOpen || queueDialogState.open || removeTarget !== null;
+      const modalOpen =
+        addOpen ||
+        queueDialogState.open ||
+        removeTarget !== null ||
+        shortcutsOpen;
 
       if (event.key === "Escape") {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+          return;
+        }
         if (removeTarget) {
           setRemoveTarget(null);
           return;
@@ -625,6 +769,14 @@ export default function App() {
       }
 
       if (modalOpen) {
+        if (
+          shortcutsOpen &&
+          event.key === "?" &&
+          !isInteractiveTarget(event.target)
+        ) {
+          event.preventDefault();
+          setShortcutsOpen(false);
+        }
         return;
       }
 
@@ -634,12 +786,24 @@ export default function App() {
         return;
       }
 
+      if (mod && key === "b") {
+        event.preventDefault();
+        handleToggleSidebar();
+        return;
+      }
+
       if (mod && key === "f") {
         event.preventDefault();
         if (activeNav.kind === "settings") {
           setActiveNav({ kind: "status", status: "all" });
         }
         requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
+
+      if (event.key === "?" && !isInteractiveTarget(event.target)) {
+        event.preventDefault();
+        setShortcutsOpen(true);
         return;
       }
 
@@ -699,11 +863,37 @@ export default function App() {
     filteredDownloads,
     handlePause,
     handleResume,
+    handleToggleSidebar,
     queueDialogState.open,
     removeTarget,
     selectedDownload,
     selectedId,
+    shortcutsOpen,
   ]);
+
+  // Global Ctrl+V URL quick-paste (opens pre-filled Add Download modal when not typing in a field).
+  useEffect(() => {
+    function handlePaste(event: ClipboardEvent) {
+      if (
+        addOpen ||
+        queueDialogState.open ||
+        removeTarget !== null ||
+        shortcutsOpen ||
+        isInteractiveTarget(event.target)
+      ) {
+        return;
+      }
+      const raw = event.clipboardData?.getData("text/plain") ?? "";
+      const url = extractHttpUrl(raw);
+      if (!url) return;
+      event.preventDefault();
+      setAddInitialUrl(url);
+      setAddOpen(true);
+    }
+
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [addOpen, queueDialogState.open, removeTarget, shortcutsOpen]);
 
   async function handleAddDownload(request: AddDownloadRequest) {
     const created = await addDownload(request);
@@ -725,6 +915,39 @@ export default function App() {
     await removeDownload(id, deleteFile);
     setDownloads((prev) => prev.filter((d) => d.id !== id));
     setSelectedId((curr) => (curr === id ? null : curr));
+  }
+
+  async function handleClearCompleted() {
+    const completedIds = downloads
+      .filter((d) => d.status === "completed")
+      .map((d) => d.id);
+    if (completedIds.length === 0) return;
+    setClearingCompleted(true);
+    try {
+      const results = await Promise.allSettled(
+        completedIds.map((id) => removeDownload(id, false)),
+      );
+      const removedIds = new Set<string>();
+      let firstError: string | null = null;
+      results.forEach((res, idx) => {
+        const id = completedIds[idx];
+        if (res.status === "fulfilled" && id) {
+          removedIds.add(id);
+        } else if (res.status === "rejected" && !firstError) {
+          firstError =
+            res.reason instanceof Error
+              ? res.reason.message
+              : String(res.reason);
+        }
+      });
+      if (removedIds.size > 0) {
+        setDownloads((prev) => prev.filter((d) => !removedIds.has(d.id)));
+        setSelectedId((curr) => (curr && removedIds.has(curr) ? null : curr));
+      }
+      setActionError(firstError);
+    } finally {
+      setClearingCompleted(false);
+    }
   }
 
   async function handleRetry(id: string) {
@@ -917,11 +1140,87 @@ export default function App() {
     }
   }
 
+  function handleDragEnter(event: DragEvent<HTMLDivElement>) {
+    if (
+      addOpen ||
+      queueDialogState.open ||
+      removeTarget !== null ||
+      shortcutsOpen
+    ) {
+      return;
+    }
+    const types = Array.from(event.dataTransfer?.types ?? []);
+    if (!types.includes("text/uri-list") && !types.includes("text/plain")) {
+      return;
+    }
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragUrlActive(true);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!dragUrlActive) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+  }
+
+  function handleDragLeave() {
+    if (dragDepthRef.current > 0) {
+      dragDepthRef.current -= 1;
+    }
+    if (dragDepthRef.current === 0) {
+      setDragUrlActive(false);
+    }
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    dragDepthRef.current = 0;
+    setDragUrlActive(false);
+    if (
+      addOpen ||
+      queueDialogState.open ||
+      removeTarget !== null ||
+      shortcutsOpen
+    ) {
+      return;
+    }
+    const uriList = event.dataTransfer?.getData("text/uri-list") ?? "";
+    const plain = event.dataTransfer?.getData("text/plain") ?? "";
+    const url = extractHttpUrl(uriList) ?? extractHttpUrl(plain);
+    if (!url) return;
+    event.preventDefault();
+    setAddInitialUrl(url);
+    setAddOpen(true);
+  }
+
+  const navViewKey = useMemo(() => {
+    if (activeNav.kind === "status") return `status:${activeNav.status}`;
+    if (activeNav.kind === "queue") return `queue:${activeNav.queueId}`;
+    if (activeNav.kind === "category") return `category:${activeNav.categoryId}`;
+    return "settings";
+  }, [activeNav]);
+
+  const showFilterBar =
+    activeNav.kind !== "settings" &&
+    (downloads.length > 0 ||
+      kindFilter !== "all" ||
+      secondaryStatus !== "all");
+
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--color-canvas)] text-[var(--color-ink)]">
+    <div
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative flex h-full w-full overflow-hidden bg-[var(--color-canvas)] text-[var(--color-ink)]"
+    >
       <Sidebar
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebar}
         activeNav={activeNav}
-        onSelectNav={setActiveNav}
+        onSelectNav={handleSelectNav}
         statusCounts={statusCounts}
         queues={queues}
         queueCounts={queueCounts}
@@ -935,6 +1234,7 @@ export default function App() {
         onOpenEditQueue={(queue) => setQueueDialogState({ open: true, queue })}
         onStartQueue={startQueue}
         onPauseQueue={pauseQueue}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -963,11 +1263,28 @@ export default function App() {
             }}
           />
         )}
+        {showFilterBar ? (
+          <ListFilterBar
+            kindFilter={kindFilter}
+            onKindFilterChange={setKindFilter}
+            showStatusFilter={
+              activeNav.kind === "queue" || activeNav.kind === "category"
+            }
+            secondaryStatus={secondaryStatus}
+            onSecondaryStatusChange={setSecondaryStatus}
+            sortKey={sortKey}
+            onSortKeyChange={handleSortKeyChange}
+            isQueueView={activeNav.kind === "queue"}
+            completedCount={statusCounts.completed}
+            clearingCompleted={clearingCompleted}
+            onClearCompleted={handleClearCompleted}
+          />
+        ) : null}
         {clipboardUrl ? (
           <div
             role="status"
             aria-label="Clipboard URL detected"
-            className="flex items-center justify-between gap-4 border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2"
+            className="phier-banner-enter flex items-center justify-between gap-4 border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2"
           >
             <div className="flex min-w-0 items-center gap-2 text-[12px]">
               <Clipboard
@@ -987,7 +1304,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleAcceptClipboardUrl()}
-                className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 text-[12px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90"
+                className="phier-press inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 text-[12px] font-medium text-[var(--color-on-primary)] hover:opacity-90"
               >
                 <Plus size={16} strokeWidth={1.5} />
                 <span>Add download</span>
@@ -996,67 +1313,74 @@ export default function App() {
                 type="button"
                 aria-label="Dismiss clipboard URL"
                 onClick={() => setClipboardUrl(null)}
-                className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-mute)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+                className="phier-press flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-mute)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
               >
                 <X size={16} strokeWidth={1.5} />
               </button>
             </div>
           </div>
         ) : null}
-        {activeNav.kind === "settings" ? (
-          <SettingsView
-            settings={settings}
-            categories={categories}
-            mediaTools={mediaTools}
-            onSaveSettings={handleSaveSettings}
-            onRegenerateToken={handleRegenerateToken}
-            onTestSound={testNotificationSound}
-            onRefreshMediaTools={handleRefreshMediaTools}
-            onInstallMediaTool={handleInstallMediaTool}
-            onSaveCategory={handleSaveCategory}
-            onPickFolder={pickFolder}
-          />
-        ) : (
-          <>
-            {actionError ? (
-              <div
-                role="alert"
-                className="flex items-center justify-between border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2 text-[12px] text-[var(--color-error)]"
-              >
-                <span>{actionError}</span>
-                <button
-                  type="button"
-                  onClick={() => setActionError(null)}
-                  className="text-[var(--color-mute)] hover:text-[var(--color-ink)]"
-                >
-                  Dismiss
-                </button>
-              </div>
-            ) : null}
-            <DownloadList
-              downloads={filteredDownloads}
-              selectedId={selectedId}
-              focusSelectedSeq={focusSelectedSeq}
-              canReorderQueue={activeNav.kind === "queue"}
-              onSelect={(id) =>
-                setSelectedId((prev) => (prev === id ? null : id))
-              }
-              onPause={handlePause}
-              onResume={handleResume}
-              onRetry={handleRetry}
-              onCancel={handleCancel}
-              onRequestRemove={setRemoveTarget}
-              onOpenFile={handleOpenFile}
-              onRevealFile={handleRevealFile}
-              onCopyUrl={handleCopyUrl}
-              onMovePriority={handleMovePriority}
-              onOpenAddDialog={() => {
-                setAddInitialUrl(undefined);
-                setAddOpen(true);
-              }}
+        <div
+          key={navViewKey}
+          className="phier-view-enter flex min-h-0 flex-1 flex-col"
+        >
+          {activeNav.kind === "settings" ? (
+            <SettingsView
+              settings={settings}
+              categories={categories}
+              mediaTools={mediaTools}
+              onSaveSettings={handleSaveSettings}
+              onRegenerateToken={handleRegenerateToken}
+              onTestSound={testNotificationSound}
+              onRefreshMediaTools={handleRefreshMediaTools}
+              onInstallMediaTool={handleInstallMediaTool}
+              onSaveCategory={handleSaveCategory}
+              onPickFolder={pickFolder}
             />
-          </>
-        )}
+          ) : (
+            <>
+              {actionError ? (
+                <div
+                  role="alert"
+                  className="phier-banner-enter flex items-center justify-between gap-3 border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2 text-[12px] text-[var(--color-error)]"
+                >
+                  <span className="min-w-0 break-words">{actionError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActionError(null)}
+                    className="shrink-0 text-[var(--color-mute)] hover:text-[var(--color-ink)]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              ) : null}
+              <DownloadList
+                downloads={filteredDownloads}
+                selectedId={selectedId}
+                focusSelectedSeq={focusSelectedSeq}
+                canReorderQueue={
+                  activeNav.kind === "queue" && sortKey === "default"
+                }
+                onSelect={(id) =>
+                  setSelectedId((prev) => (prev === id ? null : id))
+                }
+                onPause={handlePause}
+                onResume={handleResume}
+                onRetry={handleRetry}
+                onCancel={handleCancel}
+                onRequestRemove={setRemoveTarget}
+                onOpenFile={handleOpenFile}
+                onRevealFile={handleRevealFile}
+                onCopyUrl={handleCopyUrl}
+                onMovePriority={handleMovePriority}
+                onOpenAddDialog={() => {
+                  setAddInitialUrl(undefined);
+                  setAddOpen(true);
+                }}
+              />
+            </>
+          )}
+        </div>
       </main>
 
       {selectedDownload && activeNav.kind !== "settings" ? (
@@ -1129,6 +1453,31 @@ export default function App() {
           onClose={() => setRemoveTarget(null)}
           onConfirm={handleRemove}
         />
+      ) : null}
+
+      {shortcutsOpen ? (
+        <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />
+      ) : null}
+
+      {dragUrlActive ? (
+        <div
+          aria-hidden="true"
+          className="phier-backdrop-enter pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-black/25 p-6 backdrop-blur-[1px]"
+        >
+          <div className="flex flex-col items-center gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--color-accent)] bg-[var(--color-surface)] px-8 py-6 shadow-[var(--shadow-floating)]">
+            <ArrowDownToLine
+              size={24}
+              strokeWidth={1.5}
+              className="text-[var(--color-ink)]"
+            />
+            <p className="text-[14px] font-semibold text-[var(--color-ink)]">
+              Drop URL to download
+            </p>
+            <p className="text-[12px] text-[var(--color-mute)]">
+              Release to open pre-filled download dialog
+            </p>
+          </div>
+        </div>
       ) : null}
     </div>
   );

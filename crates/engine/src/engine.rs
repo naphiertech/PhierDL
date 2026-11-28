@@ -185,6 +185,15 @@ impl DownloadEngine {
             settings.loopback_auth_token = generate_loopback_token();
             db.save_settings(settings.clone()).await?;
         }
+        if !settings.default_download_dir.trim().is_empty() {
+            let active_base = PathBuf::from(settings.default_download_dir.trim());
+            let _ = tokio::fs::create_dir_all(&active_base).await;
+            if settings.auto_categorize
+                && let Ok(categories) = db.list_categories().await
+            {
+                ensure_category_dirs(&active_base, &categories).await;
+            }
+        }
         let persisted_limit = db.get_global_speed_limit().await?;
         let effective_bps = if persisted_limit.enabled && persisted_limit.limit_bps > 0 {
             Some(persisted_limit.limit_bps)
@@ -420,6 +429,11 @@ impl DownloadEngine {
         };
 
         tokio::fs::create_dir_all(&next.default_download_dir).await?;
+        if next.auto_categorize
+            && let Ok(categories) = self.inner.db.list_categories().await
+        {
+            ensure_category_dirs(Path::new(&next.default_download_dir), &categories).await;
+        }
         self.inner.db.save_settings(next.clone()).await?;
         {
             let mut guard = self
@@ -2033,6 +2047,22 @@ async fn execute_download(
     info!(download_id = %record.id, bytes = record.downloaded_bytes, "download completed");
     transition_status(&ctx.db, &ctx.events, record, DownloadStatus::Completed, None).await?;
     Ok(TransferStop::Completed)
+}
+
+async fn ensure_category_dirs(base_dir: &Path, categories: &[CategoryRecord]) {
+    for cat in categories {
+        let dir = resolve_category_dir(base_dir, cat);
+        if !dir.as_os_str().is_empty()
+            && let Err(err) = tokio::fs::create_dir_all(&dir).await
+        {
+            warn!(
+                category = %cat.id,
+                path = %dir.display(),
+                error = %err,
+                "failed to pre-create category directory"
+            );
+        }
+    }
 }
 
 async fn populate_file_missing(record: &mut DownloadRecord) {

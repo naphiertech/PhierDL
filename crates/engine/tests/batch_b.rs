@@ -431,6 +431,20 @@ async fn auto_categorization_custom_routing_and_settings_toggle() {
     })
     .await
     .unwrap();
+    for folder in [
+        "Documents",
+        "Archives",
+        "Video",
+        "Audio",
+        "Software",
+        "Images",
+        "Other",
+    ] {
+        assert!(
+            dl_dir.join(folder).is_dir(),
+            "startup with auto_categorize enabled should pre-create {folder} folder"
+        );
+    }
     let mut events = engine.subscribe();
 
     // Built-in classification + <DefaultDir>/<Category> routing.
@@ -532,6 +546,20 @@ async fn duplicate_policies_auto_rename_overwrite_and_prompt() {
     })
     .await
     .unwrap();
+    for folder in [
+        "Documents",
+        "Archives",
+        "Video",
+        "Audio",
+        "Software",
+        "Images",
+        "Other",
+    ] {
+        assert!(
+            dl_dir.join(folder).is_dir(),
+            "startup with auto_categorize enabled should pre-create {folder} folder"
+        );
+    }
     let mut events = engine.subscribe();
 
     // 1. Default AutoRename creates dup.txt then dup (1).txt.

@@ -177,6 +177,48 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || message.type !== "phierdl-handoff-tab") {
+    return false;
+  }
+  void (async () => {
+    try {
+      const targetUrl = typeof message.url === "string" ? message.url : "";
+      if (!isHttpUrl(targetUrl)) {
+        sendResponse({ ok: false, reason: "invalid_url" });
+        return;
+      }
+      const config = await getConfig();
+      if (!(config.token || "").trim()) {
+        sendResponse({ ok: false, reason: "missing_token" });
+        return;
+      }
+      const online = await isPhierDLOnline(config.port);
+      if (!online) {
+        sendResponse({ ok: false, reason: "offline" });
+        return;
+      }
+      const accepted = await handoffToPhierDL({
+        url: targetUrl,
+        filename: null,
+        fileSize: null,
+        mime: null,
+        referer: targetUrl,
+        source: "popup",
+        incognito: Boolean(message.incognito),
+        config,
+      });
+      sendResponse({
+        ok: accepted,
+        reason: accepted ? "accepted" : "rejected",
+      });
+    } catch {
+      sendResponse({ ok: false, reason: "error" });
+    }
+  })();
+  return true;
+});
+
 if (chrome.downloads.onDeterminingFilename) {
   // Chromium pre-Save-As interception: runs after server headers resolve filename/MIME
   // and before the browser opens its native File Explorer prompt.

@@ -48,9 +48,11 @@ interface InspectorDrawerProps {
 }
 
 const INPUT_CLASS =
-  "w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+  "h-9 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
+const TEXTAREA_CLASS =
+  "w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
 const GHOST_BTN =
-  "inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
+  "phier-press inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]";
 
 export function InspectorDrawer({
   download,
@@ -203,14 +205,17 @@ export function InspectorDrawer({
   return (
     <aside
       aria-label="Download inspector"
-      className="flex w-96 shrink-0 flex-col border-l border-[var(--color-hairline)] bg-[var(--color-surface)]"
+      className="phier-drawer-enter flex w-80 shrink-0 flex-col border-l border-[var(--color-hairline)] bg-[var(--color-surface)] xl:w-96"
     >
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-hairline)] px-4">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-hairline)] px-4">
         <div className="min-w-0">
           <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
             Inspector
           </p>
-          <p className="truncate text-[14px] font-medium text-[var(--color-ink)]">
+          <p
+            className="truncate text-[14px] font-medium text-[var(--color-ink)]"
+            title={download.filename}
+          >
             {download.filename}
           </p>
         </div>
@@ -218,13 +223,16 @@ export function InspectorDrawer({
           type="button"
           onClick={onClose}
           aria-label="Close inspector"
-          className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] transition-colors hover:bg-[var(--color-inset)]"
+          className="phier-press flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
         >
           <X size={16} strokeWidth={1.5} />
         </button>
       </div>
 
-      <div className="phier-scroll flex-1 space-y-6 overflow-y-auto p-4">
+      <div
+        key={download.id}
+        className="phier-scroll phier-view-enter flex-1 space-y-6 overflow-y-auto p-4"
+      >
         {download.status === "failed" && download.errorMessage ? (
           <section
             role="alert"
@@ -259,7 +267,7 @@ export function InspectorDrawer({
         {download.kind === "media" ? (
           <section aria-label="Media transfer">
             <div className="mb-2 flex items-baseline justify-between gap-2">
-              <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+              <h2 className="font-mono-tabular shrink-0 text-[12px] font-medium uppercase text-[var(--color-mute)]">
                 Media transfer
               </h2>
               <span className="font-mono-tabular truncate text-[12px] text-[var(--color-body)]">
@@ -370,8 +378,8 @@ export function InspectorDrawer({
             </div>
 
             {sortedSegments.length > 0 ? (
-              <div className="mt-3 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)]">
-                <table className="font-mono-tabular w-full text-left text-[12px]">
+              <div className="phier-scroll mt-3 overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--color-hairline)]">
+                <table className="font-mono-tabular w-full whitespace-nowrap text-left text-[12px]">
                   <thead className="border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] text-[var(--color-mute)]">
                     <tr>
                       <th className="px-2 py-1 font-medium">#</th>
@@ -450,7 +458,7 @@ export function InspectorDrawer({
                   value={refreshHeaders}
                   onChange={(e) => setRefreshHeaders(e.target.value)}
                   placeholder="Authorization: Bearer ..."
-                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                  className={`font-mono-tabular ${TEXTAREA_CLASS}`}
                 />
               </div>
               {refreshError ? (
@@ -603,7 +611,7 @@ export function InspectorDrawer({
           </div>
 
           <form onSubmit={handleSpeedSubmit} className="flex items-end gap-2">
-            <div className="flex-1">
+            <div className="min-w-0 flex-1">
               <label
                 htmlFor="inspector-speed-cap"
                 className="mb-1 block text-[12px] text-[var(--color-mute)]"
@@ -617,10 +625,13 @@ export function InspectorDrawer({
                 value={speedCapKb}
                 onChange={(e) => setSpeedCapKb(e.target.value)}
                 placeholder="Unlimited"
-                className={`font-mono-tabular ${INPUT_CLASS}`}
+                className={`font-mono-tabular phier-no-spin ${INPUT_CLASS}`}
               />
             </div>
-            <button type="submit" className={GHOST_BTN}>
+            <button
+              type="submit"
+              className="phier-press inline-flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+            >
               Apply
             </button>
           </form>

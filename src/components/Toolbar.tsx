@@ -25,7 +25,7 @@ interface ToolbarProps {
 }
 
 const GHOST_BTN =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[14px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-inset)]";
+  "phier-press inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]";
 
 export function Toolbar({
   title,
@@ -91,7 +91,7 @@ export function Toolbar({
   }
 
   return (
-    <header className="@container flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-4">
+    <header className="@container flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-hairline)] bg-[var(--color-canvas)] px-4 @[640px]:gap-3">
       <div className="flex min-w-0 shrink items-center gap-2">
         <h1 className="truncate whitespace-nowrap text-[16px] font-semibold tracking-[-0.32px] text-[var(--color-ink)]">
           {title}
@@ -130,8 +130,8 @@ export function Toolbar({
         ) : null}
       </div>
 
-      <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-        <div className="relative flex min-w-[112px] max-w-[220px] flex-1 items-center">
+      <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 @[640px]:gap-2">
+        <div className="relative hidden min-w-[72px] max-w-[220px] flex-1 items-center @[300px]:flex">
           <Search
             size={16}
             strokeWidth={1.5}
@@ -161,7 +161,7 @@ export function Toolbar({
 
         <form
           onSubmit={handleLimitSubmit}
-          className="flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-1"
+          className="hidden shrink-0 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-1 @[440px]:flex"
         >
           <button
             type="button"
@@ -173,7 +173,7 @@ export function Toolbar({
                 ? "Click to set speed limit to unlimited"
                 : "Click to enable global speed limit"
             }
-            className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-[12px] font-medium transition-colors ${
+            className={`phier-press inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-[12px] font-medium ${
               globalLimit.enabled
                 ? "bg-[var(--color-primary)] text-[var(--color-on-primary)]"
                 : "text-[var(--color-body)] hover:bg-[var(--color-inset)]"
@@ -191,7 +191,7 @@ export function Toolbar({
             value={kbInput}
             onChange={(e) => setKbInput(e.target.value)}
             placeholder="KB/s"
-            className="font-mono-tabular h-6 w-14 rounded-[var(--radius-sm)] bg-transparent px-1 text-right text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-mute)]"
+            className="font-mono-tabular phier-no-spin h-6 w-16 rounded-[var(--radius-sm)] bg-transparent px-1.5 text-right text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-mute)]"
           />
           {globalLimit.enabled ? (
             <>
@@ -203,7 +203,7 @@ export function Toolbar({
                 aria-label="Set speed limit to unlimited"
                 title="Set unlimited"
                 onClick={() => void handleSetUnlimited()}
-                className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mute)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+                className="phier-press flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mute)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
               >
                 <X size={16} strokeWidth={1.5} />
               </button>
@@ -216,7 +216,7 @@ export function Toolbar({
           aria-label="Pause all"
           title="Pause all"
           onClick={() => void onPauseAll()}
-          className={`${GHOST_BTN} @[920px]:px-3`}
+          className={`${GHOST_BTN} hidden @[380px]:inline-flex @[920px]:px-3`}
         >
           <Pause size={16} strokeWidth={1.5} />
           <span className="hidden @[920px]:inline">Pause all</span>
@@ -227,7 +227,7 @@ export function Toolbar({
           aria-label="Resume all"
           title="Resume all"
           onClick={() => void onResumeAll()}
-          className={`${GHOST_BTN} @[920px]:px-3`}
+          className={`${GHOST_BTN} hidden @[380px]:inline-flex @[920px]:px-3`}
         >
           <Play size={16} strokeWidth={1.5} />
           <span className="hidden @[920px]:inline">Resume all</span>
@@ -238,7 +238,7 @@ export function Toolbar({
           aria-label="New download"
           title="New download"
           onClick={onOpenAddDialog}
-          className="inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 text-[14px] font-medium text-[var(--color-on-primary)] transition-opacity hover:opacity-90 @[560px]:px-3"
+          className="phier-press inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 @[560px]:px-3"
         >
           <Plus size={16} strokeWidth={1.5} />
           <span className="hidden @[560px]:inline">New download</span>

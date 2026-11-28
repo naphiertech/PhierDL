@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use url::Url;
@@ -627,6 +627,8 @@ async fn run_probe_once(
     let args = build_probe_args(url, headers, cookies_file, js_runtime);
     let mut cmd = Command::new(yt_dlp);
     cmd.args(&args)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -944,9 +946,18 @@ pub async fn run_media_transfer(
         Err(err) => return Err(err),
     };
 
-    let final_path = reported_final_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dest_dir.join(&resolved_filename));
+    let fallback_path = dest_dir.join(&resolved_filename);
+    let final_path = match reported_final_path.map(PathBuf::from) {
+        Some(reported) if tokio::fs::try_exists(&reported).await.unwrap_or(false) => reported,
+        Some(reported) => {
+            if tokio::fs::try_exists(&fallback_path).await.unwrap_or(false) {
+                fallback_path
+            } else {
+                reported
+            }
+        }
+        None => fallback_path,
+    };
 
     if let Some(name) = final_path.file_name().and_then(|n| n.to_str())
         && !name.trim().is_empty()
@@ -1007,6 +1018,30 @@ pub async fn run_media_transfer(
     Ok(TransferStop::Completed)
 }
 
+async fn read_lossy_lines<R, F>(reader: R, tx: mpsc::Sender<PipeLine>, make_line: F)
+where
+    R: AsyncRead + Unpin,
+    F: Fn(String) -> PipeLine,
+{
+    let mut buf_reader = BufReader::new(reader);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match buf_reader.read_until(b'\n', &mut raw).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                while matches!(raw.last(), Some(b'\n' | b'\r')) {
+                    raw.pop();
+                }
+                let line = String::from_utf8_lossy(&raw).into_owned();
+                if tx.send(make_line(line)).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 enum AttemptOutcome {
     Completed(Option<String>),
     Cancelled,
@@ -1044,6 +1079,8 @@ async fn execute_yt_dlp_attempt(
 
     let mut cmd = Command::new(yt_dlp);
     cmd.args(&args)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1065,23 +1102,9 @@ async fn execute_yt_dlp_attempt(
 
     let (line_tx, mut line_rx) = mpsc::channel::<PipeLine>(256);
     let out_tx = line_tx.clone();
-    let stdout_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if out_tx.send(PipeLine::Stdout(line)).await.is_err() {
-                break;
-            }
-        }
-    });
+    let stdout_task = tokio::spawn(read_lossy_lines(stdout, out_tx, PipeLine::Stdout));
     let err_tx = line_tx;
-    let stderr_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if err_tx.send(PipeLine::Stderr(line)).await.is_err() {
-                break;
-            }
-        }
-    });
+    let stderr_task = tokio::spawn(read_lossy_lines(stderr, err_tx, PipeLine::Stderr));
 
     let mut reported_final_path: Option<String> = None;
     let mut stderr_tail: Vec<String> = Vec::new();
