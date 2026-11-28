@@ -16,8 +16,12 @@ Deliver a serene, visual-first light monochrome Next.js (App Router) landing pag
    - One concise line, `Download for Windows` + `View on GitHub` pill CTAs, and honest Windows-first / planned macOS & Linux metadata over a crisp 60fps monochrome HTML5 `<canvas>` ASCII-dithered field (`prefers-reduced-motion` safe).
    - Soft pearl gallery frame cradling the live, interactive mini-replica of the PhierDL desktop UI (deep module under `laptop-preview/`: sidebar filters, search, pause/resume, honest `~` HLS size & `seg 48/142` Inspector telemetry, mobile Inspector summary, and inner light/dark chrome toggle).
    - **Dual-Row Opposite-Direction Tech Stack Marquee (`StackMarquee`)**: Bridges the hero UI showcase and the 2×2 feature grid with verified PhierDL languages and packages (`Rust`, `Tokio`, `Tauri v2`, `Reqwest`, `Axum`, `rusqlite`, `SHA-256` moving smoothly to the right on row 1; `TypeScript`, `React 19`, `Tailwind v4`, `Vite`, `Manifest V3`, `yt-dlp`, `FFmpeg`, `Vitest` moving smoothly to the left on row 2), pausing on hover and collapsing to a static wrapped layout under `prefers-reduced-motion`.
-2. **2×2 Monochrome Studio Illustration Grid (`EngineChapter`)**:
-   - Four bespoke monochrome 3D studio renders (`Parallel Rust Engine`, `Universal Stream Sniffer`, `Demuxed Audio Preserved`, `100% Local & Private`) paired with single-line 6–8 word captions so visitors grasp PhierDL visually in seconds.
+2. **2×2 Monochrome Studio Illustration Grid with Live PhierDL App Transitions (`EngineChapter` + `engine-showcase/`)**:
+   - Retains all four bespoke monochrome 3D studio renders (`Parallel Rust Engine`, `Universal Stream Sniffer`, `Demuxed Audio Preserved`, `100% Local & Private`) as resting cover artwork, while smoothly cross-fading (`opacity` + `scale` with `cubic-bezier(0.23, 1, 0.32, 1)`) into real-time PhierDL desktop UI views on scroll (`IntersectionObserver` spotlight cycling), hover, or manual `Live view` / `Artwork` toggle (and keeping hidden layers `inert` for keyboard/a11y cleanliness):
+     - Multi-segment 8-lane Inspector (`blender-4.4.0-windows-x64.zip`, live advancing byte ranges + SHA-256).
+     - Interactive Confirm Download / Media Format Picker (`Best MP4 · 1080p`, `720p MP4`, `Audio only · M4A` + subtitle track).
+     - Live Demuxed HLS master auto-upgrade & ticking fragment Inspector (`seg 48/142`, `~166.2 MB`).
+     - Local SQLite (`phierdl.db`), Overnight Queue schedule, and `127.0.0.1:47832` Loopback Bridge panel.
 3. **Scroll-Triggered Browser Companion Setup Tutorial (`CompanionSection` + `companion-tutorial/`)**:
    - Soft pearl frame on the left hosting a real-time, 60fps 3-scene animated UI walkthrough triggered automatically via `IntersectionObserver` when scrolled into view (with Play/Pause + 3 segmented progress controls and instant static scene tabs under `prefers-reduced-motion`):
      - Scene 1 (`Load unpacked`): Mini `chrome://extensions` browser frame toggling Developer mode, loading `extensions/browser/`, and installing `PhierDL Companion 0.1.0`.
@@ -32,7 +36,7 @@ Deliver a serene, visual-first light monochrome Next.js (App Router) landing pag
 ## User Stories
 
 1. As a visitor arriving at PhierDL, I want a bright, uncluttered first screen with a 1–2 line headline, crisp monochrome ASCII backdrop, and a pearl-framed interactive preview of the real desktop UI, so that the product feels refined and immediately legible.
-2. As a visitor scanning the page, I want four bespoke monochrome illustrations with single-line captions instead of walls of technical paragraphs, so that I understand PhierDL's core advantages without reading fatigue.
+2. As a visitor scanning the page, I want four bespoke monochrome illustrations with single-line captions that smoothly transition into live PhierDL system views on scroll, hover, or toggle, so that I see how PhierDL works without walls of text.
 3. As a visitor evaluating PhierDL before downloading, I want to filter Transfers and Categories, pause/resume transfers, inspect `~` HLS size and `seg 48/142` fragment telemetry, and switch the inner preview between light and dark themes.
 4. As a visitor with `prefers-reduced-motion` enabled, I want the ASCII hero canvas to render one static frame without starting an animation loop.
 5. As a Windows user, I want every Download CTA to target the latest GitHub Release (with automatic static fallback on API failure) alongside an honest note that macOS and Linux builds are planned.
@@ -49,7 +53,7 @@ Deliver a serene, visual-first light monochrome Next.js (App Router) landing pag
 
 ## Testing Decisions
 
-- **Seam 1 — Full Landing Page & Interactive Hero Integration Suite (`website/src/test/landing-page.test.tsx`)**: Verifies Windows GitHub Releases CTAs, honest macOS/Linux planned status, Browser Companion setup (`chrome://extensions`), Naphier creator support links, interactive desktop UI preview (filters, pause/resume, HLS `~` & `seg 48/142` Inspector, theme switch), valid Canvas 2D font resolution, and `prefers-reduced-motion` static fallback / unmount cleanup.
+- **Seam 1 — Full Landing Page & Interactive Hero Integration Suite (`website/src/test/landing-page.test.tsx`)**: Verifies Windows GitHub Releases CTAs, honest macOS/Linux planned status, dual-row tech stack marquee, interactive `Rust` hero popover, 2×2 live PhierDL tile transitions + format selection, scroll-triggered Browser Companion setup tutorial, Naphier creator support links, interactive desktop UI preview (filters, pause/resume, HLS `~` & `seg 48/142` Inspector, theme switch), valid Canvas 2D font resolution, and `prefers-reduced-motion` static fallback / unmount cleanup.
 - **Seam 2 — Release Loader Contract & Production Build Verification (`website/src/test/releases.test.ts` + `tsc --noEmit` + `next build` + Live Browser QA)**: Verifies GitHub Releases resolution + error fallback, clean Next.js build, and live rendered 1440px / 390px visual QA.
 
 ## Out of Scope

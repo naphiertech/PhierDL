@@ -59,12 +59,12 @@ function stubBrowserApis(reducedMotion: boolean) {
     },
   );
 
-  let intersectionCallback: IntersectionObserverCallback | null = null;
+  const intersectionCallbacks: IntersectionObserverCallback[] = [];
   vi.stubGlobal(
     "IntersectionObserver",
     class {
       constructor(cb: IntersectionObserverCallback) {
-        intersectionCallback = cb;
+        intersectionCallbacks.push(cb);
       }
       observe() {}
       unobserve() {}
@@ -74,10 +74,12 @@ function stubBrowserApis(reducedMotion: boolean) {
 
   const triggerIntersection = (isIntersecting: boolean) => {
     act(() => {
-      intersectionCallback?.(
-        [{ isIntersecting } as IntersectionObserverEntry],
-        {} as IntersectionObserver,
-      );
+      for (const cb of intersectionCallbacks) {
+        cb(
+          [{ isIntersecting } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      }
     });
   };
 
@@ -281,12 +283,20 @@ describe("LandingPageView", () => {
       screen.getByRole("button", { name: /pause setup tutorial/i }),
     ).toBeInTheDocument();
 
-    // Clicking step 2 switches to Pair locally scene (127.0.0.1:47832)
+    // Clicking step 2 switches to Pair locally scene (PhierDL Settings → Browser integration + 127.0.0.1:47832)
+    const companionSection = screen
+      .getByRole("heading", { level: 2, name: /phierdl browser companion/i })
+      .closest("section");
+    expect(companionSection).not.toBeNull();
     await user.click(
-      screen.getByRole("button", { name: /pair locally/i }),
+      within(companionSection!).getByRole("button", { name: /pair locally/i }),
     );
-    expect(screen.getByText(/2\/3 · Pair locally/i)).toBeInTheDocument();
-    expect(screen.getByText(/127\.0\.0\.1:47832/i)).toBeInTheDocument();
+    expect(
+      within(companionSection!).getByText(/2\/3 · Pair locally/i),
+    ).toBeInTheDocument();
+    expect(
+      within(companionSection!).getByText(/127\.0\.0\.1:47832/i),
+    ).toBeInTheDocument();
 
     // Clicking step 3 switches to One-click handoff scene (Detected media)
     await user.click(
@@ -302,5 +312,45 @@ describe("LandingPageView", () => {
     expect(
       screen.getByRole("button", { name: /play setup tutorial/i }),
     ).toBeInTheDocument();
+  });
+
+  it("transitions 2x2 showcase tiles between 3D artwork and interactive real-time PhierDL app views", async () => {
+    stubBrowserApis(true);
+    const user = userEvent.setup();
+
+    render(<LandingPageView release={TEST_RELEASE} />);
+
+    // Under reduced motion, all 4 tiles start on their 3D artwork
+    const snifferToggle = screen.getByRole("button", {
+      name: /show live app view for universal stream sniffer/i,
+    });
+    expect(snifferToggle).toHaveAttribute("aria-pressed", "false");
+
+    // Clicking toggles smoothly to the live PhierDL Media Format Picker
+    await user.click(snifferToggle);
+    expect(
+      screen.getByRole("button", {
+        name: /show artwork for universal stream sniffer/i,
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Interactive format presets inside the live tile respond to clicks
+    const audioPreset = screen.getByRole("button", {
+      name: /audio only · m4a/i,
+    });
+    await user.click(audioPreset);
+    expect(audioPreset).toHaveAttribute("aria-pressed", "true");
+
+    // Clicking again flips back to the 3D monochrome sculpture
+    await user.click(
+      screen.getByRole("button", {
+        name: /show artwork for universal stream sniffer/i,
+      }),
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /show live app view for universal stream sniffer/i,
+      }),
+    ).toHaveAttribute("aria-pressed", "false");
   });
 });
