@@ -22,6 +22,8 @@ export declare function normalizeConfig(
   stored?: Partial<ExtensionConfig> | null,
 ): ExtensionConfig;
 export declare function isHttpUrl(raw: unknown): boolean;
+export declare function isBlobOrDataUrl(raw: unknown): boolean;
+export declare function extractBlobOrigin(raw: unknown): string | null;
 export declare function isDomainExcluded(
   rawUrl: string,
   excludedDomains: string[],

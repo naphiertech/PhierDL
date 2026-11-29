@@ -15,6 +15,7 @@ import type {
   DuplicateConflict,
   EngineEvent,
   GlobalSpeedLimit,
+  ImportStagedBlobRequest,
   MediaProbeResult,
   MediaToolKind,
   MediaToolsStatus,
@@ -57,6 +58,16 @@ export async function addDownload(
   request: AddDownloadRequest,
 ): Promise<DownloadRecord> {
   return invoke<DownloadRecord>("add_download", { request });
+}
+
+export async function importStagedBlob(
+  request: ImportStagedBlobRequest,
+): Promise<DownloadRecord> {
+  return invoke<DownloadRecord>("import_staged_blob", { request });
+}
+
+export async function discardStagedBlob(path: string): Promise<void> {
+  return invoke<void>("discard_staged_blob", { path });
 }
 
 export async function pauseDownload(id: string): Promise<DownloadRecord> {

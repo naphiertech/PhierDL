@@ -12,8 +12,8 @@ use std::time::Duration;
 use phierdl_engine::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, CreateQueueRequest,
     DownloadEngine, DownloadFilter, DownloadRecord, DownloadStatus, EngineConfig, EngineEvent,
-    GlobalSpeedLimit, MediaProbeResult, MediaToolKind, MediaToolsStatus, QueueRecord,
-    RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
+    GlobalSpeedLimit, ImportLocalFileRequest, MediaProbeResult, MediaToolKind, MediaToolsStatus,
+    QueueRecord, RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -28,7 +28,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
-use crate::bridge::{BridgeController, HandoffCallback};
+use crate::bridge::{AutoStartCallback, BridgeController, HandoffCallback};
 use crate::clipboard::ClipboardUrlWatcher;
 use crate::sound::ChimeKind;
 
@@ -143,6 +143,23 @@ fn build_desktop_notification(
     }
 }
 
+fn build_browser_start_notification(
+    settings: &AppSettings,
+    download: &DownloadRecord,
+) -> Option<DesktopNotificationSpec> {
+    if !settings.notify_on_browser_start {
+        return None;
+    }
+    Some(DesktopNotificationSpec {
+        title: "Download started".to_string(),
+        body: download.filename.clone(),
+        target: NotificationTarget::Download {
+            id: download.id.clone(),
+            reveal_path: None,
+        },
+    })
+}
+
 struct AppState {
     engine: Arc<DownloadEngine>,
     bridge: Arc<BridgeController>,
@@ -187,6 +204,31 @@ async fn add_download(
         .add_download(request)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_staged_blob(
+    mut request: ImportLocalFileRequest,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    let validated = bridge::validate_staged_blob_path(&request.source_path)?;
+    request.source_path = validated;
+    state
+        .engine
+        .import_local_file(request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn discard_staged_blob(path: String) -> Result<(), String> {
+    let validated = bridge::validate_staged_blob_path(Path::new(&path))?;
+    if tokio::fs::try_exists(&validated).await.unwrap_or(false) {
+        tokio::fs::remove_file(&validated)
+            .await
+            .map_err(|e| format!("failed to discard staged blob: {e}"))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -573,6 +615,12 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        #[cfg(target_os = "windows")]
+        if !window.is_focused().unwrap_or(false) {
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_focus();
+            let _ = window.set_always_on_top(false);
+        }
     }
 }
 
@@ -678,77 +726,81 @@ fn dispatch_desktop_notification(
     }
 
     if let Some(spec) = build_desktop_notification(settings, event) {
-        #[cfg(target_os = "windows")]
-        {
-            let app_clone = app.clone();
-            drop(tokio::task::spawn_blocking(move || {
-                // Explicitly target our registered HKCU AUMID (`dev.phierdl.app`) so standalone
-                // portable runs show PhierDL + the PhierDL icon rather than Windows PowerShell,
-                // and keep the toast silent so only PhierDL's built-in Rust chime plays when enabled.
-                let mut toast = tauri_winrt_notification::Toast::new(aumid::APP_USER_MODEL_ID)
-                    .title(&spec.title)
-                    .text1(&spec.body)
-                    .sound(None);
+        show_desktop_notification(app, spec);
+    }
+}
 
-                if matches!(
-                    spec.target,
-                    NotificationTarget::Download {
-                        reveal_path: Some(_),
+fn show_desktop_notification(app: &AppHandle, spec: DesktopNotificationSpec) {
+    #[cfg(target_os = "windows")]
+    {
+        let app_clone = app.clone();
+        drop(tokio::task::spawn_blocking(move || {
+            // Explicitly target our registered HKCU AUMID (`dev.phierdl.app`) so standalone
+            // portable runs show PhierDL + the PhierDL icon rather than Windows PowerShell,
+            // and keep the toast silent so only PhierDL's built-in Rust chime plays when enabled.
+            let mut toast = tauri_winrt_notification::Toast::new(aumid::APP_USER_MODEL_ID)
+                .title(&spec.title)
+                .text1(&spec.body)
+                .sound(None);
+
+            if matches!(
+                spec.target,
+                NotificationTarget::Download {
+                    reveal_path: Some(_),
+                    ..
+                }
+            ) {
+                toast = toast.add_button("Open folder", "reveal");
+            }
+
+            let target = spec.target;
+            toast = toast.on_activated(move |action| {
+                if action.as_deref() == Some("reveal")
+                    && let NotificationTarget::Download {
+                        reveal_path: Some(ref path),
                         ..
-                    }
-                ) {
-                    toast = toast.add_button("Open folder", "reveal");
-                }
-
-                let target = spec.target;
-                toast = toast.on_activated(move |action| {
-                    if action.as_deref() == Some("reveal")
-                        && let NotificationTarget::Download {
-                            reveal_path: Some(ref path),
-                            ..
-                        } = target
-                        && Path::new(path).exists()
-                    {
-                        if let Err(err) = app_clone.opener().reveal_item_in_dir(path) {
-                            warn!("failed to reveal downloaded file from notification: {err}");
-                        }
-                        return Ok(());
-                    }
-
-                    let payload = target.to_click_payload();
-                    if let Err(err) = app_clone.emit("phierdl://notification-click", &payload) {
-                        warn!("failed to emit notification click event: {err}");
-                    }
-                    let win_app = app_clone.clone();
-                    if let Err(err) = app_clone.run_on_main_thread(move || {
-                        show_main_window(&win_app);
-                    }) {
-                        warn!("failed to focus window on notification click: {err}");
-                    }
-                    Ok(())
-                });
-
-                if let Err(err) = toast.show() {
-                    warn!("failed to show Windows toast notification: {err}");
-                }
-            }));
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            let app_clone = app.clone();
-            drop(tokio::task::spawn_blocking(move || {
-                if let Err(err) = app_clone
-                    .notification()
-                    .builder()
-                    .title(spec.title)
-                    .body(spec.body)
-                    .show()
+                    } = target
+                    && Path::new(path).exists()
                 {
-                    warn!("failed to show desktop notification: {err}");
+                    if let Err(err) = app_clone.opener().reveal_item_in_dir(path) {
+                        warn!("failed to reveal downloaded file from notification: {err}");
+                    }
+                    return Ok(());
                 }
-            }));
-        }
+
+                let payload = target.to_click_payload();
+                if let Err(err) = app_clone.emit("phierdl://notification-click", &payload) {
+                    warn!("failed to emit notification click event: {err}");
+                }
+                let win_app = app_clone.clone();
+                if let Err(err) = app_clone.run_on_main_thread(move || {
+                    show_main_window(&win_app);
+                }) {
+                    warn!("failed to focus window on notification click: {err}");
+                }
+                Ok(())
+            });
+
+            if let Err(err) = toast.show() {
+                warn!("failed to show Windows toast notification: {err}");
+            }
+        }));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let app_clone = app.clone();
+        drop(tokio::task::spawn_blocking(move || {
+            if let Err(err) = app_clone
+                .notification()
+                .builder()
+                .title(spec.title)
+                .body(spec.body)
+                .show()
+            {
+                warn!("failed to show desktop notification: {err}");
+            }
+        }));
     }
 }
 
@@ -819,7 +871,20 @@ pub fn run() {
                 }
             });
 
-            let bridge = Arc::new(BridgeController::new(Arc::clone(&engine), Some(on_handoff)));
+            let auto_start_app = app.handle().clone();
+            let auto_start_engine = Arc::clone(&engine);
+            let on_auto_start: AutoStartCallback = Arc::new(move |download| {
+                let settings = auto_start_engine.get_settings();
+                if let Some(spec) = build_browser_start_notification(&settings, &download) {
+                    show_desktop_notification(&auto_start_app, spec);
+                }
+            });
+
+            let bridge = Arc::new(BridgeController::with_callbacks(
+                Arc::clone(&engine),
+                Some(on_handoff),
+                Some(on_auto_start),
+            ));
             let initial_port = engine.get_settings().loopback_port;
             if let Err(err) = tauri::async_runtime::block_on(bridge.start_or_restart(initial_port))
             {
@@ -905,6 +970,8 @@ pub fn run() {
             query_downloads,
             get_download,
             add_download,
+            import_staged_blob,
+            discard_staged_blob,
             pause_download,
             resume_download,
             cancel_download,
@@ -1048,6 +1115,31 @@ mod tests {
                 download_id: None,
                 queue_id: Some("q-night".to_string()),
             }
+        );
+
+        let mut browser_start_settings = settings;
+        let started = build_browser_start_notification(
+            &browser_start_settings,
+            &sample_record("dl-start-1", None),
+        )
+        .unwrap_or_else(|| panic!("expected browser start notification"));
+        assert_eq!(started.title, "Download started");
+        assert_eq!(started.body, "clip.mp4");
+        assert_eq!(
+            started.target,
+            NotificationTarget::Download {
+                id: "dl-start-1".to_string(),
+                reveal_path: None,
+            }
+        );
+
+        browser_start_settings.notify_on_browser_start = false;
+        assert!(
+            build_browser_start_notification(
+                &browser_start_settings,
+                &sample_record("dl-start-2", None),
+            )
+            .is_none()
         );
     }
 }

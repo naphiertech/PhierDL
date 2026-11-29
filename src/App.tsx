@@ -37,10 +37,12 @@ import {
   cancelDownload,
   createQueue,
   deleteQueue,
+  discardStagedBlob,
   getDefaultDownloadDir,
   getGlobalSpeedLimit,
   getMediaToolsStatus,
   getSettings,
+  importStagedBlob,
   installMediaTool,
   listCategories,
   listDownloads,
@@ -88,6 +90,7 @@ import type {
   DownloadRecord,
   EngineEvent,
   GlobalSpeedLimit,
+  ImportStagedBlobRequest,
   MediaToolKind,
   MediaToolsStatus,
   QueueRecord,
@@ -98,7 +101,7 @@ import type {
 
 const DEFAULT_SETTINGS: AppSettings = {
   defaultDownloadDir: "",
-  defaultMaxConnections: 8,
+  defaultMaxConnections: 1,
   maxRetries: 4,
   autoResumeOnStartup: false,
   autoCategorize: true,
@@ -110,6 +113,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifyOnFailure: true,
   notifyOnNeedsRefresh: true,
   notifyOnQueueComplete: true,
+  notifyOnBrowserStart: true,
   notificationSoundsEnabled: true,
   autoStartBrowserDownloads: false,
   clipboardMonitorEnabled: false,
@@ -920,6 +924,10 @@ export default function App() {
           return;
         }
         if (addOpen) {
+          const activeStaged = handoffQueue[0]?.payload.stagedFilePath;
+          if (activeStaged) {
+            void discardStagedBlob(activeStaged).catch(() => {});
+          }
           setAddInitialUrl(undefined);
           setHandoffQueue((prev) => {
             if (prev.length > 1) {
@@ -1084,6 +1092,12 @@ export default function App() {
 
   async function handleAddDownload(request: AddDownloadRequest) {
     const created = await addDownload(request);
+    setDownloads((prev) => upsertDownload(prev, created));
+    setSelectedId(created.id);
+  }
+
+  async function handleImportStagedBlob(request: ImportStagedBlobRequest) {
+    const created = await importStagedBlob(request);
     setDownloads((prev) => upsertDownload(prev, created));
     setSelectedId(created.id);
   }
@@ -1698,6 +1712,7 @@ export default function App() {
           defaultDir={settings.defaultDownloadDir}
           defaultMaxConnections={settings.defaultMaxConnections}
           autoCategorize={settings.autoCategorize}
+          categories={categories}
           queues={queues}
           initialQueueId={
             activeNav.kind === "queue" ? activeNav.queueId : "default"
@@ -1718,6 +1733,8 @@ export default function App() {
           onProbeMedia={probeMediaUrl}
           onInstallMediaTool={handleInstallMediaTool}
           onSubmit={handleAddDownload}
+          onImportStagedBlob={handleImportStagedBlob}
+          onDiscardStagedBlob={discardStagedBlob}
         />
       ) : null}
 

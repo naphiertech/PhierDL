@@ -1,15 +1,20 @@
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use phierdl_engine::{
-    AddDownloadRequest, DownloadEngine, DownloadStatus, EngineError, RefreshLinkRequest,
+    AddDownloadRequest, DownloadEngine, DownloadRecord, DownloadStatus, EngineError,
+    ImportLocalFileRequest, RefreshLinkRequest,
 };
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -17,6 +22,11 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 use url::Url;
+
+pub const MAX_BLOB_UPLOAD_BYTES: usize = 128 * 1024 * 1024;
+const STAGED_BLOB_PREFIX: &str = "phierdl-blob-";
+const STAGED_BLOB_SUFFIX: &str = ".tmp";
+static STAGED_BLOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
     "host",
@@ -34,10 +44,14 @@ const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
 /// Callback invoked when the loopback bridge receives a handoff that requires UI confirmation.
 pub type HandoffCallback = Arc<dyn Fn(BrowserHandoffPayload) + Send + Sync>;
 
+/// Callback invoked when the loopback bridge silently auto-starts a browser download.
+pub type AutoStartCallback = Arc<dyn Fn(DownloadRecord) + Send + Sync>;
+
 #[derive(Clone)]
 struct BridgeState {
     engine: Arc<DownloadEngine>,
     on_handoff: Option<HandoffCallback>,
+    on_auto_start: Option<AutoStartCallback>,
 }
 
 #[derive(Debug, Serialize)]
@@ -94,6 +108,55 @@ pub struct BrowserHandoffPayload {
     pub source: String,
     #[serde(default)]
     pub is_media: bool,
+    #[serde(default)]
+    pub staged_file_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlobUploadQuery {
+    url: String,
+    filename: Option<String>,
+    mime: Option<String>,
+    referer: Option<String>,
+    queue_id: Option<String>,
+    source: Option<String>,
+    #[serde(default)]
+    force_confirm: bool,
+}
+
+/// Directory storing temporary staged files uploaded from browser `blob:` / `data:` downloads.
+pub fn staged_blob_dir() -> PathBuf {
+    std::env::temp_dir().join("phierdl-staged-blobs")
+}
+
+/// Validates that `raw` is a direct staged blob file inside [`staged_blob_dir`] (no traversal).
+pub fn validate_staged_blob_path(raw: &Path) -> Result<PathBuf, String> {
+    let file_name = raw
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid staged blob filename".to_string())?;
+    if !file_name.starts_with(STAGED_BLOB_PREFIX) || !file_name.ends_with(STAGED_BLOB_SUFFIX) {
+        return Err("path is not a managed PhierDL staged blob".to_string());
+    }
+    if raw
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("staged blob path must not contain parent directory traversal".to_string());
+    }
+    let expected_dir = staged_blob_dir();
+    let expected_path = expected_dir.join(file_name);
+    if raw != expected_path {
+        let canon_dir = std::fs::canonicalize(&expected_dir).unwrap_or(expected_dir);
+        let canon_raw = std::fs::canonicalize(raw)
+            .map_err(|_| "staged blob file does not exist".to_string())?;
+        if canon_raw.parent() != Some(canon_dir.as_path()) {
+            return Err("staged blob path is outside managed staging directory".to_string());
+        }
+        return Ok(canon_raw);
+    }
+    Ok(expected_path)
 }
 
 #[derive(Debug, Serialize)]
@@ -132,11 +195,30 @@ pub fn build_bridge_router_with_handoff(
     engine: Arc<DownloadEngine>,
     on_handoff: Option<HandoffCallback>,
 ) -> Router {
-    let state = BridgeState { engine, on_handoff };
+    build_bridge_router_with_callbacks(engine, on_handoff, None)
+}
+
+/// Builds the authenticated `127.0.0.1` loopback HTTP router with both confirmation and
+/// silent-auto-start callbacks.
+pub fn build_bridge_router_with_callbacks(
+    engine: Arc<DownloadEngine>,
+    on_handoff: Option<HandoffCallback>,
+    on_auto_start: Option<AutoStartCallback>,
+) -> Router {
+    let state = BridgeState {
+        engine,
+        on_handoff,
+        on_auto_start,
+    };
+
+    let blob_route = Router::new()
+        .route("/api/v1/downloads/blob", post(handle_add_blob_download))
+        .layer(DefaultBodyLimit::max(MAX_BLOB_UPLOAD_BYTES));
 
     let authed_api = Router::new()
         .route("/api/v1/downloads", post(handle_add_download))
         .route("/api/v1/downloads/{id}/refresh", post(handle_refresh_link))
+        .merge(blob_route)
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             bearer_auth_middleware,
@@ -294,6 +376,7 @@ async fn handle_add_download(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "intercept".to_string()),
             is_media,
+            staged_file_path: None,
         };
 
         on_handoff(payload);
@@ -322,6 +405,175 @@ async fn handle_add_download(
     };
 
     match state.engine.add_download(req).await {
+        Ok(record) => {
+            if record.status != DownloadStatus::Completed
+                && let Some(on_auto_start) = &state.on_auto_start
+            {
+                on_auto_start(record.clone());
+            }
+            (
+                StatusCode::CREATED,
+                Json(BridgeDownloadResponse {
+                    accepted: true,
+                    mode: "started",
+                    id: record.id,
+                    status: record.status,
+                    filename: record.filename,
+                }),
+            )
+                .into_response()
+        }
+        Err(err) => map_engine_error(err),
+    }
+}
+
+fn validate_blob_or_data_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("blob:http://") || lower.starts_with("blob:https://") {
+        let inner = &trimmed[5..];
+        let parsed = Url::parse(inner).map_err(|_| "invalid blob URL".to_string())?;
+        if parsed.host_str().is_none_or(str::is_empty) {
+            return Err("blob URL must include a valid origin host".to_string());
+        }
+        return Ok(trimmed.to_string());
+    }
+    if lower.starts_with("data:") {
+        // Keep only the compact prefix for display/history (never store multi-MB data URIs in SQLite).
+        let display = trimmed
+            .split_once(',')
+            .map_or("data:application/octet-stream", |(head, _)| head);
+        return Ok(display.chars().take(180).collect());
+    }
+    Err("only blob: and data: URLs are accepted by /api/v1/downloads/blob".to_string())
+}
+
+fn extension_for_mime(mime: Option<&str>) -> &'static str {
+    let base = mime
+        .and_then(|m| m.split(';').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match base.as_str() {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/ogg" => "ogg",
+        "audio/wav" => "wav",
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "application/pdf" => "pdf",
+        "application/zip" | "application/x-zip-compressed" => "zip",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "text/plain" => "txt",
+        "text/csv" => "csv",
+        "text/markdown" => "md",
+        "application/json" => "json",
+        _ => "bin",
+    }
+}
+
+async fn handle_add_blob_download(
+    State(state): State<BridgeState>,
+    Query(query): Query<BlobUploadQuery>,
+    body: Bytes,
+) -> Response {
+    let display_url = match validate_blob_or_data_url(&query.url) {
+        Ok(valid) => valid,
+        Err(msg) => return error_response(StatusCode::BAD_REQUEST, &msg),
+    };
+
+    let filename = query
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("download.{}", extension_for_mime(query.mime.as_deref())));
+
+    let staging_dir = staged_blob_dir();
+    if let Err(err) = tokio::fs::create_dir_all(&staging_dir).await {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("failed to create staging directory: {err}"),
+        );
+    }
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = STAGED_BLOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let staged_path =
+        staging_dir.join(format!("{STAGED_BLOB_PREFIX}{pid}-{ts}-{seq}{STAGED_BLOB_SUFFIX}"));
+
+    if let Err(err) = tokio::fs::write(&staged_path, &body).await {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("failed to stage blob payload: {err}"),
+        );
+    }
+
+    let file_size = body.len() as u64;
+    let settings = state.engine.get_settings();
+    let requires_confirmation = query.force_confirm || !settings.auto_start_browser_downloads;
+
+    if requires_confirmation
+        && let Some(on_handoff) = &state.on_handoff
+    {
+        let payload = BrowserHandoffPayload {
+            url: display_url,
+            filename: Some(filename),
+            file_size: Some(file_size),
+            mime: query
+                .mime
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            referer: query
+                .referer
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            headers: BTreeMap::new(),
+            expected_checksum: None,
+            queue_id: query
+                .queue_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            source: query
+                .source
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "blob_intercept".to_string()),
+            is_media: false,
+            staged_file_path: Some(staged_path.to_string_lossy().into_owned()),
+        };
+
+        on_handoff(payload);
+        return (
+            StatusCode::ACCEPTED,
+            Json(BridgeAcceptedResponse {
+                accepted: true,
+                mode: "confirm",
+            }),
+        )
+            .into_response();
+    }
+
+    let req = ImportLocalFileRequest {
+        source_path: staged_path.clone(),
+        url: display_url,
+        filename,
+        queue_id: query.queue_id,
+        ..ImportLocalFileRequest::default()
+    };
+
+    match state.engine.import_local_file(req).await {
         Ok(record) => (
             StatusCode::CREATED,
             Json(BridgeDownloadResponse {
@@ -333,13 +585,16 @@ async fn handle_add_download(
             }),
         )
             .into_response(),
-        Err(err) => map_engine_error(err),
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&staged_path).await;
+            map_engine_error(err)
+        }
     }
 }
 
 async fn handle_refresh_link(
     State(state): State<BridgeState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<BridgeRefreshRequest>,
 ) -> Response {
     let merged_headers = match merge_browser_headers(
@@ -486,14 +741,24 @@ struct RunningBridge {
 pub struct BridgeController {
     engine: Arc<DownloadEngine>,
     on_handoff: Option<HandoffCallback>,
+    on_auto_start: Option<AutoStartCallback>,
     running: AsyncMutex<Option<RunningBridge>>,
 }
 
 impl BridgeController {
     pub fn new(engine: Arc<DownloadEngine>, on_handoff: Option<HandoffCallback>) -> Self {
+        Self::with_callbacks(engine, on_handoff, None)
+    }
+
+    pub fn with_callbacks(
+        engine: Arc<DownloadEngine>,
+        on_handoff: Option<HandoffCallback>,
+        on_auto_start: Option<AutoStartCallback>,
+    ) -> Self {
         Self {
             engine,
             on_handoff,
+            on_auto_start,
             running: AsyncMutex::new(None),
         }
     }
@@ -517,8 +782,11 @@ impl BridgeController {
         }
         drop(guard);
 
-        let router =
-            build_bridge_router_with_handoff(Arc::clone(&self.engine), self.on_handoff.clone());
+        let router = build_bridge_router_with_callbacks(
+            Arc::clone(&self.engine),
+            self.on_handoff.clone(),
+            self.on_auto_start.clone(),
+        );
         info!(port, "loopback HTTP bridge listening on 127.0.0.1:{port}");
 
         tokio::spawn(async move {

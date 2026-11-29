@@ -5,7 +5,23 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { Download, Film, FolderOpen, Loader2, Music, X } from "lucide-react";
+import {
+  Download,
+  File,
+  FileArchive,
+  FileText,
+  Film,
+  FolderOpen,
+  Gauge,
+  Image,
+  Layers,
+  Loader2,
+  Music,
+  Package,
+  ShieldCheck,
+  X,
+  Zap,
+} from "lucide-react";
 
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { formatBytes } from "../lib/format";
@@ -15,8 +31,10 @@ import { formatDuration, isLikelyMediaUrl } from "../lib/media";
 import type {
   AddDownloadRequest,
   BrowserHandoffEvent,
+  CategoryRecord,
   DuplicateConflict,
   DuplicatePolicy,
+  ImportStagedBlobRequest,
   MediaFormatPreset,
   MediaProbeResult,
   MediaToolKind,
@@ -28,6 +46,7 @@ interface AddDownloadDialogProps {
   defaultDir: string;
   defaultMaxConnections: number;
   autoCategorize: boolean;
+  categories?: CategoryRecord[];
   queues: QueueRecord[];
   initialQueueId?: string;
   initialUrl?: string;
@@ -40,6 +59,8 @@ interface AddDownloadDialogProps {
   ) => Promise<MediaProbeResult>;
   onInstallMediaTool: (tool: MediaToolKind) => Promise<MediaToolsStatus>;
   onSubmit: (request: AddDownloadRequest) => Promise<void>;
+  onImportStagedBlob?: (request: ImportStagedBlobRequest) => Promise<void>;
+  onDiscardStagedBlob?: (path: string) => Promise<void>;
 }
 
 const LABEL_CLASS =
@@ -88,10 +109,176 @@ function isMissingYtDlpError(message: string): boolean {
   );
 }
 
+interface ConnectionPreset {
+  count: number;
+  label: string;
+  tag: string;
+}
+
+const BASE_CONNECTION_PRESETS: readonly ConnectionPreset[] = [
+  { count: 1, label: "Single (1 connection)", tag: "Safest" },
+  { count: 4, label: "Balanced (4 connections)", tag: "4×" },
+  { count: 8, label: "Fast (8 connections)", tag: "8×" },
+  { count: 16, label: "Max (16 connections)", tag: "16×" },
+];
+
+function buildConnectionPresets(defaultCount: number): ConnectionPreset[] {
+  const clamped = Math.max(1, Math.min(16, Math.trunc(defaultCount || 1)));
+  if (BASE_CONNECTION_PRESETS.some((p) => p.count === clamped)) {
+    return [...BASE_CONNECTION_PRESETS];
+  }
+  return [
+    ...BASE_CONNECTION_PRESETS,
+    { count: clamped, label: `Custom (${clamped} connections)`, tag: "Default" },
+  ].sort((a, b) => a.count - b.count);
+}
+
+function extractFilenameFromUrl(rawUrl: string): string | null {
+  try {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.startsWith("data:")) return null;
+    const inner = trimmed.startsWith("blob:") ? trimmed.slice(5) : trimmed;
+    const parsed = new URL(inner);
+    const segment = parsed.pathname.split("/").filter(Boolean).pop();
+    if (!segment) return null;
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+function extractExtension(name: string): string | null {
+  const trimmed = name.trim();
+  const dot = trimmed.lastIndexOf(".");
+  if (dot <= 0 || dot >= trimmed.length - 1) return null;
+  const ext = trimmed.slice(dot + 1).toLowerCase();
+  return /^[a-z0-9]{1,10}$/.test(ext) ? ext : null;
+}
+
+function extractDisplayHost(rawUrl: string): string | null {
+  try {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    if (trimmed.toLowerCase().startsWith("data:")) return "Browser data URI";
+    const inner = trimmed.toLowerCase().startsWith("blob:")
+      ? trimmed.slice(5)
+      : trimmed;
+    const host = new URL(inner).hostname;
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+function classifyCategory(
+  name: string,
+  categories: CategoryRecord[],
+): CategoryRecord | null {
+  if (categories.length === 0) return null;
+  const ext = extractExtension(name);
+  if (ext) {
+    for (const cat of categories) {
+      if (cat.id === "other") continue;
+      if (
+        cat.extensions.some(
+          (e) => e.replace(/^\./, "").toLowerCase() === ext,
+        )
+      ) {
+        return cat;
+      }
+    }
+  }
+  return (
+    categories.find((c) => c.id === "other") ??
+    categories[categories.length - 1] ??
+    null
+  );
+}
+
+function joinDir(base: string, child: string): string {
+  const sep = base.includes("\\") ? "\\" : "/";
+  const cleanBase = base.replace(/[\\/]+$/, "");
+  return cleanBase ? `${cleanBase}${sep}${child}` : child;
+}
+
+function resolvePreviewDir(
+  customDir: string,
+  defaultDir: string,
+  autoCategorize: boolean,
+  matchedCategory: CategoryRecord | null,
+): string {
+  const trimmedCustom = customDir.trim();
+  if (trimmedCustom) return trimmedCustom;
+  if (autoCategorize && matchedCategory) {
+    const catDir = matchedCategory.destinationDir?.trim();
+    if (catDir) return catDir;
+    return joinDir(defaultDir || "Downloads", matchedCategory.name);
+  }
+  return defaultDir || "Default folder";
+}
+
+function renderFileTypeIcon(categoryId: string | null, ext: string | null) {
+  const iconProps = {
+    size: 18,
+    strokeWidth: 1.5,
+    className: "shrink-0 text-[var(--color-mute)]",
+  };
+  if (
+    categoryId === "compressed" ||
+    (ext && ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst"].includes(ext))
+  ) {
+    return <FileArchive {...iconProps} />;
+  }
+  if (
+    categoryId === "video" ||
+    (ext && ["mp4", "mkv", "webm", "mov", "avi", "m4v"].includes(ext))
+  ) {
+    return <Film {...iconProps} />;
+  }
+  if (
+    categoryId === "music" ||
+    (ext && ["mp3", "m4a", "flac", "wav", "ogg", "aac", "opus"].includes(ext))
+  ) {
+    return <Music {...iconProps} />;
+  }
+  if (
+    categoryId === "images" ||
+    (ext && ["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp"].includes(ext))
+  ) {
+    return <Image {...iconProps} />;
+  }
+  if (
+    categoryId === "programs" ||
+    (ext && ["exe", "msi", "dmg", "pkg", "deb", "rpm", "apk", "iso"].includes(ext))
+  ) {
+    return <Package {...iconProps} />;
+  }
+  if (
+    categoryId === "documents" ||
+    (ext && ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv"].includes(ext))
+  ) {
+    return <FileText {...iconProps} />;
+  }
+  return <File {...iconProps} />;
+}
+
+function renderConnectionIcon(count: number) {
+  const iconProps = {
+    size: 15,
+    strokeWidth: 1.5,
+    className: "shrink-0 text-[var(--color-mute)]",
+  };
+  if (count <= 1) return <ShieldCheck {...iconProps} />;
+  if (count <= 4) return <Layers {...iconProps} />;
+  if (count <= 8) return <Gauge {...iconProps} />;
+  return <Zap {...iconProps} />;
+}
+
 export function AddDownloadDialog({
   defaultDir,
   defaultMaxConnections,
   autoCategorize,
+  categories = [],
   queues,
   initialQueueId,
   initialUrl,
@@ -101,11 +288,15 @@ export function AddDownloadDialog({
   onProbeMedia,
   onInstallMediaTool,
   onSubmit,
+  onImportStagedBlob,
+  onDiscardStagedBlob,
 }: AddDownloadDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useModalFocusTrap(dialogRef);
 
   const isConfirmMode = Boolean(handoff);
+  const stagedFilePath = handoff?.stagedFilePath ?? null;
+  const isStagedBlob = Boolean(stagedFilePath);
   const resolvedInitialQueue =
     handoff?.queueId && queues.some((q) => q.id === handoff.queueId)
       ? handoff.queueId
@@ -118,9 +309,15 @@ export function AddDownloadDialog({
   );
   const [destinationDir, setDestinationDir] = useState("");
   const [queueId, setQueueId] = useState(resolvedInitialQueue);
-  const [maxConnections, setMaxConnections] = useState(
-    String(defaultMaxConnections || 8),
+  const resolvedDefaultConnections = Math.max(
+    1,
+    Math.min(16, Math.trunc(defaultMaxConnections || 1)),
   );
+  const [maxConnections, setMaxConnections] = useState(
+    String(resolvedDefaultConnections),
+  );
+  const connectionPresets = buildConnectionPresets(resolvedDefaultConnections);
+  const connectionRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [speedLimitKb, setSpeedLimitKb] = useState("");
   const [expectedChecksum, setExpectedChecksum] = useState(
     handoff?.expectedChecksum ?? "",
@@ -168,9 +365,12 @@ export function AddDownloadDialog({
     !originMatchesHandoff;
 
   const isMediaCandidate =
-    mediaModeOverride ||
-    Boolean(handoff?.isMedia && originMatchesHandoff) ||
-    isLikelyMediaUrl(url);
+    !isStagedBlob &&
+    (mediaModeOverride ||
+      Boolean(handoff?.isMedia && originMatchesHandoff) ||
+      isLikelyMediaUrl(url));
+  const isFileHandoff = isConfirmMode && !isMediaCandidate;
+  const isTwoColumn = isMediaCandidate || isFileHandoff;
 
   async function runProbe(targetUrl: string) {
     const trimmed = targetUrl.trim();
@@ -279,6 +479,30 @@ export function AddDownloadDialog({
     }
   }
 
+  function handleConnectionKeyDown(
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) {
+    if (
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "ArrowLeft"
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const delta =
+      event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
+    const nextIdx =
+      (index + delta + connectionPresets.length) % connectionPresets.length;
+    const nextOpt = connectionPresets[nextIdx];
+    if (nextOpt) {
+      setMaxConnections(String(nextOpt.count));
+      connectionRadioRefs.current[nextIdx]?.focus();
+    }
+  }
+
   function buildRequest(
     duplicatePolicyOverride?: DuplicatePolicy,
   ): AddDownloadRequest {
@@ -302,7 +526,7 @@ export function AddDownloadDialog({
       maxConnections:
         Number.isFinite(parsedConn) && parsedConn >= 1 && parsedConn <= 16
           ? parsedConn
-          : defaultMaxConnections || 8,
+          : resolvedDefaultConnections,
       speedLimitBps:
         Number.isFinite(parsedLimitKb) && parsedLimitKb > 0
           ? parsedLimitKb * 1024
@@ -331,6 +555,13 @@ export function AddDownloadDialog({
     return req;
   }
 
+  function handleCancelAndClose() {
+    if (stagedFilePath && onDiscardStagedBlob) {
+      void onDiscardStagedBlob(stagedFilePath).catch(() => {});
+    }
+    onClose();
+  }
+
   async function submitWithPolicy(override?: DuplicatePolicy) {
     const trimmedUrl = url.trim();
     if (!trimmedUrl) {
@@ -341,7 +572,24 @@ export function AddDownloadDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await onSubmit(buildRequest(override));
+      if (isStagedBlob && stagedFilePath && onImportStagedBlob) {
+        const importReq: ImportStagedBlobRequest = {
+          sourcePath: stagedFilePath,
+          url: trimmedUrl,
+          filename: filename.trim() || handoff?.filename || "download.bin",
+          destinationDir: destinationDir.trim() ? destinationDir.trim() : null,
+          queueId,
+          expectedChecksum: expectedChecksum.trim()
+            ? expectedChecksum.trim()
+            : null,
+        };
+        if (override) {
+          importReq.duplicatePolicy = override;
+        }
+        await onImportStagedBlob(importReq);
+      } else {
+        await onSubmit(buildRequest(override));
+      }
       setDuplicateConflict(null);
       onClose();
     } catch (err) {
@@ -374,9 +622,26 @@ export function AddDownloadDialog({
       ? "Confirm download"
       : "New download";
 
+  const displayFilename =
+    filename.trim() ||
+    handoff?.filename?.trim() ||
+    extractFilenameFromUrl(url) ||
+    "download";
+  const fileExt = extractExtension(displayFilename);
+  const matchedCategory = classifyCategory(displayFilename, categories);
+  const displayHost = extractDisplayHost(url);
+  const previewDir = resolvePreviewDir(
+    destinationDir,
+    defaultDir,
+    autoCategorize,
+    matchedCategory,
+  );
+  const selectedConnections =
+    Number.parseInt(maxConnections, 10) || resolvedDefaultConnections;
+
   const transferOptionsFields = (
     <div className="min-w-0 space-y-3">
-      {isMediaCandidate ? (
+      {isTwoColumn ? (
         <div>
           <label htmlFor="dl-filename" className={LABEL_CLASS}>
             Filename
@@ -384,6 +649,7 @@ export function AddDownloadDialog({
           <input
             id="dl-filename"
             type="text"
+            autoFocus={isFileHandoff}
             value={filename}
             onChange={(e) => {
               setFilename(e.target.value);
@@ -402,7 +668,6 @@ export function AddDownloadDialog({
             <input
               id="dl-filename"
               type="text"
-              autoFocus={isConfirmMode && !isMediaCandidate}
               value={filename}
               onChange={(e) => {
                 setFilename(e.target.value);
@@ -462,8 +727,8 @@ export function AddDownloadDialog({
         </div>
       </div>
 
-      {isMediaCandidate ? (
-        <div className="grid grid-cols-2 gap-3">
+      {isStagedBlob ? (
+        <>
           <div className="min-w-0">
             <label htmlFor="dl-queue" className={LABEL_CLASS}>
               Queue
@@ -483,102 +748,142 @@ export function AddDownloadDialog({
           </div>
 
           <div className="min-w-0">
-            <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
-              Speed limit (KB/s)
+            <label htmlFor="dl-checksum" className={LABEL_CLASS}>
+              Expected checksum
             </label>
             <input
-              id="dl-speed-limit"
-              type="number"
-              min={0}
-              value={speedLimitKb}
-              onChange={(e) => setSpeedLimitKb(e.target.value)}
-              placeholder="Unlimited"
-              className={`font-mono-tabular phier-no-spin ${INPUT_CLASS}`}
-            />
-          </div>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="min-w-0">
-            <label htmlFor="dl-connections" className={LABEL_CLASS}>
-              Connections
-            </label>
-            <input
-              id="dl-connections"
-              type="number"
-              min={1}
-              max={16}
-              value={maxConnections}
-              onChange={(e) => setMaxConnections(e.target.value)}
+              id="dl-checksum"
+              type="text"
+              value={expectedChecksum}
+              onChange={(e) => setExpectedChecksum(e.target.value)}
+              placeholder="SHA-256, SHA-512, MD5, or SHA-1 (optional)"
               className={`font-mono-tabular ${INPUT_CLASS}`}
             />
           </div>
+        </>
+      ) : (
+        <>
+          {isTwoColumn ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="min-w-0">
+                <label htmlFor="dl-queue" className={LABEL_CLASS}>
+                  Queue
+                </label>
+                <select
+                  id="dl-queue"
+                  value={queueId}
+                  onChange={(e) => setQueueId(e.target.value)}
+                  className={INPUT_CLASS}
+                >
+                  {queues.map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {q.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div className="min-w-0">
-            <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
-              Speed limit (KB/s)
-            </label>
-            <input
-              id="dl-speed-limit"
-              type="number"
-              min={0}
-              value={speedLimitKb}
-              onChange={(e) => setSpeedLimitKb(e.target.value)}
-              placeholder="Unlimited"
-              className={`font-mono-tabular phier-no-spin ${INPUT_CLASS}`}
-            />
+              <div className="min-w-0">
+                <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
+                  Speed limit (KB/s)
+                </label>
+                <input
+                  id="dl-speed-limit"
+                  type="number"
+                  min={0}
+                  value={speedLimitKb}
+                  onChange={(e) => setSpeedLimitKb(e.target.value)}
+                  placeholder="Unlimited"
+                  className={`font-mono-tabular phier-no-spin ${INPUT_CLASS}`}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0">
+                <label htmlFor="dl-connections" className={LABEL_CLASS}>
+                  Connections
+                </label>
+                <input
+                  id="dl-connections"
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={maxConnections}
+                  onChange={(e) => setMaxConnections(e.target.value)}
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+
+              <div className="min-w-0">
+                <label htmlFor="dl-speed-limit" className={LABEL_CLASS}>
+                  Speed limit (KB/s)
+                </label>
+                <input
+                  id="dl-speed-limit"
+                  type="number"
+                  min={0}
+                  value={speedLimitKb}
+                  onChange={(e) => setSpeedLimitKb(e.target.value)}
+                  placeholder="Unlimited"
+                  className={`font-mono-tabular phier-no-spin ${INPUT_CLASS}`}
+                />
+              </div>
+            </div>
+          )}
+
+          <div
+            className={
+              isTwoColumn
+                ? "space-y-3"
+                : "grid grid-cols-1 gap-3 sm:grid-cols-2"
+            }
+          >
+            <div className="min-w-0">
+              <label htmlFor="dl-checksum" className={LABEL_CLASS}>
+                Expected checksum
+              </label>
+              <input
+                id="dl-checksum"
+                type="text"
+                value={expectedChecksum}
+                onChange={(e) => setExpectedChecksum(e.target.value)}
+                placeholder="SHA-256, SHA-512, MD5, or SHA-1"
+                className={`font-mono-tabular ${INPUT_CLASS}`}
+              />
+            </div>
+
+            <div className="min-w-0">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                <label
+                  htmlFor="dl-headers"
+                  className="block text-[13px] font-medium text-[var(--color-ink)]"
+                >
+                  Custom headers
+                </label>
+                {attachedHeaderCount > 0 ? (
+                  <span className="font-mono-tabular text-[11px] text-[var(--color-mute)]">
+                    {attachedHeaderCount} browser{" "}
+                    {attachedHeaderCount === 1 ? "header" : "headers"} attached
+                  </span>
+                ) : handoffOriginChanged ? (
+                  <span className="font-mono-tabular text-[11px] text-[var(--color-mute)]">
+                    Browser headers cleared (URL origin changed)
+                  </span>
+                ) : null}
+              </div>
+              <textarea
+                id="dl-headers"
+                rows={2}
+                value={headersRaw}
+                onChange={(e) => setHeadersRaw(e.target.value)}
+                placeholder="Authorization: Bearer token"
+                className={`font-mono-tabular ${TEXTAREA_CLASS}`}
+              />
+            </div>
           </div>
-        </div>
+        </>
       )}
-
-      <div
-        className={
-          isMediaCandidate ? "space-y-3" : "grid grid-cols-1 gap-3 sm:grid-cols-2"
-        }
-      >
-        <div className="min-w-0">
-          <label htmlFor="dl-checksum" className={LABEL_CLASS}>
-            Expected checksum
-          </label>
-          <input
-            id="dl-checksum"
-            type="text"
-            value={expectedChecksum}
-            onChange={(e) => setExpectedChecksum(e.target.value)}
-            placeholder="SHA-256, SHA-512, MD5, or SHA-1"
-            className={`font-mono-tabular ${INPUT_CLASS}`}
-          />
-        </div>
-
-        <div className="min-w-0">
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <label
-              htmlFor="dl-headers"
-              className="block text-[13px] font-medium text-[var(--color-ink)]"
-            >
-              Custom headers
-            </label>
-            {attachedHeaderCount > 0 ? (
-              <span className="font-mono-tabular text-[11px] text-[var(--color-mute)]">
-                {attachedHeaderCount} browser{" "}
-                {attachedHeaderCount === 1 ? "header" : "headers"} attached
-              </span>
-            ) : handoffOriginChanged ? (
-              <span className="font-mono-tabular text-[11px] text-[var(--color-mute)]">
-                Browser headers cleared (URL origin changed)
-              </span>
-            ) : null}
-          </div>
-          <textarea
-            id="dl-headers"
-            rows={2}
-            value={headersRaw}
-            onChange={(e) => setHeadersRaw(e.target.value)}
-            placeholder="Authorization: Bearer token"
-            className={`font-mono-tabular ${TEXTAREA_CLASS}`}
-          />
-        </div>
-      </div>
     </div>
   );
 
@@ -592,7 +897,7 @@ export function AddDownloadDialog({
     >
       <div
         className={`phier-modal-enter flex max-h-[calc(100vh-32px)] w-full flex-col overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] shadow-[var(--shadow-floating)] ${
-          isMediaCandidate ? "max-w-3xl" : "max-w-2xl"
+          isTwoColumn ? "max-w-3xl" : "max-w-2xl"
         }`}
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-hairline)] px-6 py-4">
@@ -603,13 +908,9 @@ export function AddDownloadDialog({
                   ? isConfirmMode
                     ? "Browser handoff · Media"
                     : "Media format picker"
-                  : "Browser handoff"}
-                {!isMediaCandidate &&
-                handoff &&
-                handoff.fileSize !== null &&
-                handoff.fileSize > 0
-                  ? ` · ${formatBytes(handoff.fileSize)}`
-                  : ""}
+                  : isStagedBlob
+                    ? "Browser handoff · Captured file"
+                    : "Browser handoff · File"}
               </p>
             ) : null}
             <h2
@@ -621,7 +922,7 @@ export function AddDownloadDialog({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCancelAndClose}
             aria-label="Close dialog"
             className="phier-press flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)]"
           >
@@ -640,9 +941,9 @@ export function AddDownloadDialog({
                   htmlFor="dl-url"
                   className="block text-[13px] font-medium text-[var(--color-ink)]"
                 >
-                  URL
+                  {isStagedBlob ? "Source" : "URL"}
                 </label>
-                {!isMediaCandidate && url.trim().startsWith("http") ? (
+                {!isStagedBlob && !isMediaCandidate && url.trim().startsWith("http") ? (
                   <button
                     type="button"
                     onClick={() => setMediaModeOverride(true)}
@@ -654,16 +955,18 @@ export function AddDownloadDialog({
               </div>
               <input
                 id="dl-url"
-                type="url"
+                type={isStagedBlob ? "text" : "url"}
+                readOnly={isStagedBlob}
                 autoFocus={!isConfirmMode && !isMediaCandidate}
                 required
                 value={url}
                 onChange={(e) => {
+                  if (isStagedBlob) return;
                   setUrl(e.target.value);
                   setMediaModeOverride(false);
                 }}
                 placeholder="https://example.com/archive.tar.gz"
-                className={INPUT_CLASS}
+                className={`${INPUT_CLASS}${isStagedBlob ? " font-mono-tabular bg-[var(--color-canvas)] text-[var(--color-body)]" : ""}`}
               />
             </div>
 
@@ -823,6 +1126,128 @@ export function AddDownloadDialog({
 
                 {transferOptionsFields}
               </div>
+            ) : isFileHandoff ? (
+              <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
+                <section
+                  aria-label="File summary"
+                  className="phier-view-enter min-w-0 space-y-3 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)]">
+                      {renderFileTypeIcon(matchedCategory?.id ?? null, fileExt)}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p
+                        className="line-clamp-2 break-all text-[14px] font-semibold text-[var(--color-ink)]"
+                        title={displayFilename}
+                      >
+                        {displayFilename}
+                      </p>
+                      <p className="font-mono-tabular truncate text-[12px] text-[var(--color-mute)]">
+                        {[
+                          matchedCategory?.name ?? null,
+                          handoff &&
+                          handoff.fileSize !== null &&
+                          handoff.fileSize > 0
+                            ? formatBytes(handoff.fileSize)
+                            : "Size unknown",
+                          fileExt ? fileExt.toUpperCase() : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                  </div>
+
+                  <dl className="space-y-1.5 border-t border-[var(--color-hairline)] pt-3 text-[12px]">
+                    {displayHost ? (
+                      <div className="flex items-baseline justify-between gap-3">
+                        <dt className="shrink-0 text-[var(--color-mute)]">
+                          Source
+                        </dt>
+                        <dd
+                          className="font-mono-tabular truncate text-[var(--color-body)]"
+                          title={displayHost}
+                        >
+                          {displayHost}
+                        </dd>
+                      </div>
+                    ) : null}
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="shrink-0 text-[var(--color-mute)]">
+                        Save to
+                      </dt>
+                      <dd
+                        className="font-mono-tabular truncate text-[var(--color-body)]"
+                        title={previewDir}
+                      >
+                        {previewDir}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {isStagedBlob ? (
+                    <div className="border-t border-[var(--color-hairline)] pt-3">
+                      <p className="flex items-center gap-2 text-[12px] text-[var(--color-body)]">
+                        <ShieldCheck
+                          size={15}
+                          strokeWidth={1.5}
+                          className="shrink-0 text-[var(--color-mute)]"
+                        />
+                        <span>Captured from browser · Instant local save</span>
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 border-t border-[var(--color-hairline)] pt-3">
+                      <p className="font-mono-tabular text-[11px] font-medium uppercase text-[var(--color-mute)]">
+                        Connections
+                      </p>
+                      <div
+                        role="radiogroup"
+                        aria-label="Download connections"
+                        className="space-y-1"
+                      >
+                        {connectionPresets.map((preset, idx) => {
+                          const selected = selectedConnections === preset.count;
+                          return (
+                            <button
+                              key={preset.count}
+                              ref={(el) => {
+                                connectionRadioRefs.current[idx] = el;
+                              }}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              tabIndex={selected ? 0 : -1}
+                              onKeyDown={(e) =>
+                                handleConnectionKeyDown(e, idx)
+                              }
+                              onClick={() =>
+                                setMaxConnections(String(preset.count))
+                              }
+                              className={`phier-press flex h-9 w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-3 text-left text-[13px] ${
+                                selected
+                                  ? "border-[var(--color-hairline)] border-l-2 border-l-[var(--color-accent)] bg-[var(--color-surface)] font-medium text-[var(--color-ink)]"
+                                  : "border-transparent bg-transparent text-[var(--color-body)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                {renderConnectionIcon(preset.count)}
+                                <span className="truncate">{preset.label}</span>
+                              </span>
+                              <span className="font-mono-tabular shrink-0 whitespace-nowrap text-[12px] text-[var(--color-mute)]">
+                                {preset.tag}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {transferOptionsFields}
+              </div>
             ) : (
               transferOptionsFields
             )}
@@ -878,7 +1303,7 @@ export function AddDownloadDialog({
           <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--color-hairline)] bg-[var(--color-canvas)] px-6 py-3">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCancelAndClose}
               className="phier-press h-8 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
             >
               Cancel
@@ -888,7 +1313,13 @@ export function AddDownloadDialog({
               disabled={submitting || ytDlpMissing || probingMedia}
               className="phier-press h-8 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-4 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
             >
-              {submitting ? "Starting" : "Download"}
+              {submitting
+                ? isStagedBlob
+                  ? "Saving"
+                  : "Starting"
+                : isStagedBlob
+                  ? "Save file"
+                  : "Download"}
             </button>
           </div>
         </form>

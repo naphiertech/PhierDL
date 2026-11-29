@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   listDownloads: vi.fn(),
   queryDownloads: vi.fn(),
   addDownload: vi.fn(),
+  importStagedBlob: vi.fn(),
+  discardStagedBlob: vi.fn(),
   pauseDownload: vi.fn(),
   resumeDownload: vi.fn(),
   cancelDownload: vi.fn(),
@@ -78,6 +80,8 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     listDownloads: mocks.listDownloads,
     queryDownloads: mocks.queryDownloads,
     addDownload: mocks.addDownload,
+    importStagedBlob: mocks.importStagedBlob,
+    discardStagedBlob: mocks.discardStagedBlob,
     pauseDownload: mocks.pauseDownload,
     resumeDownload: mocks.resumeDownload,
     cancelDownload: mocks.cancelDownload,
@@ -121,7 +125,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
 
 const DEFAULT_SETTINGS: AppSettings = {
   defaultDownloadDir: "C:/Downloads",
-  defaultMaxConnections: 8,
+  defaultMaxConnections: 1,
   maxRetries: 4,
   autoResumeOnStartup: false,
   autoCategorize: true,
@@ -133,6 +137,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifyOnFailure: true,
   notifyOnNeedsRefresh: true,
   notifyOnQueueComplete: true,
+  notifyOnBrowserStart: true,
   notificationSoundsEnabled: true,
   autoStartBrowserDownloads: false,
   clipboardMonitorEnabled: false,
@@ -385,7 +390,7 @@ describe("PhierDL App", () => {
         filename: "release.tar.gz",
         destinationDir: null,
         headers: {},
-        maxConnections: 8,
+        maxConnections: 1,
         speedLimitBps: null,
         expectedChecksum: null,
         queueId: "default",
@@ -1084,6 +1089,16 @@ describe("PhierDL App", () => {
         expect.objectContaining({ autoStartBrowserDownloads: true }),
       );
     });
+
+    // Toggle silent browser start desktop notification off.
+    await user.click(
+      screen.getByLabelText(/notify when a browser download starts silently/i),
+    );
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ notifyOnBrowserStart: false }),
+      );
+    });
   });
 
   it("opens pre-filled Confirm Download dialog on browser handoff, discards on Cancel, and submits with preserved headers on Download", async () => {
@@ -1124,7 +1139,21 @@ describe("PhierDL App", () => {
     expect(
       within(dialog).getByRole("heading", { name: /confirm download/i }),
     ).toBeInTheDocument();
-    expect(within(dialog).getByText(/12\.0 MB/i)).toBeInTheDocument();
+    const summary = within(dialog).getByRole("region", {
+      name: /file summary/i,
+    });
+    expect(within(summary).getByText(/12\.0 MB/i)).toBeInTheDocument();
+    expect(
+      within(summary).getByText("download123.mediafire.com"),
+    ).toBeInTheDocument();
+    const singleRadio = within(summary).getByRole("radio", {
+      name: /single \(1 connection\)/i,
+    });
+    const fastRadio = within(summary).getByRole("radio", {
+      name: /fast \(8 connections\)/i,
+    });
+    expect(singleRadio).toHaveAttribute("aria-checked", "true");
+    expect(fastRadio).toHaveAttribute("aria-checked", "false");
     expect(within(dialog).getByLabelText(/^url$/i)).toHaveValue(handoff.url);
     expect(within(dialog).getByLabelText(/filename/i)).toHaveValue(
       "modpack.7z",
@@ -1137,8 +1166,8 @@ describe("PhierDL App", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mocks.addDownload).not.toHaveBeenCalled();
 
-    // Second handoff: queue two rapid handoffs FIFO, verify first submits with preserved headers,
-    // then second opens cleanly and strips browser cookies if user changes URL origin.
+    // Second handoff: queue two rapid handoffs FIFO, verify first defaults to Single (1 connection)
+    // with preserved headers, then second switches to Fast (8 connections) and strips cookies on origin change.
     const secondHandoff: BrowserHandoffEvent = {
       ...handoff,
       url: "https://download123.mediafire.com/xyz/second",
@@ -1160,6 +1189,7 @@ describe("PhierDL App", () => {
         expect.objectContaining({
           url: handoff.url,
           filename: "modpack.7z",
+          maxConnections: 1,
           headers: {
             Cookie: "mf=session123",
             Referer: "https://www.mediafire.com/file/abc",
@@ -1169,10 +1199,15 @@ describe("PhierDL App", () => {
       );
     });
 
-    // Queued second handoff automatically appears next; changing URL to another origin clears cookies.
+    // Queued second handoff automatically appears next; select Fast (8) and change URL origin.
     const queuedDialog = await screen.findByRole("dialog");
     expect(within(queuedDialog).getByLabelText(/filename/i)).toHaveValue(
       "second.zip",
+    );
+    await user.click(
+      within(queuedDialog).getByRole("radio", {
+        name: /fast \(8 connections\)/i,
+      }),
     );
     const urlInput = within(queuedDialog).getByLabelText(/^url$/i);
     await user.clear(urlInput);
@@ -1188,6 +1223,7 @@ describe("PhierDL App", () => {
         expect.objectContaining({
           url: "https://other-host.example/file.zip",
           filename: "second.zip",
+          maxConnections: 8,
           headers: {},
         }),
       );
@@ -1803,5 +1839,87 @@ describe("PhierDL App", () => {
       await within(main).findByText("232.7 MB / 232.7 MB"),
     ).toBeInTheDocument();
     expect(within(main).queryByText(/~/)).not.toBeInTheDocument();
+  });
+
+  it("handles staged blob browser handoffs with Save file import and Cancel temp discard", async () => {
+    const user = userEvent.setup();
+    mocks.discardStagedBlob.mockResolvedValue(undefined);
+    mocks.importStagedBlob.mockResolvedValue(
+      makeRecord({
+        id: "dl-blob-1",
+        filename: "messenger-clip.mp4",
+        url: "blob:https://www.facebook.com/c9253f1b-7343-4de0-a397-9efe16137c56",
+        status: "completed",
+        totalBytes: 1_484_376,
+        downloadedBytes: 1_484_376,
+        finalPath: "C:/Downloads/PhierDL/Video/messenger-clip.mp4",
+        categoryId: "video",
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(mocks.subscribeBrowserHandoffs).toHaveBeenCalledTimes(1);
+    });
+
+    const blobHandoff: BrowserHandoffEvent = {
+      url: "blob:https://www.facebook.com/c9253f1b-7343-4de0-a397-9efe16137c56",
+      filename: "messenger-clip.mp4",
+      fileSize: 1_484_376,
+      mime: "video/mp4",
+      referer: "https://www.facebook.com/",
+      headers: {},
+      expectedChecksum: null,
+      queueId: "default",
+      source: "blob_intercept",
+      isMedia: false,
+      stagedFilePath: "C:/Temp/phierdl-staged-blobs/phierdl-blob-1.tmp",
+    };
+
+    // 1. Cancel discards the staged temp file.
+    act(() => {
+      mocks.emitHandoff?.(blobHandoff);
+    });
+    const firstDialog = await screen.findByRole("dialog");
+    const blobSummary = within(firstDialog).getByRole("region", {
+      name: /file summary/i,
+    });
+    expect(
+      within(blobSummary).getByText(/captured from browser · instant local save/i),
+    ).toBeInTheDocument();
+    expect(
+      within(blobSummary).queryByRole("radiogroup", {
+        name: /download connections/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(firstDialog).getByRole("button", { name: /^save file$/i }),
+    ).toBeInTheDocument();
+    await user.click(
+      within(firstDialog).getByRole("button", { name: /^cancel$/i }),
+    );
+    expect(mocks.discardStagedBlob).toHaveBeenCalledWith(
+      "C:/Temp/phierdl-staged-blobs/phierdl-blob-1.tmp",
+    );
+
+    // 2. Save file invokes importStagedBlob and adds completed record.
+    act(() => {
+      mocks.emitHandoff?.(blobHandoff);
+    });
+    const secondDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(secondDialog).getByRole("button", { name: /^save file$/i }),
+    );
+    await waitFor(() => {
+      expect(mocks.importStagedBlob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourcePath: "C:/Temp/phierdl-staged-blobs/phierdl-blob-1.tmp",
+          filename: "messenger-clip.mp4",
+          url: blobHandoff.url,
+        }),
+      );
+    });
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("messenger-clip.mp4")).toBeInTheDocument();
   });
 });

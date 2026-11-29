@@ -101,6 +101,7 @@ export interface AppSettings {
   notifyOnFailure: boolean;
   notifyOnNeedsRefresh: boolean;
   notifyOnQueueComplete: boolean;
+  notifyOnBrowserStart: boolean;
   notificationSoundsEnabled: boolean;
   autoStartBrowserDownloads: boolean;
   clipboardMonitorEnabled: boolean;
@@ -128,6 +129,7 @@ export interface BrowserHandoffEvent {
   queueId: string | null;
   source: string;
   isMedia?: boolean;
+  stagedFilePath?: string | null;
 }
 
 export interface QueueRecord {
@@ -245,6 +247,18 @@ export interface AddDownloadRequest {
   mediaFormat?: MediaFormatPreset | null;
   mediaFormatLabel?: string | null;
   mediaPlaylist?: boolean;
+}
+
+export interface ImportStagedBlobRequest {
+  sourcePath: string;
+  url: string;
+  filename: string;
+  destinationDir?: string | null;
+  queueId?: string | null;
+  categoryId?: string | null;
+  duplicatePolicy?: DuplicatePolicy | null;
+  expectedChecksum?: string | null;
+  expectedChecksumAlgo?: ChecksumAlgorithm | null;
 }
 
 export interface RefreshLinkRequest {

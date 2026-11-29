@@ -8,11 +8,12 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use phierdl_desktop_lib::bridge::{
-    BrowserHandoffPayload, build_bridge_router, build_bridge_router_with_handoff,
+    BrowserHandoffPayload, build_bridge_router, build_bridge_router_with_callbacks,
+    build_bridge_router_with_handoff, validate_staged_blob_path,
 };
 use phierdl_engine::{
-    AddDownloadRequest, CreateQueueRequest, DownloadEngine, DownloadStatus, EngineConfig,
-    EngineEvent,
+    AddDownloadRequest, CreateQueueRequest, DownloadEngine, DownloadRecord, DownloadStatus,
+    EngineConfig, EngineEvent, ImportLocalFileRequest,
 };
 use reqwest::Client;
 use serde_json::Value;
@@ -372,6 +373,14 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
         !settings.auto_start_browser_downloads,
         "auto_start_browser_downloads must default to false"
     );
+    assert_eq!(
+        settings.default_max_connections, 1,
+        "default_max_connections must default to 1 (Single)"
+    );
+    assert!(
+        settings.notify_on_browser_start,
+        "notify_on_browser_start must default to true"
+    );
     assert!(
         settings.notification_sounds_enabled,
         "notification_sounds_enabled must default to true"
@@ -401,13 +410,21 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
 
     let handoffs: Arc<Mutex<Vec<BrowserHandoffPayload>>> = Arc::new(Mutex::new(Vec::new()));
     let handoffs_sink = Arc::clone(&handoffs);
-    let router = build_bridge_router_with_handoff(
+    let auto_started: Arc<Mutex<Vec<DownloadRecord>>> = Arc::new(Mutex::new(Vec::new()));
+    let auto_started_sink = Arc::clone(&auto_started);
+    let router = build_bridge_router_with_callbacks(
         Arc::clone(&engine),
         Some(Arc::new(move |payload| {
             handoffs_sink
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(payload);
+        })),
+        Some(Arc::new(move |record| {
+            auto_started_sink
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(record);
         })),
     );
     let (bridge_base, bridge_server) = spawn_router(router).await;
@@ -493,6 +510,14 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
         "confirm mode must not auto-start downloads"
     );
 
+    assert!(
+        auto_started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty(),
+        "confirm mode must not trigger silent auto-start notification callback"
+    );
+
     // 3. Enable auto_start_browser_downloads: direct handoff returns 201 Created and starts immediately.
     let mut updated_settings = engine.get_settings();
     updated_settings.auto_start_browser_downloads = true;
@@ -517,6 +542,11 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
         .await
         .unwrap_or_else(|e| panic!("auto req: {e}"));
     assert_eq!(auto_resp.status(), StatusCode::CREATED);
+    {
+        let started_list = auto_started.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(started_list.len(), 1);
+        assert_eq!(started_list[0].filename, "silent.bin");
+    }
     let auto_body: Value = serde_json::from_slice(
         &auto_resp
             .bytes()
@@ -606,4 +636,163 @@ async fn bridge_contract_confirm_mode_202_vs_auto_start_201() {
     engine.shutdown().await;
     bridge_server.abort();
     file_server.abort();
+}
+
+#[tokio::test]
+async fn bridge_contract_blob_and_data_interception_confirm_and_auto_start() {
+    let dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let engine = Arc::new(
+        DownloadEngine::open(EngineConfig {
+            db_path: dir.path().join("blob_bridge.db"),
+            default_download_dir: dir.path().join("downloads"),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("open engine: {e}")),
+    );
+    let token = engine.get_settings().loopback_auth_token;
+
+    let handoffs: Arc<Mutex<Vec<BrowserHandoffPayload>>> = Arc::new(Mutex::new(Vec::new()));
+    let handoffs_clone = Arc::clone(&handoffs);
+    let router = build_bridge_router_with_handoff(
+        Arc::clone(&engine),
+        Some(Arc::new(move |payload| {
+            handoffs_clone
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(payload);
+        })),
+    );
+    let (bridge_base, bridge_server) = spawn_router(router).await;
+    let client = Client::new();
+
+    let payload_bytes: Vec<u8> = b"fake-messenger-e2ee-mp4-bytes-1234567890".to_vec();
+
+    // 1. Unauthenticated /api/v1/downloads/blob returns 401.
+    let unauth = client
+        .post(format!(
+            "{bridge_base}/api/v1/downloads/blob?url=blob:https://www.facebook.com/abc&filename=chat.mp4"
+        ))
+        .body(payload_bytes.clone())
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("unauth blob req: {e}"));
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Non-blob/data URL is rejected with 400.
+    let bad_scheme = client
+        .post(format!(
+            "{bridge_base}/api/v1/downloads/blob?url=https://example.com/file.mp4&filename=chat.mp4"
+        ))
+        .bearer_auth(&token)
+        .body(payload_bytes.clone())
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("bad scheme blob req: {e}"));
+    assert_eq!(bad_scheme.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Default confirm mode stages the blob locally and emits 202 Accepted with stagedFilePath.
+    let confirm_resp = client
+        .post(format!(
+            "{bridge_base}/api/v1/downloads/blob?url=blob%3Ahttps%3A%2F%2Fwww.facebook.com%2Fc9253f1b&filename=messenger-clip.mp4&mime=video%2Fmp4&source=blob_intercept"
+        ))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_bytes.clone())
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("confirm blob req: {e}"));
+    assert_eq!(confirm_resp.status(), StatusCode::ACCEPTED);
+
+    let captured = handoffs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].filename.as_deref(), Some("messenger-clip.mp4"));
+    assert_eq!(captured[0].file_size, Some(payload_bytes.len() as u64));
+    let staged_path = captured[0]
+        .staged_file_path
+        .as_deref()
+        .unwrap_or_else(|| panic!("expected staged_file_path on blob handoff"));
+    let validated = validate_staged_blob_path(std::path::Path::new(staged_path))
+        .unwrap_or_else(|e| panic!("staged path must validate: {e}"));
+    assert!(validated.exists(), "staged blob file must exist on disk");
+
+    // Traversal / outside-staging paths must be rejected by validate_staged_blob_path.
+    assert!(
+        validate_staged_blob_path(std::path::Path::new("C:/Windows/System32/drivers/etc/hosts"))
+            .is_err()
+    );
+
+    // Importing the staged blob saves it into Video/ and removes the temp staged file.
+    let imported = engine
+        .import_local_file(ImportLocalFileRequest {
+            source_path: validated.clone(),
+            url: captured[0].url.clone(),
+            filename: "messenger-clip.mp4".to_string(),
+            ..ImportLocalFileRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("import staged blob: {e}"));
+    assert_eq!(imported.status, DownloadStatus::Completed);
+    assert_eq!(imported.category_id.as_deref(), Some("video"));
+    assert_eq!(imported.downloaded_bytes, payload_bytes.len() as u64);
+    assert!(!validated.exists(), "staged temp file must be moved/cleaned after import");
+    let final_path = imported
+        .final_path
+        .as_deref()
+        .unwrap_or_else(|| panic!("expected final_path"));
+    assert_eq!(
+        std::fs::read(final_path).unwrap_or_else(|e| panic!("read final blob: {e}")),
+        payload_bytes
+    );
+
+    // 4. Auto-start mode imports directly (201 Created) and categorizes into Documents/.
+    let mut settings = engine.get_settings();
+    settings.auto_start_browser_downloads = true;
+    engine
+        .update_settings(settings)
+        .await
+        .unwrap_or_else(|e| panic!("enable auto_start: {e}"));
+
+    let docx_bytes = b"PK\x03\x04fake-docx-attachment".to_vec();
+    let auto_resp = client
+        .post(format!(
+            "{bridge_base}/api/v1/downloads/blob?url=blob%3Ahttps%3A%2F%2Fwww.facebook.com%2F784e2c7f&filename=notes.docx&mime=application%2Fvnd.openxmlformats-officedocument.wordprocessingml.document"
+        ))
+        .bearer_auth(&token)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(docx_bytes.clone())
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("auto blob req: {e}"));
+    assert_eq!(auto_resp.status(), StatusCode::CREATED);
+    let auto_json: Value = serde_json::from_slice(
+        &auto_resp
+            .bytes()
+            .await
+            .unwrap_or_else(|e| panic!("auto blob bytes: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("auto blob json: {e}"));
+    assert_eq!(auto_json["accepted"], Value::Bool(true));
+    assert_eq!(auto_json["mode"], Value::String("started".to_string()));
+    let auto_id = auto_json["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing blob id"));
+    let auto_rec = engine
+        .get_download(auto_id)
+        .await
+        .unwrap_or_else(|e| panic!("get auto blob record: {e}"));
+    assert_eq!(auto_rec.status, DownloadStatus::Completed);
+    assert_eq!(auto_rec.category_id.as_deref(), Some("documents"));
+    assert_eq!(
+        std::fs::read(
+            auto_rec
+                .final_path
+                .as_deref()
+                .unwrap_or_else(|| panic!("missing final_path"))
+        )
+        .unwrap_or_else(|e| panic!("read auto docx: {e}")),
+        docx_bytes
+    );
+
+    engine.shutdown().await;
+    bridge_server.abort();
 }

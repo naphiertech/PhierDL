@@ -3,6 +3,8 @@ import {
   buildStreamFilename,
   classifyMediaCandidate,
   extractBasename,
+  extractBlobOrigin,
+  isBlobOrDataUrl,
   isCanonicalMediaPage,
   isHttpUrl,
   normalizeConfig,
@@ -14,6 +16,8 @@ import {
 const CONTEXT_MENU_ID = "phierdl-download-link";
 const HEALTH_TIMEOUT_MS = 1200;
 const HANDOFF_TIMEOUT_MS = 3500;
+const BLOB_HANDOFF_TIMEOUT_MS = 30_000;
+const MAX_BLOB_INTERCEPT_BYTES = 128 * 1024 * 1024;
 const MAX_PENDING_REQUEST_HEADERS = 250;
 const SESSION_STATE_KEY = "phierdl_tab_media_v1";
 const inFlightDownloadIds = new Set();
@@ -255,6 +259,188 @@ async function handoffToPhierDL({
         body: JSON.stringify(payload),
       },
       HANDOFF_TIMEOUT_MS,
+    );
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(
+      data &&
+        (data.accepted === true ||
+          (typeof data.id === "string" && data.id.length > 0)),
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function readBlobFromTabs(blobUrl, maxBytes) {
+  if (!chrome.scripting?.executeScript || !chrome.tabs?.query) {
+    return null;
+  }
+  const blobOrigin = extractBlobOrigin(blobUrl);
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({});
+  } catch {
+    return null;
+  }
+
+  const orderedIds = [];
+  const pushUnique = (id) => {
+    if (typeof id === "number" && id >= 0 && !orderedIds.includes(id)) {
+      orderedIds.push(id);
+    }
+  };
+
+  // Prioritize active tab matching blob origin, then other tabs matching blob origin,
+  // then the currently active tab (covers cross-origin iframes).
+  if (blobOrigin) {
+    for (const tab of tabs) {
+      if (tab.active && typeof tab.url === "string" && tab.url.startsWith(blobOrigin)) {
+        pushUnique(tab.id);
+      }
+    }
+    for (const tab of tabs) {
+      if (typeof tab.url === "string" && tab.url.startsWith(blobOrigin)) {
+        pushUnique(tab.id);
+      }
+    }
+  }
+  for (const tab of tabs) {
+    if (tab.active && typeof tab.url === "string" && isHttpUrl(tab.url)) {
+      pushUnique(tab.id);
+    }
+  }
+
+  const readInPage = async (targetUrl, limit) => {
+    try {
+      const res = await fetch(targetUrl);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (blob.size > limit) return { tooLarge: true };
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () =>
+          resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => reject(reader.error || new Error("read failed"));
+        reader.readAsDataURL(blob);
+      });
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) return null;
+      return {
+        base64: dataUrl.slice(comma + 1),
+        size: blob.size,
+        type: blob.type || "",
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  for (const tabId of orderedIds) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: readInPage,
+        args: [blobUrl, maxBytes],
+      });
+      if (!Array.isArray(results)) continue;
+      for (const frame of results) {
+        const value = frame?.result;
+        if (!value || typeof value !== "object") continue;
+        if (value.tooLarge) {
+          return null;
+        }
+        if (typeof value.base64 === "string") {
+          const decoded = await fetch(
+            `data:application/octet-stream;base64,${value.base64}`,
+          );
+          const buffer = await decoded.arrayBuffer();
+          return {
+            buffer,
+            size: typeof value.size === "number" ? value.size : buffer.byteLength,
+            type: typeof value.type === "string" ? value.type : "",
+          };
+        }
+      }
+    } catch {
+      // Tab may be restricted (chrome://) or closed; try next candidate.
+    }
+  }
+  return null;
+}
+
+async function handoffBlobToPhierDL({
+  url,
+  filename,
+  fileSize,
+  mime,
+  referer,
+  source,
+  config,
+}) {
+  const token = (config.token || "").trim();
+  if (!token) return false;
+
+  if (typeof fileSize === "number" && fileSize > MAX_BLOB_INTERCEPT_BYTES) {
+    return false;
+  }
+
+  const online = await isPhierDLOnline(config.port);
+  if (!online) return false;
+
+  let payloadBuffer = null;
+  let resolvedMime = mime || null;
+  const trimmed = url.trim();
+  const isData = trimmed.toLowerCase().startsWith("data:");
+
+  try {
+    if (isData) {
+      const res = await fetch(trimmed);
+      if (!res.ok) return false;
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > MAX_BLOB_INTERCEPT_BYTES) return false;
+      payloadBuffer = buf;
+      if (!resolvedMime) {
+        resolvedMime = res.headers.get("content-type") || null;
+      }
+    } else {
+      const captured = await readBlobFromTabs(trimmed, MAX_BLOB_INTERCEPT_BYTES);
+      if (!captured || captured.buffer.byteLength > MAX_BLOB_INTERCEPT_BYTES) {
+        return false;
+      }
+      payloadBuffer = captured.buffer;
+      if (!resolvedMime && captured.type) {
+        resolvedMime = captured.type;
+      }
+    }
+  } catch {
+    return false;
+  }
+
+  const displayUrl = isData
+    ? trimmed.slice(0, Math.min(trimmed.indexOf(",") > 0 ? trimmed.indexOf(",") : 120, 180))
+    : trimmed;
+
+  const params = new URLSearchParams();
+  params.set("url", displayUrl);
+  if (filename) params.set("filename", filename);
+  if (resolvedMime) params.set("mime", resolvedMime);
+  if (referer) params.set("referer", referer);
+  params.set("queueId", config.queueId || "default");
+  params.set("source", source || "blob_intercept");
+
+  try {
+    const res = await fetchWithTimeout(
+      `http://127.0.0.1:${config.port}/api/v1/downloads/blob?${params.toString()}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          Authorization: `Bearer ${token}`,
+        },
+        body: payloadBuffer,
+      },
+      BLOB_HANDOFF_TIMEOUT_MS,
     );
     if (!res.ok) return false;
     const data = await res.json();
@@ -650,16 +836,26 @@ if (chrome.downloads.onDeterminingFilename) {
         }
 
         const url = item.finalUrl || item.url;
-        const accepted = await handoffToPhierDL({
-          url,
-          filename: extractBasename(item.filename),
-          fileSize: item.fileSize,
-          mime: item.mime,
-          referer: item.referrer || null,
-          source: "intercept",
-          incognito: Boolean(item.incognito),
-          config,
-        });
+        const accepted = isBlobOrDataUrl(url)
+          ? await handoffBlobToPhierDL({
+              url,
+              filename: extractBasename(item.filename),
+              fileSize: item.fileSize,
+              mime: item.mime,
+              referer: item.referrer || null,
+              source: "blob_intercept",
+              config,
+            })
+          : await handoffToPhierDL({
+              url,
+              filename: extractBasename(item.filename),
+              fileSize: item.fileSize,
+              mime: item.mime,
+              referer: item.referrer || null,
+              source: "intercept",
+              incognito: Boolean(item.incognito),
+              config,
+            });
 
         // Cancel browser download ONLY after PhierDL confirms acceptance (201/202).
         if (accepted) {
@@ -689,16 +885,26 @@ if (chrome.downloads.onDeterminingFilename) {
       }
 
       const url = item.finalUrl || item.url;
-      const accepted = await handoffToPhierDL({
-        url,
-        filename: extractBasename(item.filename),
-        fileSize: item.fileSize,
-        mime: item.mime,
-        referer: item.referrer || null,
-        source: "intercept",
-        incognito: Boolean(item.incognito),
-        config,
-      });
+      const accepted = isBlobOrDataUrl(url)
+        ? await handoffBlobToPhierDL({
+            url,
+            filename: extractBasename(item.filename),
+            fileSize: item.fileSize,
+            mime: item.mime,
+            referer: item.referrer || null,
+            source: "blob_intercept",
+            config,
+          })
+        : await handoffToPhierDL({
+            url,
+            filename: extractBasename(item.filename),
+            fileSize: item.fileSize,
+            mime: item.mime,
+            referer: item.referrer || null,
+            source: "intercept",
+            incognito: Boolean(item.incognito),
+            config,
+          });
 
       if (accepted) {
         await cancelAndEraseBrowserDownload(item.id);

@@ -22,9 +22,9 @@ use crate::media::{
 use crate::model::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus,
     CreateQueueRequest, DownloadFilter, DownloadKind, DownloadRecord, DownloadStatus,
-    DuplicatePolicy, EngineConfig, EngineEvent, GlobalSpeedLimit, MediaFormatPreset,
-    MediaProbeResult, MediaToolKind, MediaToolsStatus, ProbeMetadata, QueueRecord,
-    RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
+    DuplicatePolicy, EngineConfig, EngineEvent, GlobalSpeedLimit, ImportLocalFileRequest,
+    MediaFormatPreset, MediaProbeResult, MediaToolKind, MediaToolsStatus, ProbeMetadata,
+    QueueRecord, RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
 };
 use crate::probe::{build_header_map, probe_url, resolve_filename, sanitize_filename};
 use crate::rate_limit::RateLimiter;
@@ -991,6 +991,228 @@ impl DownloadEngine {
         });
 
         dispatch_queue(&self.inner, &queue_id).await;
+        Ok(record)
+    }
+
+    /// Imports an already-downloaded local file (such as a browser `blob:` or `data:` attachment)
+    /// into PhierDL's categorized destination directory, honoring duplicate policy and checksums,
+    /// persisting it as a completed download, and broadcasting completion events.
+    pub async fn import_local_file(
+        &self,
+        req: ImportLocalFileRequest,
+    ) -> Result<DownloadRecord, EngineError> {
+        let meta = tokio::fs::metadata(&req.source_path).await.map_err(|_| {
+            EngineError::InvalidDestination("staged file is missing or unreadable".to_string())
+        })?;
+        if !meta.is_file() {
+            return Err(EngineError::InvalidDestination(
+                "staged source path must be a regular file".to_string(),
+            ));
+        }
+        let file_size = meta.len();
+
+        let display_url = req.url.trim();
+        if display_url.is_empty() {
+            return Err(EngineError::InvalidUrl(
+                "source URL cannot be empty".to_string(),
+            ));
+        }
+
+        let expected_checksum = match req.expected_checksum.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => {
+                Some(normalize_expected_checksum(raw, req.expected_checksum_algo)?)
+            }
+            _ => None,
+        };
+
+        let queue_id = req
+            .queue_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_QUEUE_ID)
+            .to_string();
+        let _ = self.inner.db.get_queue(queue_id.clone()).await?;
+
+        let settings = self.get_settings();
+        let categories = self.inner.db.list_categories().await?;
+
+        let raw_name = req.filename.trim();
+        let clean_name = if raw_name.is_empty() {
+            "download.bin".to_string()
+        } else {
+            let sanitized = sanitize_filename(raw_name);
+            if sanitized.is_empty() {
+                "download.bin".to_string()
+            } else {
+                sanitized
+            }
+        };
+
+        let matched_category = req
+            .category_id
+            .as_deref()
+            .and_then(|cid| categories.iter().find(|c| c.id == cid))
+            .or_else(|| classify_filename(&clean_name, &categories));
+        let category_id = matched_category.map(|c| c.id.clone());
+
+        let dest_dir = match req
+            .destination_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            Some(dir) => dir,
+            None => {
+                let base_dir = PathBuf::from(&settings.default_download_dir);
+                if settings.auto_categorize {
+                    if let Some(cat) = matched_category {
+                        resolve_category_dir(&base_dir, cat)
+                    } else {
+                        base_dir
+                    }
+                } else {
+                    base_dir
+                }
+            }
+        };
+
+        if dest_dir.as_os_str().is_empty() {
+            return Err(EngineError::InvalidDestination(
+                "destination directory cannot be empty".to_string(),
+            ));
+        }
+        tokio::fs::create_dir_all(&dest_dir).await?;
+
+        let effective_policy = req.duplicate_policy.unwrap_or(settings.duplicate_policy);
+        let initial_candidate = dest_dir.join(&clean_name);
+        let final_path = match effective_policy {
+            DuplicatePolicy::Prompt => {
+                if path_is_occupied(&initial_candidate).await? {
+                    return Err(EngineError::DuplicateFile {
+                        filename: clean_name,
+                        path: initial_candidate.to_string_lossy().into_owned(),
+                    });
+                }
+                initial_candidate
+            }
+            DuplicatePolicy::Overwrite => {
+                if tokio::fs::try_exists(&initial_candidate)
+                    .await
+                    .unwrap_or(false)
+                {
+                    tokio::fs::remove_file(&initial_candidate).await?;
+                }
+                initial_candidate
+            }
+            DuplicatePolicy::AutoRename => {
+                if !path_is_occupied(&initial_candidate).await? {
+                    initial_candidate
+                } else {
+                    let path_obj = Path::new(&clean_name);
+                    let stem = path_obj
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("download");
+                    let ext = path_obj.extension().and_then(|e| e.to_str());
+                    let mut chosen: Option<PathBuf> = None;
+                    for idx in 1..10_000_u32 {
+                        let next_name = match ext {
+                            Some(e) if !e.is_empty() => format!("{stem} ({idx}).{e}"),
+                            _ => format!("{stem} ({idx})"),
+                        };
+                        let cand = dest_dir.join(next_name);
+                        if !path_is_occupied(&cand).await? {
+                            chosen = Some(cand);
+                            break;
+                        }
+                    }
+                    chosen.ok_or_else(|| {
+                        EngineError::InvalidDestination(
+                            "too many duplicate files in destination directory".to_string(),
+                        )
+                    })?
+                }
+            }
+        };
+
+        // Move staged temp file into place, falling back to copy + remove across drives.
+        if tokio::fs::rename(&req.source_path, &final_path)
+            .await
+            .is_err()
+        {
+            tokio::fs::copy(&req.source_path, &final_path).await?;
+            let _ = tokio::fs::remove_file(&req.source_path).await;
+        }
+
+        let final_filename = final_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&clean_name)
+            .to_string();
+
+        let (computed_algo, computed_hex, checksum_status) = match expected_checksum {
+            Some((algo, ref expected_hex)) => {
+                let computed = compute_file_checksum(&final_path, algo).await?;
+                let status = if computed.eq_ignore_ascii_case(expected_hex) {
+                    ChecksumStatus::Verified
+                } else {
+                    ChecksumStatus::Mismatch
+                };
+                (Some(algo), Some(computed), status)
+            }
+            None => (None, None, ChecksumStatus::Unverified),
+        };
+
+        let queue_position = self.inner.db.next_queue_position(queue_id.clone()).await?;
+        let now = Utc::now().to_rfc3339();
+        let record = DownloadRecord {
+            id: Uuid::new_v4().to_string(),
+            url: display_url.to_string(),
+            final_url: None,
+            filename: final_filename,
+            destination_dir: dest_dir.to_string_lossy().into_owned(),
+            temp_path: None,
+            final_path: Some(final_path.to_string_lossy().into_owned()),
+            total_bytes: Some(file_size),
+            downloaded_bytes: file_size,
+            speed_bps: 0,
+            eta_seconds: Some(0),
+            status: DownloadStatus::Completed,
+            error_message: None,
+            etag: None,
+            last_modified: None,
+            accepts_ranges: false,
+            queue_id,
+            queue_position,
+            category_id,
+            max_connections: 1,
+            speed_limit_bps: None,
+            headers: std::collections::BTreeMap::new(),
+            expected_checksum_algo: expected_checksum.as_ref().map(|(a, _)| *a),
+            expected_checksum_hex: expected_checksum.map(|(_, h)| h),
+            computed_checksum_algo: computed_algo,
+            computed_checksum_hex: computed_hex,
+            checksum_status,
+            retry_count: 0,
+            segments: Vec::new(),
+            file_missing: false,
+            kind: DownloadKind::Http,
+            media_format: None,
+            media_format_label: None,
+            media_playlist: false,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            completed_at: Some(now),
+        };
+
+        self.inner.db.insert_download(record.clone()).await?;
+        let _ = self.inner.events.send(EngineEvent::Added {
+            download: record.clone(),
+        });
+        let _ = self.inner.events.send(EngineEvent::Completed {
+            download: record.clone(),
+        });
         Ok(record)
     }
 

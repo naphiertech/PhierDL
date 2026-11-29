@@ -42,6 +42,7 @@ const SETTING_NOTIFY_ON_COMPLETE: &str = "notify_on_complete";
 const SETTING_NOTIFY_ON_FAILURE: &str = "notify_on_failure";
 const SETTING_NOTIFY_ON_NEEDS_REFRESH: &str = "notify_on_needs_refresh";
 const SETTING_NOTIFY_ON_QUEUE_COMPLETE: &str = "notify_on_queue_complete";
+const SETTING_NOTIFY_ON_BROWSER_START: &str = "notify_on_browser_start";
 const SETTING_NOTIFICATION_SOUNDS_ENABLED: &str = "notification_sounds_enabled";
 const SETTING_AUTO_START_BROWSER_DOWNLOADS: &str = "auto_start_browser_downloads";
 const SETTING_CLIPBOARD_MONITOR_ENABLED: &str = "clipboard_monitor_enabled";
@@ -1095,6 +1096,9 @@ fn get_settings(conn: &Connection, fallback_dir: &Path) -> Result<AppSettings, E
     if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_QUEUE_COMPLETE)? {
         s.notify_on_queue_complete = val == "true" || val == "1";
     }
+    if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_BROWSER_START)? {
+        s.notify_on_browser_start = val == "true" || val == "1";
+    }
     if let Some(val) = get_setting(conn, SETTING_NOTIFICATION_SOUNDS_ENABLED)? {
         s.notification_sounds_enabled = val == "true" || val == "1";
     }
@@ -1156,6 +1160,11 @@ fn save_settings(conn: &Connection, s: &AppSettings) -> Result<(), EngineError> 
         &tx,
         SETTING_NOTIFY_ON_QUEUE_COMPLETE,
         bool_str(s.notify_on_queue_complete),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_NOTIFY_ON_BROWSER_START,
+        bool_str(s.notify_on_browser_start),
     )?;
     set_setting(
         &tx,

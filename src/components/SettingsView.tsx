@@ -151,6 +151,7 @@ export function SettingsView({
         | "notifyOnFailure"
         | "notifyOnNeedsRefresh"
         | "notifyOnQueueComplete"
+        | "notifyOnBrowserStart"
         | "notificationSoundsEnabled"
         | "clipboardMonitorEnabled"
       >
@@ -785,6 +786,19 @@ export function SettingsView({
                     }
                   />
                   <span>Notify when a queue finishes all downloads</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.notifyOnBrowserStart}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        notifyOnBrowserStart: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Notify when a browser download starts silently</span>
                 </label>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2">

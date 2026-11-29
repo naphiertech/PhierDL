@@ -54,12 +54,39 @@ export function isHttpUrl(raw) {
   }
 }
 
+export function isBlobOrDataUrl(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("blob:")) {
+    return isHttpUrl(trimmed.slice(5));
+  }
+  return lower.startsWith("data:");
+}
+
+export function extractBlobOrigin(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith("blob:")) return null;
+  try {
+    const parsed = new URL(trimmed.slice(5));
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.origin
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isDomainExcluded(rawUrl, excludedDomains) {
   if (!rawUrl || !Array.isArray(excludedDomains) || !excludedDomains.length) {
     return false;
   }
   try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
+    const target = rawUrl.trim().toLowerCase().startsWith("blob:")
+      ? rawUrl.trim().slice(5)
+      : rawUrl;
+    const host = new URL(target).hostname.toLowerCase();
     return excludedDomains.some(
       (domain) => host === domain || host.endsWith(`.${domain}`),
     );
@@ -81,8 +108,15 @@ export function extractExtension(filename, rawUrl) {
   const candidate =
     baseFromName ||
     (() => {
+      if (typeof rawUrl === "string" && rawUrl.trim().toLowerCase().startsWith("data:")) {
+        return "";
+      }
       try {
-        const path = new URL(rawUrl).pathname;
+        const target =
+          typeof rawUrl === "string" && rawUrl.trim().toLowerCase().startsWith("blob:")
+            ? rawUrl.trim().slice(5)
+            : rawUrl;
+        const path = new URL(target).pathname;
         return path.slice(path.lastIndexOf("/") + 1);
       } catch {
         return "";
@@ -145,7 +179,7 @@ export function normalizeMime(rawMime) {
 export function shouldInterceptDownload(item, config) {
   if (!config || !config.enabled) return false;
   const url = item?.finalUrl || item?.url;
-  if (!url || !isHttpUrl(url)) return false;
+  if (!url || (!isHttpUrl(url) && !isBlobOrDataUrl(url))) return false;
 
   const excluded = config.excludedDomains || [];
   if (

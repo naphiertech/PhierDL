@@ -296,6 +296,8 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub notify_on_queue_complete: bool,
     #[serde(default = "default_true")]
+    pub notify_on_browser_start: bool,
+    #[serde(default = "default_true")]
     pub notification_sounds_enabled: bool,
     #[serde(default)]
     pub auto_start_browser_downloads: bool,
@@ -321,7 +323,7 @@ impl AppSettings {
     pub fn default_with_dir(dir: &std::path::Path) -> Self {
         Self {
             default_download_dir: dir.to_string_lossy().into_owned(),
-            default_max_connections: 8,
+            default_max_connections: 1,
             max_retries: 4,
             auto_resume_on_startup: false,
             auto_categorize: true,
@@ -333,6 +335,7 @@ impl AppSettings {
             notify_on_failure: true,
             notify_on_needs_refresh: true,
             notify_on_queue_complete: true,
+            notify_on_browser_start: true,
             notification_sounds_enabled: true,
             auto_start_browser_downloads: false,
             clipboard_monitor_enabled: false,
@@ -676,6 +679,22 @@ pub struct AddDownloadRequest {
     pub media_format_label: Option<String>,
     #[serde(default)]
     pub media_playlist: bool,
+}
+
+/// Parameters for importing an already-downloaded local file (e.g., browser `blob:` / `data:` capture)
+/// into PhierDL's categorized download library and history.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportLocalFileRequest {
+    pub source_path: PathBuf,
+    pub url: String,
+    pub filename: String,
+    pub destination_dir: Option<PathBuf>,
+    pub queue_id: Option<String>,
+    pub category_id: Option<String>,
+    pub duplicate_policy: Option<DuplicatePolicy>,
+    pub expected_checksum: Option<String>,
+    pub expected_checksum_algo: Option<ChecksumAlgorithm>,
 }
 
 /// Updated URL and/or request headers used to resume a `NeedsRefresh` download.

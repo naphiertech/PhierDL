@@ -22,7 +22,8 @@ pub use media::{
 pub use model::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus,
     CreateQueueRequest, DownloadFilter, DownloadKind, DownloadRecord, DownloadStatus,
-    DuplicatePolicy, EngineConfig, EngineEvent, GlobalSpeedLimit, MediaFormatOption,
+    DuplicatePolicy, EngineConfig, EngineEvent, GlobalSpeedLimit, ImportLocalFileRequest,
+    MediaFormatOption,
     MediaFormatPreset, MediaProbeResult, MediaToolInfo, MediaToolKind, MediaToolsStatus,
     QueueRecord, RefreshLinkRequest, SegmentRecord, SegmentStatus, ThemeMode, ToolConfig,
     ToolSource, UpdateCategoryRequest, UpdateQueueRequest,

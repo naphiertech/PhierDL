@@ -4,6 +4,8 @@ import {
   DEFAULT_CONFIG,
   buildStreamFilename,
   classifyMediaCandidate,
+  extractBlobOrigin,
+  isBlobOrDataUrl,
   isCanonicalMediaPage,
   normalizeConfig,
   resolveCookieLookupUrls,
@@ -42,7 +44,7 @@ describe("Browser extension interception filter", () => {
     ).toBe(true);
   });
 
-  it("skips HTML webpages, blob:, and data: URLs in default catch-all mode", () => {
+  it("skips HTML webpages and unsupported schemes while intercepting non-HTML blob: and data: attachments", () => {
     const config = normalizeConfig(DEFAULT_CONFIG);
 
     expect(
@@ -69,6 +71,19 @@ describe("Browser extension interception filter", () => {
       ),
     ).toBe(false);
 
+    // Facebook Messenger E2EE chat video/document blob downloads ARE intercepted.
+    expect(
+      shouldInterceptDownload(
+        {
+          url: "blob:https://www.facebook.com/c9253f1b-7343-4de0-a397-9efe16137c56",
+          filename: "c9253f1b-7343-4de0-a397-9efe16137c56.mp4",
+          mime: "video/mp4",
+          fileSize: 1_484_376,
+        },
+        config,
+      ),
+    ).toBe(true);
+
     expect(
       shouldInterceptDownload(
         {
@@ -79,7 +94,7 @@ describe("Browser extension interception filter", () => {
         },
         config,
       ),
-    ).toBe(false);
+    ).toBe(true);
 
     expect(
       shouldInterceptDownload(
@@ -91,7 +106,53 @@ describe("Browser extension interception filter", () => {
         },
         config,
       ),
+    ).toBe(true);
+
+    // HTML blob exports and excluded blob origins remain skipped.
+    expect(
+      shouldInterceptDownload(
+        {
+          url: "blob:https://github.com/e18b7fb5-c488-4264-9222-5891d26d92ed",
+          filename: "dashboard.html",
+          mime: "text/html",
+          fileSize: 12_074,
+        },
+        config,
+      ),
     ).toBe(false);
+
+    expect(
+      shouldInterceptDownload(
+        {
+          url: "blob:https://internal.corp/550e8400-e29b-41d4-a716-446655440000",
+          filename: "report.pdf",
+          mime: "application/pdf",
+          fileSize: 10_000,
+        },
+        normalizeConfig({ ...DEFAULT_CONFIG, excludedDomains: ["internal.corp"] }),
+      ),
+    ).toBe(false);
+
+    expect(
+      shouldInterceptDownload(
+        {
+          url: "file:///C:/Users/demo/archive.zip",
+          filename: "archive.zip",
+          mime: "application/zip",
+          fileSize: 1000,
+        },
+        config,
+      ),
+    ).toBe(false);
+
+    expect(
+      isBlobOrDataUrl("blob:https://www.facebook.com/c9253f1b-7343-4de0-a397-9efe16137c56"),
+    ).toBe(true);
+    expect(isBlobOrDataUrl("data:application/pdf;base64,JVBERi0=")).toBe(true);
+    expect(isBlobOrDataUrl("blob:null/123")).toBe(false);
+    expect(
+      extractBlobOrigin("blob:https://www.facebook.com/c9253f1b-7343-4de0-a397-9efe16137c56"),
+    ).toBe("https://www.facebook.com");
   });
 
   it("honors enabled flag, minSizeKb, optional extensions allow-list, and excludedDomains", () => {
