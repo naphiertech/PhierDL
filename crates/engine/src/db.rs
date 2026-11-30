@@ -1380,6 +1380,7 @@ fn row_to_queue(row: &Row<'_>) -> rusqlite::Result<QueueRecord> {
         schedule_stop_time: row.get(5)?,
         schedule_days_mask: u8::try_from(schedule_days_mask).unwrap_or(0) & 0b0111_1111,
         is_default: is_default != 0,
+        is_paused: false,
         created_at: row.get(8)?,
     })
 }

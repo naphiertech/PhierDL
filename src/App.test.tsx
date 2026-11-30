@@ -1922,4 +1922,54 @@ describe("PhierDL App", () => {
     const main = screen.getByRole("main");
     expect(await within(main).findByText("messenger-clip.mp4")).toBeInTheDocument();
   });
+
+  it("shows paused queue badge, Queue paused row state, and one-click Resume queue banner when a paused queue holds queued downloads", async () => {
+    const user = userEvent.setup();
+    mocks.listQueues.mockResolvedValue([
+      { ...DEFAULT_QUEUES[0]!, isPaused: true },
+    ]);
+    mocks.listDownloads.mockResolvedValue([
+      makeRecord({
+        id: "dl-stuck-1",
+        filename: "PROFESSIONAL HEISTS in GTA 6.mp4",
+        url: "https://www.youtube.com/watch?v=Pn-yZOVXRKI",
+        status: "queued",
+        queueId: "default",
+        kind: "media",
+        totalBytes: null,
+        downloadedBytes: 0,
+      }),
+    ]);
+
+    render(<App />);
+    const banner = await screen.findByRole("status", {
+      name: /default queue paused/i,
+    });
+    expect(banner).toHaveTextContent(/default queue is paused/i);
+    expect(banner).toHaveTextContent(/1 download waiting/i);
+    expect(screen.getByText("Queue paused")).toBeInTheDocument();
+
+    const sidebar = screen.getByRole("navigation", {
+      name: /download navigation/i,
+    });
+    expect(within(sidebar).getByText("Paused")).toBeInTheDocument();
+
+    await user.click(
+      within(banner).getByRole("button", { name: /resume queue/i }),
+    );
+    expect(mocks.startQueue).toHaveBeenCalledWith("default");
+
+    act(() => {
+      mocks.emit?.({
+        type: "queue_updated",
+        queue: { ...DEFAULT_QUEUES[0]!, isPaused: false },
+      });
+    });
+    expect(
+      screen.queryByRole("status", { name: /default queue paused/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("main")).getByText("Queued"),
+    ).toBeInTheDocument();
+  });
 });

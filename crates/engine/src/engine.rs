@@ -470,7 +470,12 @@ impl DownloadEngine {
     }
 
     pub async fn list_queues(&self) -> Result<Vec<QueueRecord>, EngineError> {
-        self.inner.db.list_queues().await
+        let mut queues = self.inner.db.list_queues().await?;
+        let guard = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+        for q in &mut queues {
+            q.is_paused = guard.get(&q.id).is_some_and(|rt| rt.manual_paused);
+        }
+        Ok(queues)
     }
 
     pub async fn create_queue(&self, req: CreateQueueRequest) -> Result<QueueRecord, EngineError> {
@@ -496,6 +501,7 @@ impl DownloadEngine {
             schedule_stop_time: req.schedule_stop_time.map(|s| s.trim().to_string()),
             schedule_days_mask: req.schedule_days_mask & 0b0111_1111,
             is_default: false,
+            is_paused: false,
             created_at: Utc::now().to_rfc3339(),
         };
 
@@ -574,6 +580,7 @@ impl DownloadEngine {
                 .or_insert_with(|| QueueRuntime::new(queue.max_concurrent));
             rt.resize(queue.max_concurrent);
             rt.last_window_open = Some(open_now);
+            queue.is_paused = rt.manual_paused;
         }
 
         let _ = self.inner.events.send(EngineEvent::QueueUpdated {
@@ -718,7 +725,7 @@ impl DownloadEngine {
 
     /// Manually starts a queue (overriding any closed schedule window until the next boundary).
     pub async fn start_queue(&self, queue_id: &str) -> Result<(), EngineError> {
-        let queue = self.inner.db.get_queue(queue_id.to_string()).await?;
+        let mut queue = self.inner.db.get_queue(queue_id.to_string()).await?;
         let open_now = is_within_schedule(&queue, self.inner.clock.now_local());
         {
             let mut guard = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
@@ -730,6 +737,8 @@ impl DownloadEngine {
             rt.last_window_open = Some(open_now);
             rt.paused_by_schedule.clear();
         }
+        queue.is_paused = false;
+        let _ = self.inner.events.send(EngineEvent::QueueUpdated { queue });
 
         let items = self
             .inner
@@ -754,7 +763,7 @@ impl DownloadEngine {
 
     /// Manually pauses all active transfers in a queue and halts further dispatches until started.
     pub async fn pause_queue(&self, queue_id: &str) -> Result<(), EngineError> {
-        let queue = self.inner.db.get_queue(queue_id.to_string()).await?;
+        let mut queue = self.inner.db.get_queue(queue_id.to_string()).await?;
         let open_now = is_within_schedule(&queue, self.inner.clock.now_local());
         {
             let mut guard = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
@@ -765,6 +774,8 @@ impl DownloadEngine {
             rt.manual_override_open = false;
             rt.last_window_open = Some(open_now);
         }
+        queue.is_paused = true;
+        let _ = self.inner.events.send(EngineEvent::QueueUpdated { queue });
         pause_active_in_queue(&self.inner, queue_id, false).await;
         Ok(())
     }
@@ -1272,6 +1283,7 @@ impl DownloadEngine {
                 },
             );
 
+        clear_queue_manual_pause(&self.inner, &record.queue_id).await;
         dispatch_queue(&self.inner, &record.queue_id).await;
         Ok(record)
     }
@@ -1428,6 +1440,7 @@ impl DownloadEngine {
                 },
             );
 
+        clear_queue_manual_pause(&self.inner, &record.queue_id).await;
         dispatch_queue(&self.inner, &record.queue_id).await;
         Ok(record)
     }
@@ -1483,6 +1496,7 @@ impl DownloadEngine {
                 },
             );
 
+        clear_queue_manual_pause(&self.inner, &record.queue_id).await;
         dispatch_queue(&self.inner, &record.queue_id).await;
         Ok(record)
     }
@@ -1518,11 +1532,18 @@ impl DownloadEngine {
     }
 
     pub async fn resume_all(&self) -> Result<(), EngineError> {
+        let queues = self.inner.db.list_queues().await?;
+        for queue in &queues {
+            clear_queue_manual_pause(&self.inner, &queue.id).await;
+        }
         let downloads = self.inner.db.list_downloads().await?;
         for dl in downloads {
             if dl.status == DownloadStatus::Paused {
                 let _ = self.resume_download(&dl.id).await;
             }
+        }
+        for queue in &queues {
+            dispatch_queue(&self.inner, &queue.id).await;
         }
         Ok(())
     }
@@ -1718,6 +1739,11 @@ async fn evaluate_schedules_inner(inner: &Arc<EngineInner>) -> Result<(), Engine
 
         match transition {
             Some(true) => {
+                let mut updated_queue = queue.clone();
+                updated_queue.is_paused = false;
+                let _ = inner.events.send(EngineEvent::QueueUpdated {
+                    queue: updated_queue,
+                });
                 for dl_id in to_resume {
                     if let Ok(mut rec) = inner.db.get_download(dl_id).await
                         && rec.status == DownloadStatus::Paused
@@ -1746,6 +1772,23 @@ async fn evaluate_schedules_inner(inner: &Arc<EngineInner>) -> Result<(), Engine
     }
 
     Ok(())
+}
+
+/// Clears `manual_paused` on a queue when an explicit user action (Resume All / Resume / Restart /
+/// Refresh) requests transfer execution, emitting `QueueUpdated` so the UI clears its paused badge.
+async fn clear_queue_manual_pause(inner: &EngineInner, queue_id: &str) {
+    let was_paused = {
+        let mut guard = inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get_mut(queue_id).is_some_and(|rt| {
+            let prev = rt.manual_paused;
+            rt.manual_paused = false;
+            prev
+        })
+    };
+    if was_paused && let Ok(mut queue) = inner.db.get_queue(queue_id.to_string()).await {
+        queue.is_paused = false;
+        let _ = inner.events.send(EngineEvent::QueueUpdated { queue });
+    }
 }
 
 /// Promotes highest-priority `Queued` items in `queue_id` up to its `max_concurrent` Semaphore cap.

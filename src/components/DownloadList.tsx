@@ -31,6 +31,7 @@ interface DownloadListProps {
   highlightedId?: string | null;
   highlightSeq?: number;
   focusSelectedSeq?: number;
+  pausedQueueIds?: ReadonlySet<string>;
   canReorderQueue: boolean;
   onSelect: (id: string) => void;
   onToggleCheck: (id: string, shiftKey: boolean) => void;
@@ -76,6 +77,7 @@ export function DownloadList({
   highlightedId = null,
   highlightSeq = 0,
   focusSelectedSeq = 0,
+  pausedQueueIds,
   canReorderQueue,
   onSelect,
   onToggleCheck,
@@ -297,7 +299,10 @@ export function DownloadList({
                             : "text-[var(--color-body)]"
                       }`}
                     >
-                      {STATUS_LABELS[item.status]}
+                      {item.status === "queued" &&
+                      pausedQueueIds?.has(item.queueId)
+                        ? "Queue paused"
+                        : STATUS_LABELS[item.status]}
                     </span>
                   </div>
 

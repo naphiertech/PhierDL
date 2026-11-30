@@ -141,6 +141,7 @@ export interface QueueRecord {
   scheduleStopTime: string | null;
   scheduleDaysMask: number;
   isDefault: boolean;
+  isPaused?: boolean;
   createdAt: string;
 }
 

@@ -786,3 +786,109 @@ async fn history_filtering_missing_file_detection_remove_and_settings_persistenc
     assert_eq!(persisted.accent_color, "#0070f3");
     assert!(persisted.auto_resume_on_startup);
 }
+
+#[tokio::test]
+async fn paused_default_queue_recovers_via_resume_all_restart_and_resume() {
+    let app = Router::new().route("/file.bin", get(|| async { vec![0xABu8; 4096] }));
+    let base_url = start_server(app).await;
+    let temp = TempDir::new().unwrap();
+    let engine = DownloadEngine::open(EngineConfig {
+        db_path: temp.path().join("phierdl.db"),
+        default_download_dir: temp.path().join("downloads"),
+    })
+    .await
+    .unwrap();
+
+    // Pause the Default queue (simulates clicking Pause queue Default in sidebar).
+    engine.pause_queue("default").await.unwrap();
+    let queues_paused = engine.list_queues().await.unwrap();
+    assert!(
+        queues_paused
+            .iter()
+            .find(|q| q.id == "default")
+            .unwrap()
+            .is_paused,
+        "list_queues must report is_paused = true after pause_queue"
+    );
+
+    // Adding a download into the paused queue leaves it Queued.
+    let mut events = engine.subscribe();
+    let dl1 = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/file.bin"),
+            filename: Some("first.bin".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        engine.get_download(&dl1.id).await.unwrap().status,
+        DownloadStatus::Queued
+    );
+
+    // 1. Clicking Resume All must unpause the queue and start the queued item.
+    engine.resume_all().await.unwrap();
+    let queues_resumed = engine.list_queues().await.unwrap();
+    assert!(
+        !queues_resumed
+            .iter()
+            .find(|q| q.id == "default")
+            .unwrap()
+            .is_paused,
+        "resume_all must clear is_paused on manually paused queues"
+    );
+    let done1 = tokio::time::timeout(
+        Duration::from_secs(3),
+        wait_for_status(&mut events, &dl1.id, &[DownloadStatus::Completed, DownloadStatus::Failed]),
+    )
+    .await
+    .expect("resume_all must unpause Default queue and dispatch queued download");
+    assert!(matches!(done1, EngineEvent::Completed { .. }));
+
+    // 2. Clicking Restart on a queued download in a manually paused queue must unpause and run it.
+    engine.pause_queue("default").await.unwrap();
+    let dl2 = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/file.bin"),
+            filename: Some("second.bin".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        engine.get_download(&dl2.id).await.unwrap().status,
+        DownloadStatus::Queued
+    );
+    engine.restart_download(&dl2.id).await.unwrap();
+    let done2 = tokio::time::timeout(
+        Duration::from_secs(3),
+        wait_for_status(&mut events, &dl2.id, &[DownloadStatus::Completed, DownloadStatus::Failed]),
+    )
+    .await
+    .expect("restart_download must unpause manually paused queue and start item");
+    assert!(matches!(done2, EngineEvent::Completed { .. }));
+
+    // 3. Clicking Resume on a paused download in a manually paused queue must unpause and run it.
+    engine.pause_queue("default").await.unwrap();
+    let dl3 = engine
+        .add_download(AddDownloadRequest {
+            url: format!("{base_url}/file.bin"),
+            filename: Some("third.bin".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    engine.pause_download(&dl3.id).await.unwrap();
+    engine.resume_download(&dl3.id).await.unwrap();
+    let done3 = tokio::time::timeout(
+        Duration::from_secs(3),
+        wait_for_status(&mut events, &dl3.id, &[DownloadStatus::Completed, DownloadStatus::Failed]),
+    )
+    .await
+    .expect("resume_download must unpause manually paused queue and start item");
+    assert!(matches!(done3, EngineEvent::Completed { .. }));
+
+    engine.shutdown().await;
+}

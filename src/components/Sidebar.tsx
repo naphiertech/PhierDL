@@ -270,6 +270,11 @@ export function Sidebar({
                       {!collapsed ? (
                         <span className="truncate">{queue.name}</span>
                       ) : null}
+                      {!collapsed && queue.isPaused ? (
+                        <span className="font-mono-tabular shrink-0 rounded-[4px] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-1 py-0.5 text-[10px] font-medium uppercase leading-none text-[var(--color-mute)]">
+                          Paused
+                        </span>
+                      ) : null}
                     </span>
                     {!collapsed ? (
                       <span className="font-mono-tabular ml-2 shrink-0 text-[12px] text-[var(--color-mute)]">
@@ -282,9 +287,17 @@ export function Sidebar({
                       <button
                         type="button"
                         aria-label={`Start queue ${queue.name}`}
-                        title={`Start queue ${queue.name}`}
+                        title={
+                          queue.isPaused
+                            ? `Resume paused queue ${queue.name}`
+                            : `Start queue ${queue.name}`
+                        }
                         onClick={() => void onStartQueue(queue.id)}
-                        className="phier-press flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mute)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+                        className={`phier-press flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] hover:bg-[var(--color-inset)] ${
+                          queue.isPaused
+                            ? "text-[var(--color-accent)]"
+                            : "text-[var(--color-mute)] hover:text-[var(--color-ink)]"
+                        }`}
                       >
                         <Play size={16} strokeWidth={1.5} />
                       </button>

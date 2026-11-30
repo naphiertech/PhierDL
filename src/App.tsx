@@ -6,7 +6,7 @@ import {
   useState,
   type DragEvent,
 } from "react";
-import { ArrowDownToLine, Clipboard, Plus, X } from "lucide-react";
+import { ArrowDownToLine, Clipboard, Pause, Play, Plus, X } from "lucide-react";
 
 import { AddDownloadDialog } from "./components/AddDownloadDialog";
 import { DownloadList } from "./components/DownloadList";
@@ -855,6 +855,35 @@ export default function App() {
     [activeNav, queues],
   );
 
+  const pausedQueueIds = useMemo(
+    () => new Set(queues.filter((q) => q.isPaused).map((q) => q.id)),
+    [queues],
+  );
+
+  const pausedQueueBanners = useMemo(() => {
+    const queuedCountByQueue = new Map<string, number>();
+    for (const d of downloads) {
+      if (d.status === "queued") {
+        queuedCountByQueue.set(
+          d.queueId,
+          (queuedCountByQueue.get(d.queueId) ?? 0) + 1,
+        );
+      }
+    }
+    return queues
+      .filter((q) => {
+        if (!q.isPaused) return false;
+        if (activeNav.kind === "queue") {
+          return q.id === activeNav.queueId;
+        }
+        return (queuedCountByQueue.get(q.id) ?? 0) > 0;
+      })
+      .map((q) => ({
+        queue: q,
+        waitingCount: queuedCountByQueue.get(q.id) ?? 0,
+      }));
+  }, [queues, downloads, activeNav]);
+
   const viewTitle = useMemo(() => {
     if (activeNav.kind === "settings") return "Settings";
     if (activeNav.kind === "queue") {
@@ -1633,6 +1662,38 @@ export default function App() {
             />
           ) : (
             <>
+              {pausedQueueBanners.map(({ queue, waitingCount }) => (
+                <div
+                  key={queue.id}
+                  role="status"
+                  aria-label={`${queue.name} queue paused`}
+                  className="phier-banner-enter flex items-center justify-between gap-4 border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2"
+                >
+                  <div className="flex min-w-0 items-center gap-2 text-[12px]">
+                    <Pause
+                      size={15}
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                      className="shrink-0 text-[var(--color-mute)]"
+                    />
+                    <span className="truncate text-[var(--color-ink)]">
+                      <span className="font-medium">{queue.name}</span> queue is
+                      paused
+                      {waitingCount > 0
+                        ? ` — ${waitingCount} ${waitingCount === 1 ? "download" : "downloads"} waiting`
+                        : ""}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void startQueue(queue.id)}
+                    className="phier-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2.5 text-[12px] font-medium text-[var(--color-on-primary)] hover:opacity-90"
+                  >
+                    <Play size={14} strokeWidth={1.5} />
+                    <span>Resume queue</span>
+                  </button>
+                </div>
+              ))}
               {actionError ? (
                 <div
                   role="alert"
@@ -1655,6 +1716,7 @@ export default function App() {
                 highlightedId={highlightedId}
                 highlightSeq={highlightSeq}
                 focusSelectedSeq={focusSelectedSeq}
+                pausedQueueIds={pausedQueueIds}
                 canReorderQueue={
                   activeNav.kind === "queue" && sortKey === "default"
                 }

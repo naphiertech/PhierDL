@@ -358,6 +358,9 @@ pub struct QueueRecord {
     /// Bitmask: bit 0 = Monday .. bit 6 = Sunday. 0 means every day.
     pub schedule_days_mask: u8,
     pub is_default: bool,
+    /// Runtime manual-pause state (true when paused via `pause_queue`, cleared on `start_queue` / `resume_all`).
+    #[serde(default)]
+    pub is_paused: bool,
     pub created_at: String,
 }
 
