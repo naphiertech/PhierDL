@@ -57,6 +57,9 @@ pub enum EngineError {
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),
 
+    #[error("connection interrupted: {0}")]
+    StreamInterrupted(String),
+
     #[error("filesystem error: {0}")]
     Io(#[from] std::io::Error),
 

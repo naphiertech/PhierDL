@@ -1358,7 +1358,9 @@ impl DownloadEngine {
         Ok(())
     }
 
-    /// Retries a failed download (resuming if a valid `.phierdl.part` exists, otherwise starting fresh).
+    /// Retries a failed download (resuming if a valid `.phierdl.part` exists, otherwise starting fresh
+    /// when no bytes were previously saved). Refuses to silently wipe multi-byte progress if the
+    /// `.phierdl.part` file is missing on disk so the user can explicitly choose Restart.
     pub async fn retry_download(&self, id: &str) -> Result<DownloadRecord, EngineError> {
         let record = self.inner.db.get_download(id.to_string()).await?;
         if record.status != DownloadStatus::Failed {
@@ -1367,14 +1369,19 @@ impl DownloadEngine {
                 to: DownloadStatus::Queued,
             });
         }
-        let has_part = match record.temp_path.as_deref() {
-            Some(p) => {
-                tokio::fs::try_exists(p).await.unwrap_or(false) && record.downloaded_bytes > 0
-            }
+        let part_exists = match record.temp_path.as_deref() {
+            Some(p) => tokio::fs::try_exists(p).await.unwrap_or(false),
             None => false,
         };
-        if has_part {
-            self.resume_download(id).await
+        if record.downloaded_bytes > 0 {
+            if part_exists {
+                self.resume_download(id).await
+            } else {
+                let missing_path = record.temp_path.as_deref().unwrap_or(&record.filename);
+                Err(EngineError::FileMissing(format!(
+                    "partial file missing on disk ({missing_path}); use Restart to re-download from 0%"
+                )))
+            }
         } else {
             self.restart_download(id).await
         }
@@ -2160,6 +2167,12 @@ async fn execute_download(
         Some(p) => tokio::fs::try_exists(p).await.unwrap_or(false),
         None => false,
     };
+    if launch.resume && record.downloaded_bytes > 0 && !part_exists {
+        let missing_path = record.temp_path.as_deref().unwrap_or(&record.filename);
+        return Err(EngineError::FileMissing(format!(
+            "partial file missing on disk ({missing_path}); use Restart to re-download from 0%"
+        )));
+    }
     let can_resume_part =
         launch.resume && part_exists && (record.downloaded_bytes > 0 || !record.segments.is_empty());
 

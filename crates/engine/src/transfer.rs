@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, RANGE};
+use reqwest::header::{CONTENT_RANGE, HeaderMap, RANGE};
 use reqwest::{Client, Response};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
@@ -25,6 +25,7 @@ const MIN_STEAL_REMAINING_BYTES: u64 = 1024 * 1024;
 const PROGRESS_TICK: Duration = Duration::from_millis(200);
 const CHECKPOINT_EVERY_TICKS: u32 = 3; // ~600ms
 const SPEED_EMA_ALPHA: f64 = 0.35;
+const MAX_PROGRESS_RECONNECTS: u32 = 128;
 
 /// Reason a transfer stopped before reaching EOF.
 #[derive(Debug)]
@@ -414,10 +415,9 @@ pub async fn run_multi_segment(
     }
 
     if !table.all_completed() {
-        return TransferStop::Failed(EngineError::Io(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "download stopped before all segments completed",
-        )));
+        return TransferStop::Failed(EngineError::StreamInterrupted(
+            "download stopped before all segments completed".to_string(),
+        ));
     }
 
     if let Err(err) = pos_file.sync_data().await {
@@ -435,6 +435,7 @@ enum WorkerOutcome {
 
 async fn run_segment_worker(worker_id: usize, shared: Arc<WorkerShared>) -> WorkerOutcome {
     let mut attempt: u32 = 0;
+    let mut progress_reconnects: u32 = 0;
 
     loop {
         if shared.cancel.is_cancelled() {
@@ -491,9 +492,14 @@ async fn run_segment_worker(worker_id: usize, shared: Arc<WorkerShared>) -> Work
                 shared.active_workers.fetch_sub(1, Ordering::Relaxed);
                 return WorkerOutcome::LinkExpired { status, url };
             }
-            SegmentResult::Retryable(err) => {
+            SegmentResult::Retryable { err, made_progress } => {
                 shared.table.set_status(index_num, SegmentStatus::Pending);
-                attempt += 1;
+                if made_progress && progress_reconnects < MAX_PROGRESS_RECONNECTS {
+                    progress_reconnects += 1;
+                    attempt = 1;
+                } else {
+                    attempt += 1;
+                }
                 shared.retry_counter.fetch_add(1, Ordering::Relaxed);
                 if attempt > shared.max_retries {
                     shared.table.set_status(index_num, SegmentStatus::Failed);
@@ -521,7 +527,7 @@ enum SegmentResult {
     Cancelled,
     RateLimited { status: u16 },
     LinkExpired { status: u16, url: String },
-    Retryable(EngineError),
+    Retryable { err: EngineError, made_progress: bool },
     Fatal(EngineError),
 }
 
@@ -547,7 +553,10 @@ async fn download_single_segment(shared: &WorkerShared, index_num: u32) -> Segme
         () = shared.cancel.cancelled() => return SegmentResult::Cancelled,
         res = req_fut => match res {
             Ok(r) => r,
-            Err(e) => return SegmentResult::Retryable(EngineError::Network(e)),
+            Err(e) => return SegmentResult::Retryable {
+                err: EngineError::Network(e),
+                made_progress: false,
+            },
         }
     };
 
@@ -562,10 +571,13 @@ async fn download_single_segment(shared: &WorkerShared, index_num: u32) -> Segme
         return SegmentResult::RateLimited { status: code };
     }
     if code >= 500 {
-        return SegmentResult::Retryable(EngineError::HttpStatus {
-            status: code,
-            url: resp.url().to_string(),
-        });
+        return SegmentResult::Retryable {
+            err: EngineError::HttpStatus {
+                status: code,
+                url: resp.url().to_string(),
+            },
+            made_progress: false,
+        };
     }
     if code != 206 && !(code == 200 && start == 0) {
         return SegmentResult::Fatal(EngineError::HttpStatus {
@@ -576,6 +588,7 @@ async fn download_single_segment(shared: &WorkerShared, index_num: u32) -> Segme
 
     let mut stream = resp.bytes_stream();
     let mut speed = SpeedTracker::new(Duration::from_millis(120));
+    let mut bytes_written: u64 = 0;
 
     loop {
         let Some((cur, cur_end)) = shared.table.bounds(index_num) else {
@@ -600,15 +613,22 @@ async fn download_single_segment(shared: &WorkerShared, index_num: u32) -> Segme
                 shared.table.set_status(index_num, SegmentStatus::Completed);
                 return SegmentResult::Completed;
             }
-            return SegmentResult::Retryable(EngineError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                format!("segment {index_num} stream ended early at byte {after_cur}/{after_end}"),
-            )));
+            return SegmentResult::Retryable {
+                err: EngineError::StreamInterrupted(format!(
+                    "segment {index_num} stream ended early at byte {after_cur}/{after_end}"
+                )),
+                made_progress: bytes_written > 0,
+            };
         };
 
         let chunk = match chunk_res {
             Ok(c) => c,
-            Err(e) => return SegmentResult::Retryable(EngineError::Network(e)),
+            Err(e) => {
+                return SegmentResult::Retryable {
+                    err: EngineError::Network(e),
+                    made_progress: bytes_written > 0,
+                };
+            }
         };
 
         // Re-check bounds right before write in case a peer worker just stole our upper tail.
@@ -641,6 +661,7 @@ async fn download_single_segment(shared: &WorkerShared, index_num: u32) -> Segme
             return SegmentResult::Fatal(err);
         }
 
+        bytes_written = bytes_written.saturating_add(len as u64);
         let bps = speed.record(len as u64).unwrap_or_else(|| speed.current_bps());
         if shared.table.advance(index_num, len as u64, bps) {
             return SegmentResult::Completed;
@@ -648,8 +669,46 @@ async fn download_single_segment(shared: &WorkerShared, index_num: u32) -> Segme
     }
 }
 
-/// Runs a single-stream transfer (when Range is unavailable, size is unknown, or file < 2 MiB)
-/// with live rate-limiting, cancellation, retry backoff, and optional Range resume for small Range-capable files.
+fn content_range_matches_offset(headers: &HeaderMap, expected_start: u64) -> bool {
+    let Some(raw) = headers.get(CONTENT_RANGE).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("bytes ")
+        .or_else(|| trimmed.strip_prefix("BYTES "))
+    else {
+        return false;
+    };
+    let Some((start_str, _)) = rest.split_once('-') else {
+        return false;
+    };
+    start_str.trim().parse::<u64>() == Ok(expected_start)
+}
+
+async fn flush_and_checkpoint_single(
+    ctx: &TransferContext,
+    file: &mut File,
+    record: &mut DownloadRecord,
+    downloaded: u64,
+    status: SegmentStatus,
+) {
+    let _ = file.flush().await;
+    if downloaded > 0 {
+        let _ = file.sync_data().await;
+    }
+    record.downloaded_bytes = downloaded;
+    let segs = single_segment_snapshot(downloaded, record.total_bytes, status, 0);
+    record.segments = segs.clone();
+    let _ = ctx
+        .db
+        .checkpoint_progress(record.id.clone(), downloaded, segs)
+        .await;
+}
+
+/// Runs a single-stream transfer (when `max_connections == 1`, Range is unavailable, size is unknown,
+/// or file < 2 MiB) with live rate-limiting, cancellation, progress-aware retry backoff, disk-clamped
+/// Range resume, strict 206 verification, and periodic checkpointing.
 pub async fn run_single_stream(
     ctx: &TransferContext,
     url: &str,
@@ -658,40 +717,70 @@ pub async fn run_single_stream(
     resume: bool,
     record: &mut DownloadRecord,
 ) -> TransferStop {
+    use tokio::io::AsyncSeekExt;
+
     let mut attempt: u32 = 0;
+    let mut progress_reconnects: u32 = 0;
     let mut initial_resp = open_get_response;
 
-    let mut downloaded = if resume && record.accepts_ranges && record.downloaded_bytes > 0 {
-        record.downloaded_bytes
-    } else {
-        0
-    };
-
-    let mut file = match if downloaded > 0 {
-        tokio::fs::OpenOptions::new()
-            .create(true)
+    let (mut file, mut downloaded) = if resume && record.downloaded_bytes > 0 {
+        let f = match tokio::fs::OpenOptions::new()
+            .read(true)
             .write(true)
-            .truncate(false)
             .open(temp_path)
             .await
+        {
+            Ok(f) => f,
+            Err(e) => return TransferStop::Failed(EngineError::Io(e)),
+        };
+        let disk_len = match f.metadata().await {
+            Ok(m) => m.len(),
+            Err(e) => return TransferStop::Failed(EngineError::Io(e)),
+        };
+        let clamped = record.downloaded_bytes.min(disk_len);
+        if disk_len > clamped
+            && let Err(e) = f.set_len(clamped).await
+        {
+            return TransferStop::Failed(EngineError::Io(e));
+        }
+        (f, clamped)
     } else {
-        File::create(temp_path).await
-    } {
-        Ok(f) => f,
-        Err(e) => return TransferStop::Failed(EngineError::Io(e)),
+        let f = match File::create(temp_path).await {
+            Ok(f) => f,
+            Err(e) => return TransferStop::Failed(EngineError::Io(e)),
+        };
+        (f, 0_u64)
     };
 
     if downloaded > 0 {
-        use tokio::io::AsyncSeekExt;
         if let Err(e) = file.seek(std::io::SeekFrom::Start(downloaded)).await {
             return TransferStop::Failed(EngineError::Io(e));
+        }
+        if record.total_bytes == Some(downloaded) {
+            if let Err(e) = file.sync_data().await {
+                return TransferStop::Failed(EngineError::Io(e));
+            }
+            drop(file);
+            record.downloaded_bytes = downloaded;
+            let segs = single_segment_snapshot(
+                downloaded,
+                record.total_bytes,
+                SegmentStatus::Completed,
+                0,
+            );
+            record.segments = segs.clone();
+            let _ = ctx
+                .db
+                .checkpoint_progress(record.id.clone(), downloaded, segs)
+                .await;
+            return TransferStop::Completed;
         }
     }
 
     loop {
         if ctx.cancel.is_cancelled() {
-            let _ = file.flush().await;
-            record.downloaded_bytes = downloaded;
+            flush_and_checkpoint_single(ctx, &mut file, record, downloaded, SegmentStatus::Paused)
+                .await;
             return TransferStop::Cancelled;
         }
 
@@ -700,16 +789,33 @@ pub async fn run_single_stream(
             _ => {
                 let header_map = match build_header_map(&record.headers) {
                     Ok(h) => h,
-                    Err(err) => return TransferStop::Failed(err),
+                    Err(err) => {
+                        flush_and_checkpoint_single(
+                            ctx,
+                            &mut file,
+                            record,
+                            downloaded,
+                            SegmentStatus::Failed,
+                        )
+                        .await;
+                        return TransferStop::Failed(err);
+                    }
                 };
                 let mut req = ctx.client.get(url).headers(header_map);
-                if downloaded > 0 && record.accepts_ranges {
+                if downloaded > 0 {
                     req = req.header(RANGE, format!("bytes={downloaded}-"));
                 }
                 let sent = tokio::select! {
                     biased;
                     () = ctx.cancel.cancelled() => {
-                        record.downloaded_bytes = downloaded;
+                        flush_and_checkpoint_single(
+                            ctx,
+                            &mut file,
+                            record,
+                            downloaded,
+                            SegmentStatus::Paused,
+                        )
+                        .await;
                         return TransferStop::Cancelled;
                     }
                     res = req.send() => res,
@@ -720,10 +826,25 @@ pub async fn run_single_stream(
                         attempt += 1;
                         record.retry_count = record.retry_count.saturating_add(1);
                         if attempt > ctx.max_retries {
+                            flush_and_checkpoint_single(
+                                ctx,
+                                &mut file,
+                                record,
+                                downloaded,
+                                SegmentStatus::Failed,
+                            )
+                            .await;
                             return TransferStop::Failed(EngineError::Network(e));
                         }
                         if !sleep_backoff(attempt, 0, &ctx.cancel).await {
-                            record.downloaded_bytes = downloaded;
+                            flush_and_checkpoint_single(
+                                ctx,
+                                &mut file,
+                                record,
+                                downloaded,
+                                SegmentStatus::Paused,
+                            )
+                            .await;
                             return TransferStop::Cancelled;
                         }
                         continue;
@@ -734,35 +855,112 @@ pub async fn run_single_stream(
 
         let code = response.status().as_u16();
         if matches!(code, 401 | 403 | 410) {
-            record.downloaded_bytes = downloaded;
+            flush_and_checkpoint_single(ctx, &mut file, record, downloaded, SegmentStatus::Paused)
+                .await;
             return TransferStop::LinkExpired {
                 status: code,
                 url: response.url().to_string(),
             };
         }
+        if code == 416 && downloaded > 0 {
+            if record.total_bytes == Some(downloaded) {
+                if let Err(e) = file.flush().await {
+                    return TransferStop::Failed(EngineError::Io(e));
+                }
+                if let Err(e) = file.sync_data().await {
+                    return TransferStop::Failed(EngineError::Io(e));
+                }
+                drop(file);
+                record.downloaded_bytes = downloaded;
+                let segs = single_segment_snapshot(
+                    downloaded,
+                    record.total_bytes,
+                    SegmentStatus::Completed,
+                    0,
+                );
+                record.segments = segs.clone();
+                let _ = ctx
+                    .db
+                    .checkpoint_progress(record.id.clone(), downloaded, segs)
+                    .await;
+                return TransferStop::Completed;
+            }
+            flush_and_checkpoint_single(ctx, &mut file, record, downloaded, SegmentStatus::Failed)
+                .await;
+            return TransferStop::Failed(EngineError::RemoteFileChanged {
+                reason: format!("server rejected Range bytes={downloaded}- with HTTP 416"),
+            });
+        }
         if code >= 500 || code == 429 {
             attempt += 1;
             record.retry_count = record.retry_count.saturating_add(1);
             if attempt > ctx.max_retries {
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Failed,
+                )
+                .await;
                 return TransferStop::Failed(EngineError::HttpStatus {
                     status: code,
                     url: response.url().to_string(),
                 });
             }
             if !sleep_backoff(attempt, 0, &ctx.cancel).await {
-                record.downloaded_bytes = downloaded;
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Paused,
+                )
+                .await;
                 return TransferStop::Cancelled;
             }
             continue;
         }
         if !response.status().is_success() {
+            flush_and_checkpoint_single(ctx, &mut file, record, downloaded, SegmentStatus::Failed)
+                .await;
             return TransferStop::Failed(EngineError::HttpStatus {
                 status: code,
                 url: response.url().to_string(),
             });
         }
 
-        if record.total_bytes.is_none() && downloaded == 0 {
+        if downloaded > 0 {
+            if code != 206 {
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Failed,
+                )
+                .await;
+                return TransferStop::Failed(EngineError::RemoteFileChanged {
+                    reason: format!(
+                        "server returned HTTP {code} instead of 206 Partial Content when resuming at byte {downloaded}"
+                    ),
+                });
+            }
+            if !content_range_matches_offset(response.headers(), downloaded) {
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Failed,
+                )
+                .await;
+                return TransferStop::Failed(EngineError::RemoteFileChanged {
+                    reason: format!("server Content-Range did not start at byte {downloaded}"),
+                });
+            }
+            record.accepts_ranges = true;
+        } else if record.total_bytes.is_none() {
             record.total_bytes = response.content_length();
         }
 
@@ -770,16 +968,20 @@ pub async fn run_single_stream(
         let mut speed = SpeedTracker::new(PROGRESS_TICK);
         let mut last_checkpoint = Instant::now();
         let mut stream_err: Option<EngineError> = None;
+        let mut bytes_this_attempt: u64 = 0;
 
         loop {
             let next_chunk = tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => {
-                    let _ = file.flush().await;
-                    record.downloaded_bytes = downloaded;
-                    let segs = single_segment_snapshot(downloaded, record.total_bytes, SegmentStatus::Paused, 0);
-                    record.segments = segs.clone();
-                    let _ = ctx.db.checkpoint_progress(record.id.clone(), downloaded, segs).await;
+                    flush_and_checkpoint_single(
+                        ctx,
+                        &mut file,
+                        record,
+                        downloaded,
+                        SegmentStatus::Paused,
+                    )
+                    .await;
                     return TransferStop::Cancelled;
                 }
                 item = stream.next() => item,
@@ -800,23 +1002,31 @@ pub async fn run_single_stream(
             if !ctx.global_limiter.acquire(chunk.len(), &ctx.cancel).await
                 || !ctx.download_limiter.acquire(chunk.len(), &ctx.cancel).await
             {
-                let _ = file.flush().await;
-                record.downloaded_bytes = downloaded;
-                let segs =
-                    single_segment_snapshot(downloaded, record.total_bytes, SegmentStatus::Paused, 0);
-                record.segments = segs.clone();
-                let _ = ctx
-                    .db
-                    .checkpoint_progress(record.id.clone(), downloaded, segs)
-                    .await;
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Paused,
+                )
+                .await;
                 return TransferStop::Cancelled;
             }
 
             if let Err(e) = file.write_all(&chunk).await {
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Failed,
+                )
+                .await;
                 return TransferStop::Failed(EngineError::Io(e));
             }
             let len = chunk.len() as u64;
             downloaded = downloaded.saturating_add(len);
+            bytes_this_attempt = bytes_this_attempt.saturating_add(len);
 
             if let Some(speed_bps) = speed.record(len) {
                 let eta_seconds = compute_eta(downloaded, record.total_bytes, speed_bps);
@@ -858,9 +1068,8 @@ pub async fn run_single_stream(
 
         if let Some(err) = stream_err.or_else(|| {
             if truncated {
-                Some(EngineError::Io(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    format!("stream ended early at {downloaded} bytes"),
+                Some(EngineError::StreamInterrupted(format!(
+                    "stream ended early at {downloaded} bytes"
                 )))
             } else {
                 None
@@ -868,12 +1077,40 @@ pub async fn run_single_stream(
         }) {
             let _ = file.flush().await;
             record.downloaded_bytes = downloaded;
-            attempt += 1;
+            if bytes_this_attempt > 0 && progress_reconnects < MAX_PROGRESS_RECONNECTS {
+                progress_reconnects += 1;
+                attempt = 1;
+            } else {
+                attempt += 1;
+            }
             record.retry_count = record.retry_count.saturating_add(1);
             if attempt > ctx.max_retries || (!record.accepts_ranges && downloaded > 0) {
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Failed,
+                )
+                .await;
                 return TransferStop::Failed(err);
             }
+            warn!(
+                download_id = %record.id,
+                attempt,
+                downloaded,
+                error = %err,
+                "reconnecting single-stream download after transient interruption"
+            );
             if !sleep_backoff(attempt, 0, &ctx.cancel).await {
+                flush_and_checkpoint_single(
+                    ctx,
+                    &mut file,
+                    record,
+                    downloaded,
+                    SegmentStatus::Paused,
+                )
+                .await;
                 return TransferStop::Cancelled;
             }
             continue;
