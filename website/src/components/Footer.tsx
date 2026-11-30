@@ -151,6 +151,9 @@ export function Footer({ release }: FooterProps) {
               <a href="#compare" className="hover:text-[var(--color-ink)]">
                 Compare
               </a>
+              <a href="#faq" className="hover:text-[var(--color-ink)]">
+                FAQ
+              </a>
               <a
                 href={SITE_CONFIG.github.repoUrl}
                 target="_blank"

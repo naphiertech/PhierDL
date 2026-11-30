@@ -28,9 +28,10 @@ Deliver a serene, visual-first light monochrome Next.js (App Router) landing pag
      - Scene 2 (`Pair locally`): Copying the Pairing token from PhierDL Settings (`127.0.0.1:47832`), pasting into `Connection & Filters`, and clicking `Save settings` until `Connected · v0.1` illuminates.
      - Scene 3 (`One-click handoff`): Active streaming tab popping the `3` toolbar badge, opening `Detected media` (`HLS` / `MP4` / `SUB`), clicking `Download` → `Sent ✓`, and confirming handoff over `127.0.0.1:47832`.
    - Synced clickable steps on the right (`Load unpacked`, `Pair locally`, `One-click handoff`) plus one-click copy pills (`chrome://extensions`, `about:debugging#/runtime/this-firefox`) and extension source link.
-4. **Minimal 4-Row Free & Open Source Comparison (`ComparisonSection`)**:
+5. **Minimal 4-Row Free & Open Source Comparison (`ComparisonSection`) + Compact 5-Question Collapsible FAQ (`FaqSection`)**:
    - Unboxed, hairline-separated 4-row table comparing PhierDL against Browser and Paid Managers.
-5. **Monochrome Mist Visual CTA Banner & Airy Light Footer (`Footer`)**:
+   - 2-column collapsible FAQ accordion (`Questions, answered.`, collapsed by default) answering real pre-download questions: Windows SmartScreen & building from source, one-click inline `yt-dlp`/`ffmpeg` installation, supported sites vs. non-DRM scope, unpacked MV3 extension / Loopback Bridge safety, and planned macOS/Linux builds.
+6. **Monochrome Mist Visual CTA Banner & Airy Light Footer (`Footer`)**:
    - Rounded fine-art monochrome backdrop banner (`Own your downloads.`) above an unboxed light footer featuring a full-width **"Support the Creator"** row crediting **Naphier (`@naphiertech`)** with `Sponsor on GitHub`, `https://www.naphierawalie.tech/`, and `https://github.com/naphiertech`.
 
 ## User Stories

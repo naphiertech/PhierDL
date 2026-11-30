@@ -1,6 +1,7 @@
 import { CompanionSection } from "@/components/CompanionSection";
 import { ComparisonSection } from "@/components/ComparisonSection";
 import { EngineChapter } from "@/components/EngineChapter";
+import { FaqSection } from "@/components/FaqSection";
 import { Footer } from "@/components/Footer";
 import { Hero } from "@/components/Hero";
 import { Navbar } from "@/components/Navbar";
@@ -21,6 +22,7 @@ export function LandingPageView({ release }: LandingPageViewProps) {
         <EngineChapter />
         <CompanionSection />
         <ComparisonSection />
+        <FaqSection />
       </main>
       <Footer release={release} />
     </div>

@@ -393,4 +393,32 @@ describe("LandingPageView", () => {
     expect(hlsDone?.totalIsEstimate).toBe(false);
     expect(hlsDone?.percent).toBe(100);
   });
+
+  it("renders the 5-item collapsible FAQ accordion collapsed by default and toggles answers on click", async () => {
+    stubBrowserApis(true);
+    const user = userEvent.setup();
+
+    render(<LandingPageView release={TEST_RELEASE} />);
+
+    const faqSection = screen.getByRole("region", {
+      name: /questions, answered\./i,
+    });
+    const triggers = within(faqSection).getAllByRole("button");
+    expect(triggers).toHaveLength(5);
+    for (const btn of triggers) {
+      expect(btn).toHaveAttribute("aria-expanded", "false");
+    }
+
+    const ytDlpQuestion = within(faqSection).getByRole("button", {
+      name: /do i need to install yt-dlp or ffmpeg manually/i,
+    });
+    await user.click(ytDlpQuestion);
+    expect(ytDlpQuestion).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(faqSection).getByText(/Settings → Media tools/i),
+    ).toBeInTheDocument();
+
+    await user.click(ytDlpQuestion);
+    expect(ytDlpQuestion).toHaveAttribute("aria-expanded", "false");
+  });
 });
