@@ -14,6 +14,7 @@ export interface DemoTransfer {
   totalIsEstimate: boolean;
   percent: number;
   speedMbps: number;
+  baseSpeedMbps: number;
   fragmentIndex?: number;
   fragmentCount?: number;
   segmentsLabel: string;
@@ -42,11 +43,12 @@ export const INITIAL_TRANSFERS: DemoTransfer[] = [
     queueName: "Default",
     status: "downloading",
     protocol: "HLS · 1080p",
-    downloadedMb: 16.4,
+    downloadedMb: 56.2,
     totalMb: 166.2,
     totalIsEstimate: true,
     percent: 34,
     speedMbps: 18.6,
+    baseSpeedMbps: 18.6,
     fragmentIndex: 48,
     fragmentCount: 142,
     segmentsLabel: "seg 48/142",
@@ -66,6 +68,7 @@ export const INITIAL_TRANSFERS: DemoTransfer[] = [
     totalIsEstimate: false,
     percent: 62,
     speedMbps: 28.2,
+    baseSpeedMbps: 28.2,
     segmentsLabel: "8 connections",
     savePath: "Downloads\\PhierDL\\Archives",
     detailNote: "Multi-segment HTTP range engine with resumable ETag checks.",
@@ -82,6 +85,7 @@ export const INITIAL_TRANSFERS: DemoTransfer[] = [
     totalIsEstimate: false,
     percent: 0,
     speedMbps: 0,
+    baseSpeedMbps: 22.4,
     segmentsLabel: "Scheduled 01:00",
     savePath: "Downloads\\PhierDL\\Software",
     detailNote: "Queued in Overnight schedule (max 2 concurrent transfers).",
@@ -98,11 +102,107 @@ export const INITIAL_TRANSFERS: DemoTransfer[] = [
     totalIsEstimate: false,
     percent: 100,
     speedMbps: 0,
+    baseSpeedMbps: 0,
     segmentsLabel: "SHA-256 verified",
     savePath: "Downloads\\PhierDL\\Software",
-    detailNote: "Exact disk size verified. Click desktop alert to reveal in folder.",
+    detailNote:
+      "Exact disk size verified. Click desktop alert to reveal in folder.",
   },
 ];
+
+// Deterministic mild network jitter offsets so speed feels organic without Math.random()
+const SPEED_JITTER_OFFSETS = [-1.4, 0.8, 1.9, -0.6, 1.2, -1.1, 0.4, 1.5] as const;
+
+export function advancePreviewTransfers(
+  transfers: DemoTransfer[],
+  tick: number,
+): DemoTransfer[] {
+  let anyChanged = false;
+
+  const next = transfers.map((item, idx) => {
+    if (item.status !== "downloading") {
+      return item;
+    }
+
+    anyChanged = true;
+    const jitter =
+      SPEED_JITTER_OFFSETS[(tick + idx * 3) % SPEED_JITTER_OFFSETS.length];
+    const nextSpeed = Math.max(
+      4.2,
+      Number((item.baseSpeedMbps + jitter).toFixed(1)),
+    );
+
+    // Fragment-driven HLS transfer (mirrors crates/engine/src/media.rs exact fragment math)
+    if (item.fragmentCount && item.fragmentCount > 0) {
+      const currentFrag = item.fragmentIndex ?? 0;
+      const nextFrag = Math.min(item.fragmentCount, currentFrag + 2);
+      const ratio = nextFrag / item.fragmentCount;
+
+      if (nextFrag >= item.fragmentCount) {
+        return {
+          ...item,
+          status: "completed" as const,
+          downloadedMb: item.totalMb,
+          totalIsEstimate: false,
+          percent: 100,
+          speedMbps: 0,
+          fragmentIndex: item.fragmentCount,
+          segmentsLabel: `seg ${item.fragmentCount}/${item.fragmentCount}`,
+        };
+      }
+
+      return {
+        ...item,
+        downloadedMb: Number((item.totalMb * ratio).toFixed(1)),
+        percent: Math.round(ratio * 100),
+        speedMbps: nextSpeed,
+        fragmentIndex: nextFrag,
+        segmentsLabel: `seg ${nextFrag}/${item.fragmentCount}`,
+      };
+    }
+
+    // Multi-segment HTTP transfer (scaled sample delta per ~650ms tick)
+    const deltaMb = Number((nextSpeed * 0.24).toFixed(1));
+    const nextDownloaded = Math.min(
+      item.totalMb,
+      Number((item.downloadedMb + deltaMb).toFixed(1)),
+    );
+
+    if (nextDownloaded >= item.totalMb) {
+      return {
+        ...item,
+        status: "completed" as const,
+        downloadedMb: item.totalMb,
+        totalIsEstimate: false,
+        percent: 100,
+        speedMbps: 0,
+        segmentsLabel: "SHA-256 verified",
+      };
+    }
+
+    return {
+      ...item,
+      downloadedMb: nextDownloaded,
+      percent: Math.min(99, Math.round((nextDownloaded / item.totalMb) * 100)),
+      speedMbps: nextSpeed,
+    };
+  });
+
+  return anyChanged ? next : transfers;
+}
+
+export function resetCompletedDemoTransfers(
+  transfers: DemoTransfer[],
+): DemoTransfer[] {
+  const initialById = new Map(INITIAL_TRANSFERS.map((item) => [item.id, item]));
+  return transfers.map((item) => {
+    const seed = initialById.get(item.id);
+    if (seed && seed.status === "downloading" && item.status === "completed") {
+      return { ...seed };
+    }
+    return item;
+  });
+}
 
 export function formatSizeMb(mb: number): string {
   if (mb >= 1000) {
@@ -165,13 +265,17 @@ export function toggleTransferPause(
   return transfers.map((item) => {
     if (item.id !== id) return item;
     if (item.status === "downloading") {
-      return { ...item, status: "paused" };
+      return { ...item, status: "paused", speedMbps: 0 };
     }
     if (item.status === "paused" || item.status === "queued") {
       return {
         ...item,
         status: "downloading",
-        speedMbps: item.speedMbps > 0 ? item.speedMbps : 14.4,
+        speedMbps: item.baseSpeedMbps > 0 ? item.baseSpeedMbps : 14.4,
+        segmentsLabel:
+          item.fragmentCount && item.fragmentIndex !== undefined
+            ? `seg ${item.fragmentIndex}/${item.fragmentCount}`
+            : "8 connections",
       };
     }
     return item;

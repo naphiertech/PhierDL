@@ -1,29 +1,102 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Moon, Pause, Play, Plus, Search, Sun } from "lucide-react";
 
 import { PreviewInspector } from "./PreviewInspector";
 import { PreviewSidebar } from "./PreviewSidebar";
 import {
+  advancePreviewTransfers,
   computePreviewCounts,
   filterTransfers,
   formatSizeMb,
   getPreviewSurface,
   INITIAL_TRANSFERS,
+  resetCompletedDemoTransfers,
   toggleTransferPause,
   type CategoryId,
   type DemoTransfer,
   type StatusFilter,
 } from "./state";
 
+const LIVE_TICK_MS = 650;
+const LOOP_RESET_DELAY_MS = 3200;
+
 export function LaptopPreview() {
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const tickRef = useRef(0);
   const [transfers, setTransfers] = useState<DemoTransfer[]>(INITIAL_TRANSFERS);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<CategoryId | null>(null);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string>(INITIAL_TRANSFERS[0].id);
   const [darkTheme, setDarkTheme] = useState(false);
+  const [inView, setInView] = useState(true);
+  const [reducedMotion, setReducedMotion] = useState(false);
+
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
+      setReducedMotion(
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    const node = sectionRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setInView(entries.some((entry) => entry.isIntersecting));
+      },
+      { threshold: 0.15 },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const hasDownloading = useMemo(
+    () => transfers.some((t) => t.status === "downloading"),
+    [transfers],
+  );
+
+  const allSeededFinished = useMemo(
+    () =>
+      transfers
+        .filter((t) => t.id === "hls-ep04" || t.id === "blender-zip")
+        .every((t) => t.status === "completed"),
+    [transfers],
+  );
+
+  // Real-time sample download progression while visible in viewport
+  useEffect(() => {
+    if (!inView || reducedMotion || !hasDownloading) return;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        tickRef.current += 1;
+        setTransfers((prev) => advancePreviewTransfers(prev, tickRef.current));
+      }
+    }, LIVE_TICK_MS);
+
+    return () => window.clearInterval(timer);
+  }, [inView, reducedMotion, hasDownloading]);
+
+  // Smoothly restart the two sample active transfers shortly after both finish so the preview stays alive
+  useEffect(() => {
+    if (!inView || reducedMotion || !allSeededFinished) return;
+
+    const timer = window.setTimeout(() => {
+      setTransfers((prev) => resetCompletedDemoTransfers(prev));
+    }, LOOP_RESET_DELAY_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [inView, reducedMotion, allSeededFinished]);
 
   const filteredTransfers = useMemo(
     () => filterTransfers(transfers, statusFilter, categoryFilter, search),
@@ -61,7 +134,9 @@ export function LaptopPreview() {
   const pauseAll = () =>
     setTransfers((prev) =>
       prev.map((item) =>
-        item.status === "downloading" ? { ...item, status: "paused" } : item,
+        item.status === "downloading"
+          ? { ...item, status: "paused", speedMbps: 0 }
+          : item,
       ),
     );
 
@@ -72,7 +147,7 @@ export function LaptopPreview() {
           ? {
               ...item,
               status: "downloading",
-              speedMbps: item.speedMbps > 0 ? item.speedMbps : 18.6,
+              speedMbps: item.baseSpeedMbps > 0 ? item.baseSpeedMbps : 18.6,
             }
           : item,
       ),
@@ -80,6 +155,7 @@ export function LaptopPreview() {
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Interactive PhierDL desktop preview"
       data-ui="phierdl-desktop"
       className="relative mx-auto mt-14 w-full max-w-[1060px]"
@@ -366,7 +442,7 @@ export function LaptopPreview() {
                             className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${surface.progressTrack}`}
                           >
                             <div
-                              className={`h-full rounded-full transition-[width] duration-200 ${surface.progressFill}`}
+                              className={`h-full rounded-full transition-[width] duration-500 ease-linear motion-reduce:transition-none ${surface.progressFill}`}
                               style={{ width: `${item.percent}%` }}
                             />
                           </div>

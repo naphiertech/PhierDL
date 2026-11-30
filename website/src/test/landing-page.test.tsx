@@ -3,6 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LandingPageView } from "@/components/LandingPageView";
+import {
+  advancePreviewTransfers,
+  INITIAL_TRANSFERS,
+  toggleTransferPause,
+} from "@/components/laptop-preview/state";
 import { SITE_CONFIG } from "@/config/site";
 import type { ReleaseInfo } from "@/lib/releases";
 
@@ -356,5 +361,36 @@ describe("LandingPageView", () => {
         name: /show live app view for universal stream sniffer/i,
       }),
     ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("advances active hero preview transfers in real time, freezes paused rows, and clears ~ estimate on HLS completion", () => {
+    const ticked = advancePreviewTransfers(INITIAL_TRANSFERS, 1);
+    const hlsTicked = ticked.find((t) => t.id === "hls-ep04");
+    const httpTicked = ticked.find((t) => t.id === "blender-zip");
+
+    expect(hlsTicked?.fragmentIndex).toBe(50);
+    expect(hlsTicked?.downloadedMb).toBeGreaterThan(
+      INITIAL_TRANSFERS[0].downloadedMb,
+    );
+    expect(httpTicked?.downloadedMb).toBeGreaterThan(
+      INITIAL_TRANSFERS[1].downloadedMb,
+    );
+
+    // Paused transfers stay frozen on subsequent ticks
+    const paused = toggleTransferPause(ticked, "blender-zip");
+    const afterPauseTick = advancePreviewTransfers(paused, 2);
+    expect(
+      afterPauseTick.find((t) => t.id === "blender-zip")?.downloadedMb,
+    ).toBe(httpTicked?.downloadedMb);
+
+    // Running HLS to its final fragment clears totalIsEstimate (~) and marks completed
+    let current = INITIAL_TRANSFERS;
+    for (let step = 1; step <= 60; step++) {
+      current = advancePreviewTransfers(current, step);
+    }
+    const hlsDone = current.find((t) => t.id === "hls-ep04");
+    expect(hlsDone?.status).toBe("completed");
+    expect(hlsDone?.totalIsEstimate).toBe(false);
+    expect(hlsDone?.percent).toBe(100);
   });
 });
