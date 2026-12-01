@@ -162,7 +162,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          $installers = Get-ChildItem -Path target/release/bundle/nsis -Filter "*.exe" -File
+          $nsisDir = if (Test-Path target/release/bundle/nsis) { "target/release/bundle/nsis" } else { "src-tauri/target/release/bundle/nsis" }
+          $installers = Get-ChildItem -Path $nsisDir -Filter "*.exe" -File
           $companion = Get-Item dist-assets/phierdl-browser-companion.zip
           $targets = @($installers) + @($companion)
 
@@ -179,9 +180,12 @@ jobs:
             --clobber
 
       - name: Trigger Vercel website rebuild (optional)
-        if: ${{ secrets.VERCEL_DEPLOY_HOOK_URL != '' }}
         shell: pwsh
         env:
           VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:VERCEL_DEPLOY_HOOK_URL)) {
+            Write-Host "VERCEL_DEPLOY_HOOK_URL not set; skipping instant rebuild trigger."
+            exit 0
+          }
           Invoke-RestMethod -Method Post -Uri $env:VERCEL_DEPLOY_HOOK_URL | Out-Null
