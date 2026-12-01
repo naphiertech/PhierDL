@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,11 +16,79 @@ import {
 } from "lucide-react";
 
 import { SITE_CONFIG } from "@/config/site";
-import { WINDOWS_VERSION_OPTIONS } from "@/lib/bug-report-options";
+import {
+  type BugReportFieldErrors,
+  validateBugReportFields,
+  WINDOWS_VERSION_OPTIONS,
+} from "@/lib/bug-report-options";
 import type { ReleaseInfo } from "@/lib/releases";
+
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      theme?: "light" | "dark" | "auto";
+      callback?: (token: string) => void;
+      "expired-callback"?: () => void;
+      "error-callback"?: () => void;
+    },
+  ) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId?: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
+
+const TURNSTILE_SCRIPT_SRC =
+  "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+
+let turnstileLoadPromise: Promise<TurnstileApi | null> | null = null;
+
+function loadTurnstileScript(): Promise<TurnstileApi | null> {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  if (window.turnstile) return Promise.resolve(window.turnstile);
+  if (turnstileLoadPromise) return turnstileLoadPromise;
+
+  turnstileLoadPromise = new Promise((resolve) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[data-phierdl-turnstile="true"]',
+    );
+    const finish = () => resolve(window.turnstile ?? null);
+
+    if (existing) {
+      existing.addEventListener("load", finish, { once: true });
+      existing.addEventListener("error", () => resolve(null), { once: true });
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src = TURNSTILE_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    script.dataset.phierdlTurnstile = "true";
+    script.addEventListener("load", finish, { once: true });
+    script.addEventListener(
+      "error",
+      () => {
+        turnstileLoadPromise = null;
+        resolve(null);
+      },
+      { once: true },
+    );
+    document.head.appendChild(script);
+  });
+
+  return turnstileLoadPromise;
+}
 
 interface BugReportSectionProps {
   release: ReleaseInfo;
+  turnstileSiteKey?: string;
 }
 
 interface SubmittedIssue {
@@ -21,14 +96,15 @@ interface SubmittedIssue {
   issueUrl: string;
 }
 
-type FieldErrors = Partial<
-  Record<"summary" | "appVersion" | "windowsVersion" | "description" | "errorText", string>
->;
+type FieldErrors = BugReportFieldErrors;
 
 const INPUT_CLASS =
   "w-full min-w-0 rounded-[8px] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-3 py-2 text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)] transition-colors focus:border-[var(--color-ink)] focus:bg-white focus:outline-none";
 
-export function BugReportSection({ release }: BugReportSectionProps) {
+export function BugReportSection({
+  release,
+  turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() ?? "",
+}: BugReportSectionProps) {
   const baseId = useId();
   const [summary, setSummary] = useState("");
   const [appVersion, setAppVersion] = useState(release.version);
@@ -39,10 +115,27 @@ export function BugReportSection({ release }: BugReportSectionProps) {
   const [errorText, setErrorText] = useState("");
   const [website, setWebsite] = useState("");
   const [formToken, setFormToken] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileError, setTurnstileError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<SubmittedIssue | null>(null);
+
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
+
+  const resetTurnstile = useCallback(() => {
+    setTurnstileToken("");
+    const widgetId = turnstileWidgetIdRef.current;
+    if (widgetId && typeof window !== "undefined" && window.turnstile) {
+      try {
+        window.turnstile.reset(widgetId);
+      } catch {
+        // Ignore reset failure if widget is already unmounted.
+      }
+    }
+  }, []);
 
   const loadChallengeToken = useCallback(async () => {
     try {
@@ -64,6 +157,59 @@ export function BugReportSection({ release }: BugReportSectionProps) {
     void loadChallengeToken();
   }, [loadChallengeToken]);
 
+  useEffect(() => {
+    if (!turnstileSiteKey || submitted) return;
+    let cancelled = false;
+
+    void loadTurnstileScript().then((api) => {
+      if (cancelled || !api || !turnstileContainerRef.current) return;
+      if (turnstileWidgetIdRef.current) {
+        try {
+          api.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // Ignore stale widget cleanup error.
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+
+      const widgetId = api.render(turnstileContainerRef.current, {
+        sitekey: turnstileSiteKey,
+        theme: "light",
+        callback: (token: string) => {
+          if (cancelled) return;
+          setTurnstileToken(token);
+          setTurnstileError(null);
+          setSubmitError(null);
+        },
+        "expired-callback": () => {
+          if (cancelled) return;
+          setTurnstileToken("");
+        },
+        "error-callback": () => {
+          if (cancelled) return;
+          setTurnstileToken("");
+          setTurnstileError(
+            "Verification widget failed to load. Please refresh or open an issue directly on GitHub.",
+          );
+        },
+      });
+      turnstileWidgetIdRef.current = widgetId;
+    });
+
+    return () => {
+      cancelled = true;
+      const widgetId = turnstileWidgetIdRef.current;
+      turnstileWidgetIdRef.current = null;
+      if (widgetId && typeof window !== "undefined" && window.turnstile) {
+        try {
+          window.turnstile.remove(widgetId);
+        } catch {
+          // Ignore cleanup failure.
+        }
+      }
+    };
+  }, [turnstileSiteKey, submitted]);
+
   function clearFieldError(field: keyof FieldErrors) {
     setSubmitError(null);
     setFieldErrors((prev) => {
@@ -78,32 +224,31 @@ export function BugReportSection({ release }: BugReportSectionProps) {
     event.preventDefault();
     setSubmitError(null);
 
-    const nextErrors: FieldErrors = {};
     const trimmedSummary = summary.trim();
     const trimmedVersion = appVersion.trim();
     const trimmedDescription = description.trim();
     const trimmedErrorText = errorText.trim();
 
-    if (trimmedSummary.length < 6 || trimmedSummary.length > 120) {
-      nextErrors.summary = "Enter a short summary between 6 and 120 characters.";
-    }
-    if (trimmedVersion.length < 1 || trimmedVersion.length > 32) {
-      nextErrors.appVersion = "Enter your PhierDL version (e.g. v1.0.0).";
-    }
-    if (trimmedDescription.length < 15 || trimmedDescription.length > 3000) {
-      nextErrors.description =
-        "Describe what happened in 15 to 3,000 characters.";
-    }
-    if (trimmedErrorText.length > 4000) {
-      nextErrors.errorText = "Error output must be 4,000 characters or fewer.";
-    }
+    const nextErrors = validateBugReportFields({
+      summary: trimmedSummary,
+      appVersion: trimmedVersion,
+      windowsVersion,
+      description: trimmedDescription,
+      errorText: trimmedErrorText,
+    });
 
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
       return;
     }
 
+    if (turnstileSiteKey && !turnstileToken) {
+      setTurnstileError("Please complete the human verification check first.");
+      return;
+    }
+
     setFieldErrors({});
+    setTurnstileError(null);
     setSubmitting(true);
 
     try {
@@ -118,6 +263,7 @@ export function BugReportSection({ release }: BugReportSectionProps) {
           errorText: trimmedErrorText,
           website,
           formToken,
+          turnstileToken,
         }),
       });
 
@@ -138,6 +284,7 @@ export function BugReportSection({ release }: BugReportSectionProps) {
             ? payload.message
             : "Unable to submit bug report right now. Please try again.",
         );
+        resetTurnstile();
         if (response.status === 400) {
           void loadChallengeToken();
         }
@@ -155,11 +302,13 @@ export function BugReportSection({ release }: BugReportSectionProps) {
       setSummary("");
       setDescription("");
       setErrorText("");
+      setTurnstileToken("");
       void loadChallengeToken();
     } catch {
       setSubmitError(
         "Network error while submitting your report. You can also open an issue directly on GitHub.",
       );
+      resetTurnstile();
     } finally {
       setSubmitting(false);
     }
@@ -432,6 +581,24 @@ export function BugReportSection({ release }: BugReportSectionProps) {
                     </p>
                   ) : null}
                 </div>
+
+                {turnstileSiteKey ? (
+                  <div>
+                    <div
+                      ref={turnstileContainerRef}
+                      data-testid="turnstile-widget"
+                      className="min-h-[65px]"
+                    />
+                    {turnstileError ? (
+                      <p
+                        role="alert"
+                        className="mt-1 text-[12px] text-[var(--color-error)]"
+                      >
+                        {turnstileError}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {submitError ? (
                   <div

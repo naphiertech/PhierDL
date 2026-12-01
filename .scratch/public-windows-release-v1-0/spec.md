@@ -29,8 +29,8 @@
    - Update landing page copy (`Hero`, `CompanionSection`, `FaqSection`, `Footer`) from standalone `.exe` to Windows Installer (`.exe`) + direct Browser Companion ZIP download.
 
 4. **Spam-Protected Bug Report Feature on `website/`**
-   - Add `/api/bug-report` (`GET` issues a signed HMAC timestamp challenge token; `POST` validates honeypot, minimum human fill time, token expiry, per-IP sliding-window rate limit, strict field validation, and optional Cloudflare Turnstile verification, then files a structured GitHub Issue in `naphiertech/PhierDL` with labels `["bug", "needs-triage", "user-report"]`).
-   - Add a matching Geist monochrome `#report-bug` section (`BugReportSection.tsx`) on the landing page with navbar/footer links, accessible field validation, pre-filled release version, Windows version selector, optional error/log box, and clear loading/error/success states linking directly to the created issue.
+   - Add `/api/bug-report` (`GET` issues a signed HMAC timestamp challenge token; `POST` validates honeypot, minimum human fill time, token expiry, one-time challenge nonce consumption, per-IP sliding-window rate limit (2 reports / 15 min) before outbound verification, strict semver `appVersion` + allowlisted `windowsVersion` + word-structure/gibberish/keyboard-mash checks, and fail-closed production Cloudflare Turnstile verification with hostname pinning and 5s timeout, then files a structured GitHub Issue in `naphiertech/PhierDL` with `description` wrapped in a fenced `text` block to neutralize Markdown/link/`@mention` spoofing and labels `["bug", "needs-triage", "user-report"]`).
+   - Add a matching Geist monochrome `#report-bug` section (`BugReportSection.tsx`) on the landing page with navbar/footer links, accessible shared client/server validation, pre-filled release version, Windows version selector, optional error/log box, explicit-rendered Cloudflare Turnstile widget (`NEXT_PUBLIC_TURNSTILE_SITE_KEY`), and clear loading/error/success states linking directly to the created issue.
 
 ## Clean-Machine Windows Verification Checklist
 
@@ -60,4 +60,6 @@ Run on a clean Windows 10 or Windows 11 x64 VM/sandbox (no Rust, Node.js, Python
      - `NEXT_PUBLIC_SITE_URL=https://phierdl.vercel.app` (or custom domain)
      - `GITHUB_BUG_REPORT_TOKEN=<fine-grained PAT scoped ONLY to Issues: Read & Write on naphiertech/PhierDL>`
      - `BUG_REPORT_SIGNING_SECRET=<32+ char random hex secret>`
+     - `NEXT_PUBLIC_TURNSTILE_SITE_KEY=<Cloudflare Turnstile Site Key>`
+     - `TURNSTILE_SECRET_KEY=<Cloudflare Turnstile Secret Key>`
      - Optional: `VERCEL_DEPLOY_HOOK_URL` in GitHub Secrets to trigger instant landing page rebuild on release publish.

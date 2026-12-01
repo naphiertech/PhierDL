@@ -1,7 +1,8 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { BugReportSection } from "@/components/BugReportSection";
 import { LandingPageView } from "@/components/LandingPageView";
 import {
   advancePreviewTransfers,
@@ -491,5 +492,119 @@ describe("LandingPageView", () => {
       "href",
       "https://github.com/naphiertech/PhierDL/issues/42",
     );
+  });
+
+  it("blocks gibberish on the client and requires + forwards the Turnstile token when configured", async () => {
+    stubBrowserApis(true);
+
+    let capturedCallback: ((token: string) => void) | undefined;
+    const renderMock = vi.fn().mockImplementation(
+      (
+        _el: HTMLElement,
+        opts: { callback?: (token: string) => void },
+      ) => {
+        capturedCallback = opts.callback;
+        return "widget-1";
+      },
+    );
+    const resetMock = vi.fn();
+    const removeMock = vi.fn();
+    window.turnstile = {
+      render: renderMock,
+      reset: resetMock,
+      remove: removeMock,
+    };
+
+    const postedBodies: Array<Record<string, unknown>> = [];
+    const mockFetch = vi.fn().mockImplementation(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/bug-report" && (!init?.method || init.method === "GET")) {
+          return new Response(
+            JSON.stringify({ ok: true, token: "1700000000000.abcdef1234567890.sig" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === "/api/bug-report" && init?.method === "POST") {
+          postedBodies.push(JSON.parse(String(init.body)));
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              issueNumber: 99,
+              issueUrl: "https://github.com/naphiertech/PhierDL/issues/99",
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    );
+    vi.stubGlobal("fetch", mockFetch);
+
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <BugReportSection
+        release={TEST_RELEASE}
+        turnstileSiteKey="0x4AAAAAA_test_site_key"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(renderMock).toHaveBeenCalledTimes(1);
+    });
+
+    const summaryInput = screen.getByLabelText(/short summary/i);
+    const versionInput = screen.getByLabelText(/phierdl version/i);
+    const descriptionInput = screen.getByLabelText(/what happened\?/i);
+    const submitBtn = screen.getByRole("button", { name: /submit bug report/i });
+
+    // Keyboard mash & bad version are blocked client-side before any POST.
+    await user.clear(versionInput);
+    await user.type(versionInput, "dasdasasdasd");
+    await user.type(summaryInput, "dasdasasdasdsadasddasdasasdasdsadasd");
+    await user.type(
+      descriptionInput,
+      "dasdasasdasdsadasddasdasasdasdsadasddasdasasdasdsadasd",
+    );
+    await user.click(submitBtn);
+
+    expect(
+      screen.getByText(/enter a valid phierdl version/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/clear, readable summary/i)).toBeInTheDocument();
+    expect(screen.getByText(/clear description/i)).toBeInTheDocument();
+    expect(postedBodies).toHaveLength(0);
+
+    // Fix fields, attempt submit before completing Turnstile -> blocked locally.
+    await user.clear(versionInput);
+    await user.type(versionInput, "v1.0.0");
+    await user.clear(summaryInput);
+    await user.type(summaryInput, "Installer icon missing on taskbar");
+    await user.clear(descriptionInput);
+    await user.type(
+      descriptionInput,
+      "Installed PhierDL on Windows 11 and pinned it to the taskbar, but the icon rendered blank.",
+    );
+    await user.click(submitBtn);
+
+    expect(
+      screen.getByText(/complete the human verification check/i),
+    ).toBeInTheDocument();
+    expect(postedBodies).toHaveLength(0);
+
+    // Simulate Turnstile verification passing, then submit succeeds with token.
+    act(() => {
+      capturedCallback?.("cf-turnstile-test-token-123");
+    });
+    await user.click(submitBtn);
+
+    expect(
+      await screen.findByText(/bug report filed \(#99\)/i),
+    ).toBeInTheDocument();
+    expect(postedBodies).toHaveLength(1);
+    expect(postedBodies[0]?.turnstileToken).toBe("cf-turnstile-test-token-123");
+
+    unmount();
+    delete window.turnstile;
   });
 });

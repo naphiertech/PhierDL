@@ -4,9 +4,12 @@ import { NextResponse } from "next/server";
 import { SITE_CONFIG } from "@/config/site";
 import {
   checkSlidingWindowRateLimit,
+  consumeChallengeNonce,
   createFormChallengeToken,
+  extractChallengeNonce,
   formatGitHubIssueBody,
   formatGitHubIssueTitle,
+  isTurnstilePayloadValid,
   MIN_HUMAN_FILL_MS,
   validateBugReportPayload,
   verifyFormChallengeToken,
@@ -16,7 +19,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 20_000;
+// shortcut: in-memory per-instance Maps reset on serverless cold start; upgrade to Vercel KV / Upstash Redis if multi-instance abuse appears.
 const rateLimitStore = new Map<string, number[]>();
+const usedNonceStore = new Map<string, number>();
 
 function resolveSigningSecret(): string | null {
   const explicit = process.env.BUG_REPORT_SIGNING_SECRET?.trim();
@@ -46,12 +51,30 @@ function getClientIp(request: Request): string {
   return "unknown";
 }
 
-async function verifyTurnstileIfConfigured(
+function isTurnstileRequired(): boolean {
+  return (
+    process.env.NODE_ENV === "production" ||
+    Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim())
+  );
+}
+
+function resolveExpectedTurnstileHostname(): string | null {
+  if (process.env.NODE_ENV !== "production") return null;
+  if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL) {
+    return process.env.VERCEL_URL.trim();
+  }
+  try {
+    return new URL(SITE_CONFIG.siteUrl).hostname;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyTurnstile(
   token: string,
   ip: string,
+  secret: string,
 ): Promise<boolean> {
-  const secret = process.env.TURNSTILE_SECRET_KEY?.trim();
-  if (!secret) return true;
   if (!token) return false;
 
   const form = new URLSearchParams();
@@ -61,6 +84,8 @@ async function verifyTurnstileIfConfigured(
     form.set("remoteip", ip);
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5_000);
   try {
     const resp = await fetch(
       "https://challenges.cloudflare.com/turnstile/v0/siteverify",
@@ -68,13 +93,19 @@ async function verifyTurnstileIfConfigured(
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: form.toString(),
+        signal: controller.signal,
       },
     );
     if (!resp.ok) return false;
-    const payload = (await resp.json()) as { success?: unknown };
-    return payload.success === true;
+    const payload = (await resp.json()) as {
+      success?: unknown;
+      hostname?: unknown;
+    };
+    return isTurnstilePayloadValid(payload, resolveExpectedTurnstileHostname());
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -104,7 +135,8 @@ export async function GET() {
 export async function POST(request: Request) {
   const secret = resolveSigningSecret();
   const githubToken = process.env.GITHUB_BUG_REPORT_TOKEN?.trim();
-  if (!secret || !githubToken) {
+  const turnstileSecret = process.env.TURNSTILE_SECRET_KEY?.trim();
+  if (!secret || !githubToken || (isTurnstileRequired() && !turnstileSecret)) {
     return NextResponse.json(
       {
         ok: false,
@@ -180,17 +212,6 @@ export async function POST(request: Request) {
   }
 
   const clientIp = getClientIp(request);
-  const turnstileOk = await verifyTurnstileIfConfigured(
-    validated.data.turnstileToken,
-    clientIp,
-  );
-  if (!turnstileOk) {
-    return NextResponse.json(
-      { ok: false, message: "Bot verification failed. Please try again." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
-  }
-
   const rateLimit = checkSlidingWindowRateLimit(rateLimitStore, clientIp);
   if (!rateLimit.allowed) {
     return NextResponse.json(
@@ -206,6 +227,35 @@ export async function POST(request: Request) {
           "Retry-After": String(rateLimit.retryAfterSeconds),
         },
       },
+    );
+  }
+
+  if (turnstileSecret) {
+    const turnstileOk = await verifyTurnstile(
+      validated.data.turnstileToken,
+      clientIp,
+      turnstileSecret,
+    );
+    if (!turnstileOk) {
+      return NextResponse.json(
+        { ok: false, message: "Bot verification failed. Please try again." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  }
+
+  const challengeNonce = extractChallengeNonce(validated.data.formToken);
+  if (
+    !challengeNonce ||
+    !consumeChallengeNonce(usedNonceStore, challengeNonce)
+  ) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message:
+          "This form submission was already used. Please refresh and submit again.",
+      },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
     );
   }
 

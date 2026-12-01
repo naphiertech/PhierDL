@@ -1,11 +1,16 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-export { WINDOWS_VERSION_OPTIONS } from "@/lib/bug-report-options";
+import {
+  validateBugReportFields,
+  WINDOWS_VERSION_OPTIONS,
+} from "@/lib/bug-report-options";
+
+export { WINDOWS_VERSION_OPTIONS };
 
 export const MIN_HUMAN_FILL_MS = 2_500;
 export const MAX_TOKEN_AGE_MS = 2 * 60 * 60 * 1_000; // 2 hours
 export const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1_000; // 15 minutes
-export const RATE_LIMIT_MAX_REQUESTS = 5;
+export const RATE_LIMIT_MAX_REQUESTS = 2;
 
 export interface BugReportInput {
   summary: string;
@@ -89,24 +94,15 @@ export function validateBugReportPayload(
       ? record.turnstileToken.trim()
       : "";
 
-  const fieldErrors: Partial<Record<keyof ValidatedBugReport, string>> = {};
+  const fieldErrors: Partial<Record<keyof ValidatedBugReport, string>> =
+    validateBugReportFields({
+      summary,
+      appVersion,
+      windowsVersion,
+      description,
+      errorText,
+    });
 
-  if (summary.length < 6 || summary.length > 120) {
-    fieldErrors.summary = "Enter a short summary between 6 and 120 characters.";
-  }
-  if (appVersion.length < 1 || appVersion.length > 32) {
-    fieldErrors.appVersion = "Enter the PhierDL version (e.g. v1.0.0).";
-  }
-  if (windowsVersion.length < 1 || windowsVersion.length > 64) {
-    fieldErrors.windowsVersion = "Select or enter your Windows version.";
-  }
-  if (description.length < 15 || description.length > 3000) {
-    fieldErrors.description =
-      "Describe what happened in 15 to 3,000 characters.";
-  }
-  if (errorText.length > 4000) {
-    fieldErrors.errorText = "Error output must be 4,000 characters or fewer.";
-  }
   if (!formToken) {
     fieldErrors.formToken = "Form session expired. Please refresh and try again.";
   }
@@ -196,6 +192,37 @@ export function verifyFormChallengeToken(
   return { ok: true };
 }
 
+export function extractChallengeNonce(token: string): string | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const nonce = parts[1];
+  return nonce && /^[a-f0-9]{16,64}$/i.test(nonce) ? nonce : null;
+}
+
+export function consumeChallengeNonce(
+  store: Map<string, number>,
+  nonce: string,
+  nowMs: number = Date.now(),
+  ttlMs: number = MAX_TOKEN_AGE_MS,
+): boolean {
+  const cutoff = nowMs - ttlMs;
+  if (store.size > 1_000) {
+    for (const [entryNonce, usedAt] of store.entries()) {
+      if (usedAt <= cutoff) {
+        store.delete(entryNonce);
+      }
+    }
+  }
+
+  const previousUse = store.get(nonce);
+  if (previousUse !== undefined && previousUse > cutoff) {
+    return false;
+  }
+
+  store.set(nonce, nowMs);
+  return true;
+}
+
 export interface RateLimitDecision {
   allowed: boolean;
   retryAfterSeconds: number;
@@ -246,15 +273,31 @@ export function formatGitHubIssueTitle(summary: string): string {
   return `[Bug] ${summary}`;
 }
 
+export function isTurnstilePayloadValid(
+  payload: { success?: unknown; hostname?: unknown },
+  expectedHostname: string | null,
+): boolean {
+  if (payload.success !== true) return false;
+  if (!expectedHostname) return true;
+  return (
+    typeof payload.hostname === "string" &&
+    payload.hostname.toLowerCase() === expectedHostname.toLowerCase()
+  );
+}
+
 export function formatGitHubIssueBody(data: ValidatedBugReport): string {
   const lines = [
+    "> Submitted anonymously via the public landing page form. Content is unverified user input.",
+    "",
     "### Environment",
     `- **PhierDL version:** \`${data.appVersion.replace(/`/g, "")}\``,
     `- **Windows version:** ${data.windowsVersion}`,
     "- **Source:** Landing page bug report form",
     "",
     "### Problem Description",
+    "```text",
     neutralizeCodeFences(data.description),
+    "```",
   ];
 
   if (data.errorText.length > 0) {

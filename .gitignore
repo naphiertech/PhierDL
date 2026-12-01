@@ -15,3 +15,6 @@
 .DS_Store
 Thumbs.db
 *.log
+
+# Local video launch outputs (/brag)
+/brag-output/
