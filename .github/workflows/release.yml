@@ -1,0 +1,187 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify workspace & release metadata
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify release tag matches app manifests
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVersion = "${{ github.ref_name }}".TrimStart("v")
+          $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $extVersion = (Get-Content extensions/browser/manifest.json -Raw | ConvertFrom-Json).version
+
+          if ($tauriVersion -ne $tagVersion -or $pkgVersion -ne $tagVersion -or $extVersion -ne $tagVersion) {
+            Write-Error "Version mismatch: tag=$tagVersion tauri=$tauriVersion package=$pkgVersion extension=$extVersion"
+            exit 1
+          }
+          Write-Host "Verified manifest version $tagVersion matches tag ${{ github.ref_name }}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install desktop frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Desktop frontend typecheck & tests
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: Website typecheck & tests
+        working-directory: website
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+
+      - name: Rust clippy & tests
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+  release-windows:
+    name: Build & publish Windows NSIS installer
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify updater signing configuration
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          $pubkey = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
+          if ([string]::IsNullOrWhiteSpace($pubkey)) {
+            Write-Error "plugins.updater.pubkey in src-tauri/tauri.conf.json is empty. Generate a Tauri signing keypair and commit the public key first."
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_KEY)) {
+            Write-Error "Repository secret TAURI_SIGNING_PRIVATE_KEY is missing."
+            exit 1
+          }
+
+      - name: Package Browser Companion extension zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
+          Compress-Archive -Path extensions/browser/* -DestinationPath dist-assets/phierdl-browser-companion.zip -Force
+
+      - name: Determine release tag & prerelease flag
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v$version" }
+          $isPrerelease = if ($tag -match "-") { "true" } else { "false" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Tauri NSIS installer & upload signed updater latest.json
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: PhierDL ${{ steps.meta.outputs.tag }}
+          releaseBody: |
+            ## PhierDL ${{ steps.meta.outputs.tag }} (Windows x64)
+
+            ### Installation
+            1. Download **`PhierDL_*_x64-setup.exe`** below and run the installer (per-user install, no administrator elevation required).
+            2. If Windows SmartScreen appears for an unsigned open-source installer, choose **More info → Run anyway** (you can verify integrity against **`SHA256SUMS.txt`**).
+            3. Inside PhierDL, open **Settings → Media tools → Install all** to install managed `yt-dlp`, `ffmpeg`, and `deno` in one click.
+            4. Optional: download **`phierdl-browser-companion.zip`**, unzip it, and load unpacked in Chrome/Edge/Brave/Firefox.
+
+            Existing installations will receive this release automatically via the in-app updater.
+          releaseDraft: false
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          includeUpdaterJson: true
+          args: --bundles nsis
+
+      - name: Generate SHA-256 checksums & upload companion zip
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $installers = Get-ChildItem -Path target/release/bundle/nsis -Filter "*.exe" -File
+          $companion = Get-Item dist-assets/phierdl-browser-companion.zip
+          $targets = @($installers) + @($companion)
+
+          $lines = foreach ($file in $targets) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file.FullName).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $checksumPath = "dist-assets/SHA256SUMS.txt"
+          Set-Content -Path $checksumPath -Value $lines -Encoding ascii
+
+          gh release upload $env:RELEASE_TAG `
+            $companion.FullName `
+            $checksumPath `
+            --clobber
+
+      - name: Trigger Vercel website rebuild (optional)
+        if: ${{ secrets.VERCEL_DEPLOY_HOOK_URL != '' }}
+        shell: pwsh
+        env:
+          VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          Invoke-RestMethod -Method Post -Uri $env:VERCEL_DEPLOY_HOOK_URL | Out-Null

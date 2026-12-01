@@ -35,15 +35,18 @@ import { computePercent } from "./lib/format";
 import {
   addDownload,
   cancelDownload,
+  checkForUpdate,
   createQueue,
   deleteQueue,
   discardStagedBlob,
+  getAppVersion,
   getDefaultDownloadDir,
   getGlobalSpeedLimit,
   getMediaToolsStatus,
   getSettings,
   importStagedBlob,
   installMediaTool,
+  installUpdate,
   listCategories,
   listDownloads,
   listQueues,
@@ -72,6 +75,7 @@ import {
   subscribeClipboardUrls,
   subscribeEngineEvents,
   subscribeNotificationClicks,
+  subscribeUpdateProgress,
   testNotificationSound,
   updateCategory,
   updateQueue,
@@ -95,7 +99,9 @@ import type {
   MediaToolsStatus,
   QueueRecord,
   RefreshLinkRequest,
+  UpdateAvailableInfo,
   UpdateCategoryRequest,
+  UpdateProgressEvent,
   UpdateQueueRequest,
 } from "./types/download";
 
@@ -119,6 +125,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   clipboardMonitorEnabled: false,
   loopbackPort: 47832,
   loopbackAuthToken: "",
+  autoCheckUpdates: true,
 };
 
 const DEFAULT_QUEUE: QueueRecord = {
@@ -259,6 +266,20 @@ export default function App() {
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [mediaTools, setMediaTools] = useState<MediaToolsStatus | null>(null);
+  const [appVersion, setAppVersion] = useState("1.0.0");
+  const [availableUpdate, setAvailableUpdate] =
+    useState<UpdateAvailableInfo | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] =
+    useState<UpdateProgressEvent | null>(null);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(
+    null,
+  );
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [confirmUpdateRestart, setConfirmUpdateRestart] = useState(false);
+  const startupUpdateCheckedRef = useRef(false);
   const [globalLimit, setGlobalLimit] = useState<GlobalSpeedLimit>({
     enabled: false,
     limitBps: 0,
@@ -513,10 +534,45 @@ export default function App() {
       })
       .catch(() => {});
 
+    let unlistenUpdateProgress: (() => void) | undefined;
+    void subscribeUpdateProgress((event) => {
+      if (active) setUpdateProgress(event);
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlistenUpdateProgress = fn;
+        }
+      })
+      .catch(() => {});
+
+    void getAppVersion()
+      .then((version) => {
+        if (active && version) setAppVersion(version);
+      })
+      .catch(() => {});
+
     void getSettings()
       .then((loaded) => {
         if (active && loaded) {
           setSettings(loaded);
+          if (
+            (loaded.autoCheckUpdates ?? true) &&
+            !startupUpdateCheckedRef.current
+          ) {
+            startupUpdateCheckedRef.current = true;
+            void checkForUpdate()
+              .then((found) => {
+                if (active && found) {
+                  setAvailableUpdate(found);
+                  setUpdateBannerDismissed(false);
+                }
+              })
+              .catch(() => {
+                // Silent startup check: ignore offline/unsigned errors.
+              });
+          }
         } else {
           void getDefaultDownloadDir()
             .then((dir) => {
@@ -547,6 +603,7 @@ export default function App() {
       unlistenClipboard?.();
       unlistenHandoff?.();
       unlistenNotification?.();
+      unlistenUpdateProgress?.();
     };
   }, []);
 
@@ -1355,11 +1412,46 @@ export default function App() {
   ): Promise<MediaToolsStatus> {
     const status = await installMediaTool(tool);
     setMediaTools(status);
-    pushToast(
-      tool === "yt_dlp" ? "yt-dlp installed" : "ffmpeg installed",
-      "success",
-    );
+    const label =
+      tool === "yt_dlp" ? "yt-dlp" : tool === "ffmpeg" ? "ffmpeg" : "deno";
+    pushToast(`${label} installed`, "success");
     return status;
+  }
+
+  async function handleCheckForUpdates() {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    setUpdateCheckMessage(null);
+    try {
+      const found = await checkForUpdate();
+      if (found) {
+        setAvailableUpdate(found);
+        setUpdateBannerDismissed(false);
+        setUpdateCheckMessage(`Update v${found.version} available`);
+        pushToast(`PhierDL v${found.version} is available`, "info");
+      } else {
+        setAvailableUpdate(null);
+        setUpdateCheckMessage(`You're up to date (v${appVersion})`);
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setConfirmUpdateRestart(false);
+    setUpdateProgress({ stage: "started", contentLength: null });
+    try {
+      await installUpdate();
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+      setUpdateProgress(null);
+      setInstallingUpdate(false);
+    }
   }
 
   async function handleAcceptClipboardUrl() {
@@ -1602,6 +1694,106 @@ export default function App() {
             }}
           />
         ) : null}
+        {availableUpdate && !updateBannerDismissed ? (
+          <div
+            role="status"
+            aria-label="Application update available"
+            className="phier-banner-enter flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-hairline)] bg-[var(--color-surface)] px-6 py-2"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-[12px]">
+              <ArrowDownToLine
+                size={16}
+                strokeWidth={1.5}
+                aria-hidden="true"
+                className="shrink-0 text-[var(--color-ink)]"
+              />
+              <span className="shrink-0 font-medium text-[var(--color-ink)]">
+                PhierDL v{availableUpdate.version} available
+              </span>
+              {installingUpdate && updateProgress ? (
+                <span className="font-mono-tabular text-[var(--color-body)]">
+                  {updateProgress.stage === "installing"
+                    ? "Installing update..."
+                    : updateProgress.stage === "progress" &&
+                        updateProgress.contentLength &&
+                        updateProgress.contentLength > 0
+                      ? `Downloading ${Math.min(
+                          100,
+                          Math.round(
+                            (updateProgress.downloadedBytes /
+                              updateProgress.contentLength) *
+                              100,
+                          ),
+                        )}%`
+                      : "Downloading update..."}
+                </span>
+              ) : updateError ? (
+                <span className="truncate text-[var(--color-error)]">
+                  {updateError}
+                </span>
+              ) : (
+                <span className="truncate text-[var(--color-body)]">
+                  Current version v{availableUpdate.currentVersion}
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {confirmUpdateRestart ? (
+                <>
+                  <span className="text-[12px] text-[var(--color-body)]">
+                    {statusCounts.active} active{" "}
+                    {statusCounts.active === 1 ? "download" : "downloads"}.
+                    Restart now?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={installingUpdate}
+                    onClick={() => void handleInstallUpdate()}
+                    className="phier-press inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2.5 text-[12px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    <span>Confirm restart</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmUpdateRestart(false)}
+                    className="phier-press inline-flex h-7 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[12px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={installingUpdate}
+                    onClick={() => {
+                      if (statusCounts.active > 0) {
+                        setConfirmUpdateRestart(true);
+                      } else {
+                        void handleInstallUpdate();
+                      }
+                    }}
+                    className="phier-press inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2.5 text-[12px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    <ArrowDownToLine size={14} strokeWidth={1.5} />
+                    <span>
+                      {installingUpdate ? "Updating..." : "Update & Restart"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={installingUpdate}
+                    aria-label="Dismiss update notification"
+                    onClick={() => setUpdateBannerDismissed(true)}
+                    className="phier-press flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-mute)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)] disabled:opacity-50"
+                  >
+                    <X size={16} strokeWidth={1.5} />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
         {clipboardUrl ? (
           <div
             role="status"
@@ -1651,11 +1843,21 @@ export default function App() {
               settings={settings}
               categories={categories}
               mediaTools={mediaTools}
+              appVersion={appVersion}
+              availableUpdate={availableUpdate}
+              checkingUpdate={checkingUpdate}
+              installingUpdate={installingUpdate}
+              updateProgress={updateProgress}
+              updateCheckMessage={updateCheckMessage}
+              updateError={updateError}
+              activeDownloadCount={statusCounts.active}
               onSaveSettings={handleSaveSettings}
               onRegenerateToken={handleRegenerateToken}
               onTestSound={testNotificationSound}
               onRefreshMediaTools={handleRefreshMediaTools}
               onInstallMediaTool={handleInstallMediaTool}
+              onCheckForUpdates={handleCheckForUpdates}
+              onInstallUpdate={handleInstallUpdate}
               onSaveCategory={handleSaveCategory}
               onPickFolder={pickFolder}
               onNotify={pushToast}

@@ -14,15 +14,15 @@ interface FaqItem {
 const FAQ_ITEMS: readonly FaqItem[] = [
   {
     id: "smartscreen",
-    question: "Why does Windows SmartScreen warn about the executable?",
+    question: "Why does Windows SmartScreen warn about the installer?",
     answer:
-      "PhierDL ships as a free, independently built standalone .exe without a paid code-signing certificate yet. The entire Rust and TypeScript workspace is open source on GitHub, so you can inspect the code or build it locally from source.",
+      "PhierDL ships as a free, independently built Windows Installer (.exe) without a paid code-signing certificate yet. Every release publishes SHA256SUMS.txt alongside the installer, and the entire Rust and TypeScript workspace is open source on GitHub.",
   },
   {
     id: "media-tools",
     question: "Do I need to install yt-dlp or ffmpeg manually?",
     answer:
-      "No. Multi-segment HTTP transfers work out of the box, and PhierDL includes one-click inline installation and updates for both yt-dlp and ffmpeg directly inside Settings → Media tools.",
+      "No. Multi-segment HTTP transfers work out of the box, and PhierDL includes one-click inline installation and updates for yt-dlp, ffmpeg, and deno directly inside Settings → Media tools.",
   },
   {
     id: "supported-sites",

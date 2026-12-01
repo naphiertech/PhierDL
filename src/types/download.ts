@@ -49,7 +49,7 @@ export type MediaFormatPreset =
   | "audio_mp3"
   | "audio_m4a";
 
-export type MediaToolKind = "yt_dlp" | "ffmpeg";
+export type MediaToolKind = "yt_dlp" | "ffmpeg" | "deno";
 
 export type ToolSource = "managed" | "system" | "missing";
 
@@ -65,7 +65,29 @@ export interface MediaToolsStatus {
   managedBinDir: string;
   ytDlp: MediaToolInfo;
   ffmpeg: MediaToolInfo;
+  deno?: MediaToolInfo;
 }
+
+export interface UpdateAvailableInfo {
+  currentVersion: string;
+  version: string;
+  date: string | null;
+  body: string | null;
+}
+
+export type UpdateProgressEvent =
+  | {
+      stage: "started";
+      contentLength: number | null;
+    }
+  | {
+      stage: "progress";
+      downloadedBytes: number;
+      contentLength: number | null;
+    }
+  | {
+      stage: "installing";
+    };
 
 export interface MediaFormatOption {
   preset: MediaFormatPreset;
@@ -107,6 +129,7 @@ export interface AppSettings {
   clipboardMonitorEnabled: boolean;
   loopbackPort: number;
   loopbackAuthToken: string;
+  autoCheckUpdates?: boolean;
 }
 
 export interface ClipboardUrlEvent {

@@ -27,18 +27,30 @@ import type {
   MediaToolKind,
   MediaToolsStatus,
   ThemeMode,
+  UpdateAvailableInfo,
   UpdateCategoryRequest,
+  UpdateProgressEvent,
 } from "../types/download";
 
 interface SettingsViewProps {
   settings: AppSettings;
   categories: CategoryRecord[];
   mediaTools: MediaToolsStatus | null;
+  appVersion?: string;
+  availableUpdate?: UpdateAvailableInfo | null;
+  checkingUpdate?: boolean;
+  installingUpdate?: boolean;
+  updateProgress?: UpdateProgressEvent | null;
+  updateCheckMessage?: string | null;
+  updateError?: string | null;
+  activeDownloadCount?: number;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onRegenerateToken: () => Promise<void>;
   onTestSound: (kind?: ChimeKind) => Promise<void>;
   onRefreshMediaTools: () => Promise<void>;
   onInstallMediaTool: (tool: MediaToolKind) => Promise<MediaToolsStatus>;
+  onCheckForUpdates?: () => Promise<void>;
+  onInstallUpdate?: () => Promise<void>;
   onSaveCategory: (id: string, req: UpdateCategoryRequest) => Promise<void>;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
   onNotify?: (message: string, tone?: "success" | "info" | "error") => void;
@@ -54,11 +66,21 @@ export function SettingsView({
   settings,
   categories,
   mediaTools,
+  appVersion = "1.0.0",
+  availableUpdate = null,
+  checkingUpdate = false,
+  installingUpdate = false,
+  updateProgress = null,
+  updateCheckMessage = null,
+  updateError = null,
+  activeDownloadCount = 0,
   onSaveSettings,
   onRegenerateToken,
   onTestSound,
   onRefreshMediaTools,
   onInstallMediaTool,
+  onCheckForUpdates,
+  onInstallUpdate,
   onSaveCategory,
   onPickFolder,
   onNotify,
@@ -73,9 +95,10 @@ export function SettingsView({
   const [desktopError, setDesktopError] = useState<string | null>(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [bridgeMessage, setBridgeMessage] = useState<string | null>(null);
-  const [installingTool, setInstallingTool] = useState<MediaToolKind | null>(
+  const [installingTool, setInstallingTool] = useState<MediaToolKind | "all" | null>(
     null,
   );
+  const [confirmRestartInSettings, setConfirmRestartInSettings] = useState(false);
   const [toolsError, setToolsError] = useState<string | null>(null);
   const [toolsMessage, setToolsMessage] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
@@ -204,9 +227,31 @@ export function SettingsView({
     setToolsMessage(null);
     try {
       await onInstallMediaTool(tool);
-      setToolsMessage(
-        tool === "yt_dlp" ? "yt-dlp ready" : "ffmpeg ready",
-      );
+      const label =
+        tool === "yt_dlp" ? "yt-dlp" : tool === "ffmpeg" ? "ffmpeg" : "deno";
+      setToolsMessage(`${label} ready`);
+    } catch (err) {
+      setToolsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingTool(null);
+    }
+  }
+
+  async function handleInstallAllMissingTools() {
+    const missing: MediaToolKind[] = [];
+    if (!mediaTools?.ytDlp.installed) missing.push("yt_dlp");
+    if (!mediaTools?.ffmpeg.installed) missing.push("ffmpeg");
+    if (!mediaTools?.deno?.installed) missing.push("deno");
+    if (missing.length === 0) return;
+
+    setInstallingTool("all");
+    setToolsError(null);
+    setToolsMessage(null);
+    try {
+      for (const tool of missing) {
+        await onInstallMediaTool(tool);
+      }
+      setToolsMessage("All media tools ready");
     } catch (err) {
       setToolsError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -959,7 +1004,7 @@ export function SettingsView({
           </section>
         </div>
 
-        {/* Row 3: Media tools (full-width 2-up tiles) */}
+        {/* Row 3: Media tools (full-width 3-up tiles) */}
         <section
           aria-label="Media tools"
           className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5"
@@ -982,6 +1027,21 @@ export function SettingsView({
                   <span>{toolsMessage}</span>
                 </span>
               ) : null}
+              {!mediaTools?.ytDlp.installed ||
+              !mediaTools?.ffmpeg.installed ||
+              !mediaTools?.deno?.installed ? (
+                <button
+                  type="button"
+                  disabled={installingTool !== null}
+                  onClick={() => void handleInstallAllMissingTools()}
+                  className="phier-press inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
+                >
+                  <Download size={16} strokeWidth={1.5} />
+                  <span>
+                    {installingTool === "all" ? "Installing..." : "Install all"}
+                  </span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={installingTool !== null}
@@ -994,7 +1054,7 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 @[720px]:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 @[860px]:grid-cols-3">
             {(
               [
                 {
@@ -1009,10 +1069,16 @@ export function SettingsView({
                   info: mediaTools?.ffmpeg ?? null,
                   desc: "Video/audio MP4 muxing and MP3/M4A extraction",
                 },
+                {
+                  kind: "deno" as const,
+                  label: "deno",
+                  info: mediaTools?.deno ?? null,
+                  desc: "JavaScript runtime for YouTube stream extraction",
+                },
               ] as const
             ).map(({ kind, label, info, desc }) => {
               const installed = Boolean(info?.installed);
-              const busy = installingTool === kind;
+              const busy = installingTool === kind || installingTool === "all";
               const sourceLabel =
                 info?.source === "managed"
                   ? "Managed"
@@ -1078,6 +1144,131 @@ export function SettingsView({
               className="mt-3 text-[12px] text-[var(--color-error)]"
             >
               {toolsError}
+            </p>
+          ) : null}
+        </section>
+
+        {/* App Updates */}
+        <section
+          aria-label="App updates"
+          className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                  App updates
+                </h2>
+                <span className="font-mono-tabular inline-flex h-5 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 text-[12px] text-[var(--color-body)]">
+                  v{appVersion}
+                </span>
+              </div>
+              <p className="mt-1 text-[12px] text-[var(--color-mute)]">
+                Signed releases are verified automatically against GitHub
+                Releases before installing.
+              </p>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {onCheckForUpdates ? (
+                <button
+                  type="button"
+                  disabled={checkingUpdate || installingUpdate}
+                  onClick={() => {
+                    setConfirmRestartInSettings(false);
+                    void onCheckForUpdates();
+                  }}
+                  className={GHOST_BTN}
+                >
+                  <RefreshCw size={16} strokeWidth={1.5} />
+                  <span>
+                    {checkingUpdate ? "Checking..." : "Check for updates"}
+                  </span>
+                </button>
+              ) : null}
+
+              {availableUpdate && onInstallUpdate ? (
+                confirmRestartInSettings ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12px] text-[var(--color-body)]">
+                      {activeDownloadCount} active{" "}
+                      {activeDownloadCount === 1 ? "download" : "downloads"}.
+                      Restart now?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={() => {
+                        setConfirmRestartInSettings(false);
+                        void onInstallUpdate();
+                      }}
+                      className="phier-press inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[13px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
+                    >
+                      <span>Confirm restart</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRestartInSettings(false)}
+                      className={GHOST_BTN}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={installingUpdate}
+                    onClick={() => {
+                      if (activeDownloadCount > 0) {
+                        setConfirmRestartInSettings(true);
+                      } else {
+                        void onInstallUpdate();
+                      }
+                    }}
+                    className="phier-press inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-3 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Download size={16} strokeWidth={1.5} />
+                    <span>
+                      {installingUpdate
+                        ? updateProgress?.stage === "installing"
+                          ? "Installing..."
+                          : "Downloading..."
+                        : `Update to v${availableUpdate.version}`}
+                    </span>
+                  </button>
+                )
+              ) : null}
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-hairline)] pt-3">
+            <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+              <input
+                type="checkbox"
+                checked={settings.autoCheckUpdates ?? true}
+                onChange={(e) =>
+                  void onSaveSettings({
+                    ...settings,
+                    autoCheckUpdates: e.target.checked,
+                  })
+                }
+              />
+              <span>Check for updates automatically on startup</span>
+            </label>
+
+            {updateCheckMessage ? (
+              <span className="text-[12px] text-[var(--color-mute)]">
+                {updateCheckMessage}
+              </span>
+            ) : null}
+          </div>
+
+          {updateError ? (
+            <p
+              role="alert"
+              className="mt-2 text-[12px] text-[var(--color-error)]"
+            >
+              {updateError}
             </p>
           ) : null}
         </section>

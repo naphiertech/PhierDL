@@ -71,6 +71,7 @@ pub fn resolve_tool_path(
     let override_path = match tool {
         MediaToolKind::YtDlp => config.yt_dlp_override_path.as_ref(),
         MediaToolKind::Ffmpeg => config.ffmpeg_override_path.as_ref(),
+        MediaToolKind::Deno => config.deno_override_path.as_ref(),
     };
     if let Some(explicit) = override_path {
         if explicit.is_file() {
@@ -109,9 +110,17 @@ pub async fn resolve_tool_path_async(
         .unwrap_or((ToolSource::Missing, None))
 }
 
-/// Auto-detects a supported JavaScript runtime (`deno`, `node`, or `bun`) on `PATH` so `yt-dlp`
-/// can solve YouTube's JS challenges without requiring `deno` exclusively.
-pub fn detect_js_runtime(config: &ToolConfig) -> Option<(String, PathBuf)> {
+/// Resolves a supported JavaScript runtime for `yt-dlp` YouTube challenge solving.
+/// Checks PhierDL's managed `deno` first (including explicit overrides), then falls back
+/// to `deno`, `node`, or `bun` on system `PATH`.
+pub fn detect_js_runtime(
+    managed_bin_dir: &Path,
+    config: &ToolConfig,
+) -> Option<(String, PathBuf)> {
+    if let (_, Some(deno_path)) = resolve_tool_path(MediaToolKind::Deno, managed_bin_dir, config) {
+        return Some(("deno".to_string(), deno_path));
+    }
+
     if !config.search_system_path.unwrap_or(true) {
         return None;
     }
@@ -151,8 +160,11 @@ pub fn detect_js_runtime(config: &ToolConfig) -> Option<(String, PathBuf)> {
 }
 
 /// Async wrapper around [`detect_js_runtime`].
-pub async fn detect_js_runtime_async(config: ToolConfig) -> Option<(String, PathBuf)> {
-    tokio::task::spawn_blocking(move || detect_js_runtime(&config))
+pub async fn detect_js_runtime_async(
+    managed_bin_dir: PathBuf,
+    config: ToolConfig,
+) -> Option<(String, PathBuf)> {
+    tokio::task::spawn_blocking(move || detect_js_runtime(&managed_bin_dir, &config))
         .await
         .ok()
         .flatten()
@@ -180,19 +192,21 @@ fn find_on_path(tool: MediaToolKind, override_dirs: Option<&[PathBuf]>) -> Optio
     None
 }
 
-/// Detects installation status, source, path, and version for both `yt-dlp` and `ffmpeg`.
+/// Detects installation status, source, path, and version for `yt-dlp`, `ffmpeg`, and `deno`.
 pub async fn detect_media_tools(
     managed_bin_dir: &Path,
     config: &ToolConfig,
 ) -> MediaToolsStatus {
-    let (yt_dlp, ffmpeg) = tokio::join!(
+    let (yt_dlp, ffmpeg, deno) = tokio::join!(
         detect_single_tool(MediaToolKind::YtDlp, managed_bin_dir, config),
         detect_single_tool(MediaToolKind::Ffmpeg, managed_bin_dir, config),
+        detect_single_tool(MediaToolKind::Deno, managed_bin_dir, config),
     );
     MediaToolsStatus {
         managed_bin_dir: managed_bin_dir.to_string_lossy().into_owned(),
         yt_dlp,
         ffmpeg,
+        deno,
     }
 }
 
@@ -219,7 +233,7 @@ async fn detect_single_tool(
 async fn probe_tool_version(tool: MediaToolKind, bin: &Path) -> Option<String> {
     let mut cmd = Command::new(bin);
     match tool {
-        MediaToolKind::YtDlp => {
+        MediaToolKind::YtDlp | MediaToolKind::Deno => {
             cmd.arg("--version");
         }
         MediaToolKind::Ffmpeg => {
@@ -266,6 +280,17 @@ fn parse_version_line(tool: MediaToolKind, line: &str) -> String {
                 line.trim().to_string()
             }
         }
+        MediaToolKind::Deno => {
+            if let Some(rest) = line.strip_prefix("deno ") {
+                rest.split_whitespace()
+                    .next()
+                    .unwrap_or(line)
+                    .trim()
+                    .to_string()
+            } else {
+                line.trim().to_string()
+            }
+        }
     }
 }
 
@@ -297,6 +322,43 @@ fn default_download_url(tool: MediaToolKind) -> Result<&'static str, EngineError
                 ))
             }
         }
+        MediaToolKind::Deno => {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            {
+                Ok(
+                    "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip",
+                )
+            }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                Ok(
+                    "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-apple-darwin.zip",
+                )
+            }
+            #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+            {
+                Ok(
+                    "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-apple-darwin.zip",
+                )
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                Ok(
+                    "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip",
+                )
+            }
+            #[cfg(not(any(
+                all(target_os = "windows", target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(target_os = "macos", target_arch = "x86_64"),
+                all(target_os = "linux", target_arch = "x86_64"),
+            )))]
+            {
+                Err(EngineError::MediaTool(
+                    "automatic deno download is not configured for this architecture".to_string(),
+                ))
+            }
+        }
     }
 }
 
@@ -313,6 +375,10 @@ pub async fn install_or_update_tool(
             _ => default_download_url(tool)?.to_string(),
         },
         MediaToolKind::Ffmpeg => match &config.ffmpeg_download_url {
+            Some(u) if !u.trim().is_empty() => u.trim().to_string(),
+            _ => default_download_url(tool)?.to_string(),
+        },
+        MediaToolKind::Deno => match &config.deno_download_url {
             Some(u) if !u.trim().is_empty() => u.trim().to_string(),
             _ => default_download_url(tool)?.to_string(),
         },

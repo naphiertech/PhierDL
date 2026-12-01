@@ -19,9 +19,14 @@ import type {
   EngineEvent,
   NotificationClickEvent,
   QueueRecord,
+  UpdateProgressEvent,
 } from "./types/download";
 
 const mocks = vi.hoisted(() => ({
+  getAppVersion: vi.fn(),
+  checkForUpdate: vi.fn(),
+  installUpdate: vi.fn(),
+  subscribeUpdateProgress: vi.fn(),
   listDownloads: vi.fn(),
   queryDownloads: vi.fn(),
   addDownload: vi.fn(),
@@ -71,12 +76,17 @@ const mocks = vi.hoisted(() => ({
   emitNotificationClick: null as
     | ((event: NotificationClickEvent) => void)
     | null,
+  emitUpdateProgress: null as ((event: UpdateProgressEvent) => void) | null,
 }));
 
 vi.mock("./lib/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./lib/ipc")>();
   return {
     ...actual,
+    getAppVersion: mocks.getAppVersion,
+    checkForUpdate: mocks.checkForUpdate,
+    installUpdate: mocks.installUpdate,
+    subscribeUpdateProgress: mocks.subscribeUpdateProgress,
     listDownloads: mocks.listDownloads,
     queryDownloads: mocks.queryDownloads,
     addDownload: mocks.addDownload,
@@ -237,6 +247,18 @@ describe("PhierDL App", () => {
     mocks.emitClipboard = null;
     mocks.emitHandoff = null;
     mocks.emitNotificationClick = null;
+    mocks.emitUpdateProgress = null;
+    mocks.getAppVersion.mockResolvedValue("1.0.0");
+    mocks.checkForUpdate.mockResolvedValue(null);
+    mocks.installUpdate.mockResolvedValue(undefined);
+    mocks.subscribeUpdateProgress.mockImplementation(
+      async (cb: (event: UpdateProgressEvent) => void) => {
+        mocks.emitUpdateProgress = cb;
+        return () => {
+          mocks.emitUpdateProgress = null;
+        };
+      },
+    );
     mocks.listDownloads.mockResolvedValue([]);
     mocks.queryDownloads.mockResolvedValue(undefined);
     mocks.getDefaultDownloadDir.mockResolvedValue("C:/Downloads");
@@ -264,6 +286,13 @@ describe("PhierDL App", () => {
         path: "C:/WinGet/ffmpeg.exe",
         version: "9.0.2",
       },
+      deno: {
+        tool: "deno",
+        installed: false,
+        source: "missing",
+        path: null,
+        version: null,
+      },
     });
     mocks.installMediaTool.mockResolvedValue({
       managedBinDir: "C:/Users/Test/AppData/Local/PhierDL/bin",
@@ -280,6 +309,13 @@ describe("PhierDL App", () => {
         source: "system",
         path: "C:/WinGet/ffmpeg.exe",
         version: "9.0.2",
+      },
+      deno: {
+        tool: "deno",
+        installed: true,
+        source: "managed",
+        path: "C:/Users/Test/AppData/Local/PhierDL/bin/deno.exe",
+        version: "2.3.1",
       },
     });
     mocks.probeMediaUrl.mockResolvedValue({
@@ -1236,7 +1272,9 @@ describe("PhierDL App", () => {
 
     await user.click(await screen.findByRole("button", { name: /^settings$/i }));
     const mediaSection = screen.getByRole("region", { name: /media tools/i });
-    expect(within(mediaSection).getByText("Missing")).toBeInTheDocument();
+    expect(
+      within(mediaSection).getAllByText("Missing").length,
+    ).toBeGreaterThanOrEqual(1);
     expect(within(mediaSection).getByText("System PATH")).toBeInTheDocument();
     expect(within(mediaSection).getByText("9.0.2")).toBeInTheDocument();
 
@@ -1245,7 +1283,9 @@ describe("PhierDL App", () => {
     );
     await waitFor(() => {
       expect(mocks.installMediaTool).toHaveBeenCalledWith("yt_dlp");
-      expect(within(mediaSection).getByText("Managed")).toBeInTheDocument();
+      expect(
+        within(mediaSection).getAllByText("Managed").length,
+      ).toBeGreaterThanOrEqual(1);
       expect(within(mediaSection).getByText("2026.11.27")).toBeInTheDocument();
     });
 
@@ -1971,5 +2011,60 @@ describe("PhierDL App", () => {
     expect(
       within(screen.getByRole("main")).getByText("Queued"),
     ).toBeInTheDocument();
+  });
+
+  it("shows in-app update banner on startup and guards restart while downloads are active", async () => {
+    const user = userEvent.setup();
+    mocks.checkForUpdate.mockResolvedValue({
+      currentVersion: "1.0.0",
+      version: "1.1.0",
+      date: "2026-12-02T00:00:00Z",
+      body: "Bug fixes and faster stream probing.",
+    });
+    mocks.listDownloads.mockResolvedValue([
+      makeRecord({
+        id: "active-1",
+        filename: "archive.tar.gz",
+        status: "downloading",
+        downloadedBytes: 512,
+        totalBytes: 2048,
+      }),
+    ]);
+
+    render(<App />);
+    const banner = await screen.findByRole("status", {
+      name: /application update available/i,
+    });
+    expect(banner).toHaveTextContent(/PhierDL v1\.1\.0 available/i);
+
+    await user.click(
+      within(banner).getByRole("button", { name: /update & restart/i }),
+    );
+    expect(mocks.installUpdate).not.toHaveBeenCalled();
+    expect(banner).toHaveTextContent(/1 active download\. restart now\?/i);
+
+    await user.click(
+      within(banner).getByRole("button", { name: /confirm restart/i }),
+    );
+    expect(mocks.installUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("installs missing managed deno runtime alongside yt-dlp via Install all in Settings", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    const mediaSection = await screen.findByRole("region", {
+      name: /media tools/i,
+    });
+    expect(within(mediaSection).getByText("deno")).toBeInTheDocument();
+
+    await user.click(
+      within(mediaSection).getByRole("button", { name: /install all/i }),
+    );
+    await waitFor(() => {
+      expect(mocks.installMediaTool).toHaveBeenCalledWith("yt_dlp");
+      expect(mocks.installMediaTool).toHaveBeenCalledWith("deno");
+    });
   });
 });

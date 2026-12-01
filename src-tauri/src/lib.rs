@@ -24,7 +24,8 @@ use tauri_plugin_dialog::DialogExt;
 #[cfg(not(target_os = "windows"))]
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::oneshot;
+use tauri_plugin_updater::UpdaterExt;
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
@@ -43,6 +44,31 @@ const QUICK_SPEED_LIMIT_DEFAULT_BPS: u64 = 1024 * 1024; // 1 MB/s fallback when 
 #[derive(Debug, Clone, Serialize)]
 struct ClipboardUrlPayload {
     url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAvailableInfo {
+    current_version: String,
+    version: String,
+    date: Option<String>,
+    body: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+enum UpdateProgressPayload {
+    Started {
+        #[serde(rename = "contentLength")]
+        content_length: Option<u64>,
+    },
+    Progress {
+        #[serde(rename = "downloadedBytes")]
+        downloaded_bytes: u64,
+        #[serde(rename = "contentLength")]
+        content_length: Option<u64>,
+    },
+    Installing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -166,6 +192,116 @@ struct AppState {
     data_dir: PathBuf,
     quitting: Arc<AtomicBool>,
     shutdown_token: CancellationToken,
+    pending_update: Arc<AsyncMutex<Option<tauri_plugin_updater::Update>>>,
+}
+
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_for_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<UpdateAvailableInfo>, String> {
+    let updater = app
+        .updater()
+        .map_err(|err| format!("updater unavailable: {err}"))?;
+    let maybe_update = updater
+        .check()
+        .await
+        .map_err(|err| format!("failed to check for updates: {err}"))?;
+
+    match maybe_update {
+        Some(update) => {
+            let info = UpdateAvailableInfo {
+                current_version: update.current_version.clone(),
+                version: update.version.clone(),
+                date: update.date.map(|d| d.to_string()),
+                body: update.body.clone(),
+            };
+            let mut slot = state.pending_update.lock().await;
+            *slot = Some(update);
+            Ok(Some(info))
+        }
+        None => {
+            let mut slot = state.pending_update.lock().await;
+            *slot = None;
+            Ok(None)
+        }
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let cached = {
+        let mut slot = state.pending_update.lock().await;
+        slot.take()
+    };
+
+    let update = match cached {
+        Some(update) => update,
+        None => {
+            let updater = app
+                .updater()
+                .map_err(|err| format!("updater unavailable: {err}"))?;
+            updater
+                .check()
+                .await
+                .map_err(|err| format!("failed to check for updates: {err}"))?
+                .ok_or_else(|| "PhierDL is already up to date.".to_string())?
+        }
+    };
+
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let started = Arc::new(AtomicBool::new(false));
+    let progress_app = app.clone();
+    let downloaded_for_cb = Arc::clone(&downloaded);
+    let started_for_cb = Arc::clone(&started);
+    let finish_app = app.clone();
+
+    let bytes = update
+        .download(
+            move |chunk_length, content_length| {
+                if !started_for_cb.swap(true, Ordering::SeqCst) {
+                    let _ = progress_app.emit(
+                        "phierdl://update-progress",
+                        UpdateProgressPayload::Started { content_length },
+                    );
+                }
+                let total = downloaded_for_cb
+                    .fetch_add(chunk_length as u64, Ordering::SeqCst)
+                    .saturating_add(chunk_length as u64);
+                let _ = progress_app.emit(
+                    "phierdl://update-progress",
+                    UpdateProgressPayload::Progress {
+                        downloaded_bytes: total,
+                        content_length,
+                    },
+                );
+            },
+            move || {
+                let _ = finish_app.emit(
+                    "phierdl://update-progress",
+                    UpdateProgressPayload::Installing,
+                );
+            },
+        )
+        .await
+        .map_err(|err| format!("failed to download update: {err}"))?;
+
+    // Release loopback listener and flush SQLite WAL cleanly before handing off to NSIS.
+    state.quitting.store(true, Ordering::SeqCst);
+    state.shutdown_token.cancel();
+    state.bridge.shutdown().await;
+    state.engine.shutdown().await;
+
+    update
+        .install(bytes)
+        .map_err(|err| format!("failed to install update: {err}"))?;
+
+    app.restart();
 }
 
 #[tauri::command]
@@ -827,6 +963,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && let Some(state) = window.app_handle().try_state::<AppState>()
@@ -899,6 +1036,7 @@ pub fn run() {
                 data_dir: data_dir.clone(),
                 quitting: Arc::clone(&quitting),
                 shutdown_token: shutdown_token.clone(),
+                pending_update: Arc::new(AsyncMutex::new(None)),
             });
 
             if let Err(err) = setup_tray(app) {
@@ -966,6 +1104,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_app_version,
+            check_for_update,
+            install_update,
             list_downloads,
             query_downloads,
             get_download,

@@ -4,23 +4,28 @@ import { SITE_CONFIG } from "@/config/site";
 import { fetchLatestRelease } from "@/lib/releases";
 
 describe("fetchLatestRelease", () => {
-  it("extracts version and Windows .exe asset URL from a valid GitHub Release payload", async () => {
+  it("prefers the Windows NSIS setup.exe installer and extracts companion zip URL", async () => {
     const mockFetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          tag_name: "v1.6.0",
-          html_url: "https://github.com/naphiertech/PhierDL/releases/tag/v1.6.0",
-          published_at: "2026-11-28T10:00:00Z",
+          tag_name: "v1.0.0",
+          html_url: "https://github.com/naphiertech/PhierDL/releases/tag/v1.0.0",
+          published_at: "2026-12-01T10:00:00Z",
           assets: [
             {
-              name: "phierdl-extension.zip",
+              name: "phierdl-browser-companion.zip",
               browser_download_url:
-                "https://github.com/naphiertech/PhierDL/releases/download/v1.6.0/phierdl-extension.zip",
+                "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/phierdl-browser-companion.zip",
             },
             {
-              name: "phierdl-desktop.exe",
+              name: "phierdl-portable.exe",
               browser_download_url:
-                "https://github.com/naphiertech/PhierDL/releases/download/v1.6.0/phierdl-desktop.exe",
+                "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/phierdl-portable.exe",
+            },
+            {
+              name: "PhierDL_1.0.0_x64-setup.exe",
+              browser_download_url:
+                "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_x64-setup.exe",
             },
           ],
         }),
@@ -31,22 +36,24 @@ describe("fetchLatestRelease", () => {
     const release = await fetchLatestRelease(mockFetch);
 
     expect(release).toEqual({
-      version: "v1.6.0",
+      version: "v1.0.0",
       downloadUrl:
-        "https://github.com/naphiertech/PhierDL/releases/download/v1.6.0/phierdl-desktop.exe",
-      assetName: "phierdl-desktop.exe",
-      publishedAt: "2026-11-28T10:00:00Z",
+        "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_x64-setup.exe",
+      assetName: "PhierDL_1.0.0_x64-setup.exe",
+      companionZipUrl:
+        "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/phierdl-browser-companion.zip",
+      publishedAt: "2026-12-01T10:00:00Z",
       isFallback: false,
     });
   });
 
-  it("falls back to the release html_url when no Windows .exe asset is attached", async () => {
+  it("falls back to the release html_url when no Windows .exe or companion zip asset is attached", async () => {
     const mockFetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          tag_name: "v1.5.1",
-          html_url: "https://github.com/naphiertech/PhierDL/releases/tag/v1.5.1",
-          published_at: "2026-11-28T10:00:00Z",
+          tag_name: "v1.0.1",
+          html_url: "https://github.com/naphiertech/PhierDL/releases/tag/v1.0.1",
+          published_at: "2026-12-01T10:00:00Z",
           assets: [],
         }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -55,9 +62,12 @@ describe("fetchLatestRelease", () => {
 
     const release = await fetchLatestRelease(mockFetch);
 
-    expect(release.version).toBe("v1.5.1");
+    expect(release.version).toBe("v1.0.1");
     expect(release.downloadUrl).toBe(
-      "https://github.com/naphiertech/PhierDL/releases/tag/v1.5.1",
+      "https://github.com/naphiertech/PhierDL/releases/tag/v1.0.1",
+    );
+    expect(release.companionZipUrl).toBe(
+      "https://github.com/naphiertech/PhierDL/releases/tag/v1.0.1",
     );
     expect(release.isFallback).toBe(false);
   });

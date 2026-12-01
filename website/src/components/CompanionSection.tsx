@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowDownToLine,
   Check,
   Copy,
   ExternalLink,
@@ -18,10 +19,15 @@ import {
   TUTORIAL_STEPS,
 } from "@/components/companion-tutorial/timeline";
 import { SITE_CONFIG } from "@/config/site";
+import type { ReleaseInfo } from "@/lib/releases";
+
+interface CompanionSectionProps {
+  release: ReleaseInfo;
+}
 
 const STEP_ICONS = [Puzzle, KeyRound, Radio] as const;
 
-export function CompanionSection() {
+export function CompanionSection({ release }: CompanionSectionProps) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [inView, setInView] = useState(false);
@@ -229,7 +235,20 @@ export function CompanionSection() {
               );
             })}
 
-            <div className="pl-4 pt-2">
+            <div className="flex flex-wrap items-center gap-4 pl-4 pt-2">
+              <a
+                href={release.companionZipUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="phier-press inline-flex h-9 items-center gap-2 rounded-full bg-[var(--color-primary)] px-4 text-[13px] font-medium text-[var(--color-on-primary)] hover:opacity-90"
+              >
+                <ArrowDownToLine
+                  size={14}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>Download Companion (.zip)</span>
+              </a>
               <a
                 href={SITE_CONFIG.github.extensionSourceUrl}
                 target="_blank"

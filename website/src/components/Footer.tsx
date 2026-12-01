@@ -37,7 +37,8 @@ export function Footer({ release }: FooterProps) {
               Own your downloads.
             </h2>
             <p className="mt-3 text-[16px] text-[var(--color-body)]">
-              Standalone Windows executable. Free and open source.
+              Windows installer (.exe) with automatic updates. Free and open
+              source.
             </p>
 
             <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
@@ -153,6 +154,9 @@ export function Footer({ release }: FooterProps) {
               </a>
               <a href="#faq" className="hover:text-[var(--color-ink)]">
                 FAQ
+              </a>
+              <a href="#report-bug" className="hover:text-[var(--color-ink)]">
+                Report bug
               </a>
               <a
                 href={SITE_CONFIG.github.repoUrl}

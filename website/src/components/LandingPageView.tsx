@@ -1,3 +1,4 @@
+import { BugReportSection } from "@/components/BugReportSection";
 import { CompanionSection } from "@/components/CompanionSection";
 import { ComparisonSection } from "@/components/ComparisonSection";
 import { EngineChapter } from "@/components/EngineChapter";
@@ -20,9 +21,10 @@ export function LandingPageView({ release }: LandingPageViewProps) {
         <Hero release={release} />
         <StackMarquee />
         <EngineChapter />
-        <CompanionSection />
+        <CompanionSection release={release} />
         <ComparisonSection />
         <FaqSection />
+        <BugReportSection release={release} />
       </main>
       <Footer release={release} />
     </div>

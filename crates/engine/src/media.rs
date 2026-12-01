@@ -917,7 +917,7 @@ pub async fn probe_media_url(
             managed_bin_dir.to_path_buf(),
             tool_config.clone(),
         ),
-        detect_js_runtime_async(tool_config.clone()),
+        detect_js_runtime_async(managed_bin_dir.to_path_buf(), tool_config.clone()),
     );
     let yt_dlp = yt_dlp_opt.ok_or_else(|| {
         EngineError::ToolMissing(
@@ -1153,7 +1153,7 @@ pub async fn run_media_transfer(
             managed_bin_dir.to_path_buf(),
             tool_config.clone(),
         ),
-        detect_js_runtime_async(tool_config.clone()),
+        detect_js_runtime_async(managed_bin_dir.to_path_buf(), tool_config.clone()),
     );
     let yt_dlp = yt_dlp_opt.ok_or_else(|| {
         EngineError::ToolMissing(

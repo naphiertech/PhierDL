@@ -12,11 +12,13 @@ import { SITE_CONFIG } from "@/config/site";
 import type { ReleaseInfo } from "@/lib/releases";
 
 const TEST_RELEASE: ReleaseInfo = {
-  version: "v1.5.2",
+  version: "v1.0.0",
   downloadUrl:
-    "https://github.com/naphiertech/PhierDL/releases/download/v1.5.2/phierdl-desktop.exe",
-  assetName: "phierdl-desktop.exe",
-  publishedAt: "2026-11-28T10:00:00Z",
+    "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_x64-setup.exe",
+  assetName: "PhierDL_1.0.0_x64-setup.exe",
+  companionZipUrl:
+    "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/phierdl-browser-companion.zip",
+  publishedAt: "2026-12-01T10:00:00Z",
   isFallback: false,
 };
 
@@ -113,15 +115,18 @@ describe("LandingPageView", () => {
       expect(link).toHaveAttribute("href", TEST_RELEASE.downloadUrl);
     }
 
-    expect(screen.getAllByText(/v1\.5\.2/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/v1\.0\.0/i).length).toBeGreaterThanOrEqual(1);
     expect(
       screen.getAllByText(/macOS & Linux builds planned/i).length,
     ).toBeGreaterThanOrEqual(1);
 
-    // Browser Companion onboarding section
+    // Browser Companion onboarding section & direct companion zip link
     expect(
       screen.getByRole("heading", { level: 2, name: /phierdl browser companion/i }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /download companion \(\.zip\)/i }),
+    ).toHaveAttribute("href", TEST_RELEASE.companionZipUrl);
     expect(
       screen.getAllByText(/chrome:\/\/extensions/i).length,
     ).toBeGreaterThanOrEqual(1);
@@ -420,5 +425,71 @@ describe("LandingPageView", () => {
 
     await user.click(ytDlpQuestion);
     expect(ytDlpQuestion).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("validates and submits the Bug Report form to /api/bug-report and displays the created GitHub Issue link", async () => {
+    stubBrowserApis(true);
+    const mockFetch = vi.fn().mockImplementation(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/bug-report" && (!init?.method || init.method === "GET")) {
+          return new Response(
+            JSON.stringify({ ok: true, token: "1700000000000.abcdef1234567890.sig" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === "/api/bug-report" && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              issueNumber: 42,
+              issueUrl: "https://github.com/naphiertech/PhierDL/issues/42",
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    );
+    vi.stubGlobal("fetch", mockFetch);
+
+    const user = userEvent.setup();
+    render(<LandingPageView release={TEST_RELEASE} />);
+
+    const bugSection = screen.getByRole("region", { name: /report a bug\./i });
+    const submitBtn = within(bugSection).getByRole("button", {
+      name: /submit bug report/i,
+    });
+
+    // Submitting empty form surfaces accessible inline validation errors
+    await user.click(submitBtn);
+    expect(
+      within(bugSection).getByText(/enter a short summary between 6 and 120 characters/i),
+    ).toBeInTheDocument();
+
+    // Fill valid fields and submit
+    await user.type(
+      within(bugSection).getByLabelText(/short summary/i),
+      "Stalls when resuming HLS stream",
+    );
+    await user.type(
+      within(bugSection).getByLabelText(/what happened\?/i),
+      "Paused an HLS stream midway and clicking resume left the transfer stuck at 0 B/s.",
+    );
+    await user.type(
+      within(bugSection).getByLabelText(/error message or log output/i),
+      "yt-dlp exited with code 1",
+    );
+    await user.click(submitBtn);
+
+    expect(
+      await within(bugSection).findByText(/bug report filed \(#42\)/i),
+    ).toBeInTheDocument();
+    expect(
+      within(bugSection).getByRole("link", { name: /view github issue/i }),
+    ).toHaveAttribute(
+      "href",
+      "https://github.com/naphiertech/PhierDL/issues/42",
+    );
   });
 });

@@ -307,6 +307,8 @@ pub struct AppSettings {
     pub loopback_port: u16,
     #[serde(default)]
     pub loopback_auth_token: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 pub const DEFAULT_LOOPBACK_PORT: u16 = 47832;
@@ -341,6 +343,7 @@ impl AppSettings {
             clipboard_monitor_enabled: false,
             loopback_port: DEFAULT_LOOPBACK_PORT,
             loopback_auth_token: String::new(),
+            auto_check_updates: true,
         }
     }
 }
@@ -561,6 +564,7 @@ impl MediaFormatPreset {
 pub enum MediaToolKind {
     YtDlp,
     Ffmpeg,
+    Deno,
 }
 
 impl MediaToolKind {
@@ -568,6 +572,7 @@ impl MediaToolKind {
         match self {
             Self::YtDlp => "yt-dlp",
             Self::Ffmpeg => "ffmpeg",
+            Self::Deno => "deno",
         }
     }
 
@@ -576,11 +581,13 @@ impl MediaToolKind {
         match self {
             Self::YtDlp => "yt-dlp.exe",
             Self::Ffmpeg => "ffmpeg.exe",
+            Self::Deno => "deno.exe",
         }
         #[cfg(not(target_os = "windows"))]
         match self {
             Self::YtDlp => "yt-dlp",
             Self::Ffmpeg => "ffmpeg",
+            Self::Deno => "deno",
         }
     }
 }
@@ -594,7 +601,7 @@ pub enum ToolSource {
     Missing,
 }
 
-/// Detection status for a single media tool (`yt-dlp` or `ffmpeg`).
+/// Detection status for a single media tool (`yt-dlp`, `ffmpeg`, or `deno`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaToolInfo {
@@ -612,6 +619,7 @@ pub struct MediaToolsStatus {
     pub managed_bin_dir: String,
     pub yt_dlp: MediaToolInfo,
     pub ffmpeg: MediaToolInfo,
+    pub deno: MediaToolInfo,
 }
 
 /// One selectable format preset returned by media URL probing.
@@ -646,11 +654,13 @@ pub struct ToolConfig {
     pub managed_bin_dir: Option<PathBuf>,
     pub yt_dlp_override_path: Option<PathBuf>,
     pub ffmpeg_override_path: Option<PathBuf>,
+    pub deno_override_path: Option<PathBuf>,
     pub search_system_path: Option<bool>,
     /// Optional explicit system PATH directories (replaces reading host `PATH` in tests).
     pub system_path_dirs: Option<Vec<PathBuf>>,
     pub yt_dlp_download_url: Option<String>,
     pub ffmpeg_download_url: Option<String>,
+    pub deno_download_url: Option<String>,
 }
 
 /// Configuration used to initialize a [`crate::DownloadEngine`].

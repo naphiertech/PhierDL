@@ -15,6 +15,7 @@ const NAV_LINKS = [
   { href: "#companion", label: "Companion" },
   { href: "#compare", label: "Compare" },
   { href: "#faq", label: "FAQ" },
+  { href: "#report-bug", label: "Report bug" },
 ] as const;
 
 export function Navbar({ release }: NavbarProps) {

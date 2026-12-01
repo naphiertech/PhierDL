@@ -22,7 +22,9 @@ import type {
   NotificationClickEvent,
   QueueRecord,
   RefreshLinkRequest,
+  UpdateAvailableInfo,
   UpdateCategoryRequest,
+  UpdateProgressEvent,
   UpdateQueueRequest,
 } from "../types/download";
 
@@ -30,6 +32,7 @@ export const ENGINE_EVENT_CHANNEL = "phierdl://event";
 export const CLIPBOARD_URL_CHANNEL = "phierdl://clipboard-url";
 export const BROWSER_HANDOFF_CHANNEL = "phierdl://browser-handoff";
 export const NOTIFICATION_CLICK_CHANNEL = "phierdl://notification-click";
+export const UPDATE_PROGRESS_CHANNEL = "phierdl://update-progress";
 
 export function parseDuplicateError(err: unknown): DuplicateConflict | null {
   const msg = err instanceof Error ? err.message : String(err);
@@ -42,6 +45,26 @@ export function parseDuplicateError(err: unknown): DuplicateConflict | null {
     filename: rest.slice(0, colonIdx),
     path: rest.slice(colonIdx + 1),
   };
+}
+
+export async function getAppVersion(): Promise<string> {
+  return invoke<string>("get_app_version");
+}
+
+export async function checkForUpdate(): Promise<UpdateAvailableInfo | null> {
+  return invoke<UpdateAvailableInfo | null>("check_for_update");
+}
+
+export async function installUpdate(): Promise<void> {
+  return invoke<void>("install_update");
+}
+
+export async function subscribeUpdateProgress(
+  handler: (event: UpdateProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<UpdateProgressEvent>(UPDATE_PROGRESS_CHANNEL, (event) => {
+    handler(event.payload);
+  });
 }
 
 export async function listDownloads(): Promise<DownloadRecord[]> {

@@ -602,10 +602,12 @@ async fn media_tools_priority_managed_over_system_install_zip_extract_update_and
         managed_bin_dir: Some(managed_bin.clone()),
         yt_dlp_override_path: None,
         ffmpeg_override_path: None,
+        deno_override_path: None,
         search_system_path: Some(true),
         system_path_dirs: Some(vec![fake_system_bin.clone()]),
         yt_dlp_download_url: Some(format!("{base_url}/yt-dlp")),
         ffmpeg_download_url: Some(format!("{base_url}/ffmpeg.zip")),
+        deno_download_url: None,
     };
 
     let engine = DownloadEngine::open_with_tools(
@@ -1607,6 +1609,88 @@ async fn leaf_hls_variant_playlist_auto_upgrades_to_parent_master_playlist_with_
         .await
         .unwrap_or_else(|e| panic!("probe standalone hls: {e}"));
     assert_eq!(standalone.url, standalone_url);
+
+    engine.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn managed_deno_installs_from_zip_and_wires_js_runtime_without_system_path() {
+    let deno_payload = b"MZ-managed-deno-test-payload";
+    let deno_zip = build_deflate_zip(MediaToolKind::Deno.executable_name(), deno_payload);
+    let zip_bytes = Arc::new(deno_zip);
+
+    let router = Router::new().route(
+        "/deno.zip",
+        get({
+            let zip_bytes = Arc::clone(&zip_bytes);
+            move || {
+                let body = (*zip_bytes).clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/zip")],
+                        Body::from(body),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+    let (base_url, server) = spawn_router(router).await;
+
+    let temp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let managed_bin = temp.path().join("bin");
+    let args_log = temp.path().join("yt_dlp_deno_args.log");
+    let slow_flag = temp.path().join("slow.flag");
+    let stub = write_stub_yt_dlp(temp.path(), &args_log, &slow_flag);
+
+    let engine = DownloadEngine::open_with_tools(
+        EngineConfig {
+            db_path: temp.path().join("deno.db"),
+            default_download_dir: temp.path().join("PhierDL"),
+        },
+        ToolConfig {
+            managed_bin_dir: Some(managed_bin.clone()),
+            yt_dlp_override_path: Some(stub),
+            search_system_path: Some(false),
+            deno_download_url: Some(format!("{base_url}/deno.zip")),
+            ..ToolConfig::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open deno engine: {e}"));
+
+    // On a clean machine (no PATH tools), deno starts Missing.
+    let before = engine.get_media_tools_status().await;
+    assert!(!before.deno.installed);
+    assert_eq!(before.deno.source, ToolSource::Missing);
+
+    // One-click managed install extracts deno binary atomically into managed_bin.
+    let after = engine
+        .install_media_tool(MediaToolKind::Deno)
+        .await
+        .unwrap_or_else(|e| panic!("install managed deno: {e}"));
+    assert!(after.deno.installed);
+    assert_eq!(after.deno.source, ToolSource::Managed);
+    let expected_deno_path = managed_bin.join(MediaToolKind::Deno.executable_name());
+    assert_eq!(
+        after.deno.path.as_deref(),
+        Some(expected_deno_path.to_string_lossy().as_ref())
+    );
+    let written = std::fs::read(&expected_deno_path).unwrap_or_else(|e| panic!("read deno: {e}"));
+    assert_eq!(written, deno_payload);
+
+    // Probing YouTube passes --js-runtimes deno:<managed_path> even with system PATH disabled.
+    let _ = engine
+        .probe_media_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &BTreeMap::new())
+        .await
+        .unwrap_or_else(|e| panic!("probe youtube with managed deno: {e}"));
+    let logged = std::fs::read_to_string(&args_log).unwrap_or_else(|e| panic!("read args log: {e}"));
+    assert!(
+        logged.contains("--js-runtimes") && logged.contains(&format!("deno:{}", expected_deno_path.display())),
+        "yt-dlp must receive managed deno JS runtime; logged:\n{logged}"
+    );
 
     engine.shutdown().await;
     server.abort();

@@ -31,14 +31,15 @@ export const SITE_CONFIG = {
     issuesUrl: `${REPO_URL}/issues`,
   },
   fallbackRelease: {
-    version: "v1.5",
+    version: "v1.0.0",
     downloadUrl: RELEASES_URL,
-    assetName: "phierdl-desktop.exe",
+    assetName: "PhierDL_1.0.0_x64-setup.exe",
+    companionZipUrl: RELEASES_URL,
     publishedAt: null as string | null,
     isFallback: true,
   },
   platforms: {
-    available: "Windows 10/11 (x64) · Standalone .exe",
+    available: "Windows 10/11 (x64) · Windows Installer (.exe)",
     planned: "macOS & Linux builds planned",
   },
   creator: {

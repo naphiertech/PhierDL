@@ -48,6 +48,7 @@ const SETTING_AUTO_START_BROWSER_DOWNLOADS: &str = "auto_start_browser_downloads
 const SETTING_CLIPBOARD_MONITOR_ENABLED: &str = "clipboard_monitor_enabled";
 const SETTING_LOOPBACK_PORT: &str = "loopback_port";
 const SETTING_LOOPBACK_AUTH_TOKEN: &str = "loopback_auth_token";
+const SETTING_AUTO_CHECK_UPDATES: &str = "auto_check_updates";
 
 #[derive(Clone)]
 pub struct DbHandle {
@@ -1119,6 +1120,9 @@ fn get_settings(conn: &Connection, fallback_dir: &Path) -> Result<AppSettings, E
     {
         s.loopback_auth_token = val;
     }
+    if let Some(val) = get_setting(conn, SETTING_AUTO_CHECK_UPDATES)? {
+        s.auto_check_updates = val == "true" || val == "1";
+    }
 
     Ok(s)
 }
@@ -1183,6 +1187,11 @@ fn save_settings(conn: &Connection, s: &AppSettings) -> Result<(), EngineError> 
     )?;
     set_setting(&tx, SETTING_LOOPBACK_PORT, &s.loopback_port.to_string())?;
     set_setting(&tx, SETTING_LOOPBACK_AUTH_TOKEN, &s.loopback_auth_token)?;
+    set_setting(
+        &tx,
+        SETTING_AUTO_CHECK_UPDATES,
+        bool_str(s.auto_check_updates),
+    )?;
     tx.commit()
         .map_err(|e| EngineError::Database(e.to_string()))?;
     Ok(())
