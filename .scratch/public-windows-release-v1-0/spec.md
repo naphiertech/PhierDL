@@ -1,6 +1,6 @@
 # PhierDL Public Windows Release (`v1.0.0`)
 
-- **Status:** Ready for Release Setup (Verified)
+- **Status:** Shipped (`v1.0.0`)
 - **Target Version:** `1.0.0` (tag `v1.0.0`)
 - **Platforms:** Windows 10/11 (`x64`) primary release; macOS & Linux planned
 
