@@ -1,4 +1,5 @@
 pub mod aumid;
+pub mod autostart;
 pub mod bridge;
 pub mod clipboard;
 pub mod sound;
@@ -518,17 +519,41 @@ async fn update_settings(
     if settings.loopback_port < 1024 {
         return Err("loopback port must be between 1024 and 65535".to_string());
     }
-    let prev_port = state.engine.get_settings().loopback_port;
+    let prev = state.engine.get_settings();
+    let prev_port = prev.loopback_port;
     let target_port = settings.loopback_port;
+    let prev_autostart = prev.launch_on_startup;
+    let target_autostart = settings.launch_on_startup;
 
     // Bind/verify the loopback bridge BEFORE persisting so failed binds never leave SQLite/UI out of sync.
     state.bridge.start_or_restart(target_port).await?;
+
+    if target_autostart != prev_autostart {
+        let sync_res = tokio::task::spawn_blocking(move || {
+            autostart::sync_for_current_exe(target_autostart)
+        })
+        .await
+        .map_err(|err| format!("autostart task failed: {err}"))?;
+
+        if let Err(err) = sync_res {
+            if target_port != prev_port {
+                let _ = state.bridge.start_or_restart(prev_port).await;
+            }
+            return Err(err);
+        }
+    }
 
     match state.engine.update_settings(settings).await {
         Ok(saved) => Ok(saved),
         Err(err) => {
             if target_port != prev_port {
                 let _ = state.bridge.start_or_restart(prev_port).await;
+            }
+            if target_autostart != prev_autostart {
+                let _ = tokio::task::spawn_blocking(move || {
+                    autostart::sync_for_current_exe(prev_autostart)
+                })
+                .await;
             }
             Err(err.to_string())
         }
@@ -958,7 +983,13 @@ pub fn run() {
         .join("PhierDL");
     let db_path = data_dir.join("phierdl.db");
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        show_main_window(app);
+    }));
+
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -1039,8 +1070,22 @@ pub fn run() {
                 pending_update: Arc::new(AsyncMutex::new(None)),
             });
 
-            if let Err(err) = setup_tray(app) {
-                warn!("failed to initialize system tray: {err}");
+            if let Err(err) =
+                autostart::reconcile_on_startup(engine.get_settings().launch_on_startup)
+            {
+                warn!("failed to reconcile Windows startup registration: {err}");
+            }
+
+            let tray_ready = match setup_tray(app) {
+                Ok(()) => true,
+                Err(err) => {
+                    warn!("failed to initialize system tray: {err}");
+                    false
+                }
+            };
+
+            if !tray_ready || !autostart::is_autostart_launch(std::env::args()) {
+                show_main_window(app.handle());
             }
 
             // Engine event forwarder + native desktop notifications + built-in chimes.

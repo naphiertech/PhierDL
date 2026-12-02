@@ -3,6 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BugReportSection } from "@/components/BugReportSection";
+import {
+  computePlaybackState,
+  getCursorPose,
+  SCENE_DURATION_MS,
+} from "@/components/companion-tutorial/timeline";
 import { LandingPageView } from "@/components/LandingPageView";
 import {
   advancePreviewTransfers,
@@ -310,15 +315,29 @@ describe("LandingPageView", () => {
       within(companionSection!).getByText(/2\/3 · Pair locally/i),
     ).toBeInTheDocument();
     expect(
-      within(companionSection!).getByText(/127\.0\.0\.1:47832/i),
+      within(companionSection!).getByText(/browser integration/i),
     ).toBeInTheDocument();
+    expect(
+      within(companionSection!).getAllByText(/127\.0\.0\.1:47832/i).length,
+    ).toBeGreaterThanOrEqual(1);
 
-    // Clicking step 3 switches to One-click handoff scene (Detected media)
+    // Clicking step 3 switches to One-click handoff scene (real browser + Companion popup + Desktop handoff)
     await user.click(
       screen.getByRole("button", { name: /one-click handoff/i }),
     );
     expect(screen.getByText(/3\/3 · One-click handoff/i)).toBeInTheDocument();
     expect(screen.getByText(/Detected media/i)).toBeInTheDocument();
+    expect(screen.getByText(/Intercept downloads/i)).toBeInTheDocument();
+
+    // Pure timeline module steps through 4 beats per scene and settles on beat 3 under reduced motion
+    expect(computePlaybackState(0, false).beat).toBe(0);
+    expect(computePlaybackState(SCENE_DURATION_MS * 0.8, false).beat).toBe(3);
+    expect(computePlaybackState(SCENE_DURATION_MS, true)).toMatchObject({
+      sceneIndex: 1,
+      beat: 3,
+      sceneProgress: 1,
+    });
+    expect(getCursorPose(2, 2).clicking).toBe(true);
 
     // User can pause playback manually
     await user.click(

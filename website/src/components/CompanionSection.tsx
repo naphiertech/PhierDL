@@ -119,7 +119,7 @@ export function CompanionSection({ release }: CompanionSectionProps) {
       id="companion"
       className="bg-[#fafafa] py-24 sm:py-32"
     >
-      <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+      <div className="mx-auto max-w-[1240px] px-4 sm:px-6">
         <div className="mx-auto max-w-[540px] text-center">
           <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--color-ink)] sm:text-[48px]">
             PhierDL Browser Companion
@@ -129,9 +129,9 @@ export function CompanionSection({ release }: CompanionSectionProps) {
           </p>
         </div>
 
-        <div className="mt-14 grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
-          {/* Left: Scroll-triggered 3-scene animated setup walkthrough */}
-          <div className="lg:col-span-7">
+        <div className="mt-14 grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-10">
+          {/* Left: Scroll-triggered 3-scene real-UI walkthrough */}
+          <div className="lg:col-span-8">
             <CompanionStage
               playback={playback}
               isPlaying={isPlaying}
@@ -142,7 +142,7 @@ export function CompanionSection({ release }: CompanionSectionProps) {
           </div>
 
           {/* Right: Synced clickable chapters + copyable extension URLs */}
-          <div className="space-y-4 lg:col-span-5">
+          <div className="space-y-4 lg:col-span-4">
             {TUTORIAL_STEPS.map((step) => {
               const Icon = STEP_ICONS[step.index];
               const isActive = playback.sceneIndex === step.index;
@@ -189,7 +189,7 @@ export function CompanionSection({ release }: CompanionSectionProps) {
                   </button>
 
                   {step.id === "load" ? (
-                    <div className="mt-3 flex flex-wrap gap-2 pl-8">
+                    <div className="mt-3 flex flex-col items-start gap-1.5 pl-7">
                       {[
                         {
                           key: "chrome",
@@ -207,24 +207,24 @@ export function CompanionSection({ release }: CompanionSectionProps) {
                           type="button"
                           onClick={() => void copyCommand(item.key, item.url)}
                           aria-label={`Copy ${item.label} extensions URL`}
-                          className="phier-press inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--color-hairline)] bg-[#fafafa] px-3 py-1 text-[12px] hover:bg-[var(--color-hairline-soft)]"
+                          className="phier-press inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--color-hairline)] bg-[#fafafa] px-2.5 py-1 text-[11px] hover:bg-[var(--color-hairline-soft)]"
                         >
-                          <code className="font-mono-tabular text-[var(--color-ink)]">
+                          <code className="font-mono-tabular truncate text-[var(--color-ink)]">
                             {item.url}
                           </code>
                           {copiedKey === item.key ? (
                             <Check
-                              size={12}
+                              size={11}
                               strokeWidth={2}
                               aria-hidden="true"
-                              className="text-[var(--color-link)]"
+                              className="shrink-0 text-[var(--color-link)]"
                             />
                           ) : (
                             <Copy
-                              size={12}
+                              size={11}
                               strokeWidth={1.75}
                               aria-hidden="true"
-                              className="text-[var(--color-mute)]"
+                              className="shrink-0 text-[var(--color-mute)]"
                             />
                           )}
                         </button>
@@ -235,7 +235,7 @@ export function CompanionSection({ release }: CompanionSectionProps) {
               );
             })}
 
-            <div className="flex flex-wrap items-center gap-4 pl-4 pt-2">
+            <div className="flex flex-col items-start gap-2.5 pl-4 pt-2">
               <a
                 href={release.companionZipUrl}
                 target="_blank"
@@ -253,7 +253,7 @@ export function CompanionSection({ release }: CompanionSectionProps) {
                 href={SITE_CONFIG.github.extensionSourceUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[var(--color-ink)] underline-offset-4 hover:underline"
+                className="ml-3.5 inline-flex items-center gap-1.5 text-[14px] font-medium text-[var(--color-ink)] underline-offset-4 hover:underline"
               >
                 <span>Extension source on GitHub</span>
                 <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />

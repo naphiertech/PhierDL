@@ -66,7 +66,7 @@ export function SettingsView({
   settings,
   categories,
   mediaTools,
-  appVersion = "1.0.0",
+  appVersion = "1.1.0",
   availableUpdate = null,
   checkingUpdate = false,
   installingUpdate = false,
@@ -170,6 +170,7 @@ export function SettingsView({
       Pick<
         AppSettings,
         | "closeToTray"
+        | "launchOnStartup"
         | "notifyOnComplete"
         | "notifyOnFailure"
         | "notifyOnNeedsRefresh"
@@ -748,8 +749,23 @@ export function SettingsView({
             <div className="space-y-4">
               <div className="space-y-2">
                 <p className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
-                  System tray & clipboard
+                  System tray, startup & clipboard
                 </p>
+                <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={settings.launchOnStartup}
+                    onChange={(e) =>
+                      void commitDesktopPatch({
+                        launchOnStartup: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>
+                    Launch PhierDL on Windows startup (starts in system tray)
+                  </span>
+                </label>
+
                 <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
                   <input
                     type="checkbox"

@@ -143,6 +143,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   themeMode: "light",
   accentColor: "monochrome",
   closeToTray: true,
+  launchOnStartup: false,
   notifyOnComplete: true,
   notifyOnFailure: true,
   notifyOnNeedsRefresh: true,
@@ -1015,6 +1016,18 @@ describe("PhierDL App", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+
+    // Toggle Windows startup auto-launch on.
+    const autostartCheckbox = screen.getByLabelText(
+      /launch phierdl on windows startup/i,
+    );
+    expect(autostartCheckbox).not.toBeChecked();
+    await user.click(autostartCheckbox);
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ launchOnStartup: true }),
+      );
+    });
 
     // Toggle close-to-tray off.
     await user.click(

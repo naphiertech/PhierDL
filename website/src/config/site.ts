@@ -31,9 +31,9 @@ export const SITE_CONFIG = {
     issuesUrl: `${REPO_URL}/issues`,
   },
   fallbackRelease: {
-    version: "v1.0.0",
+    version: "v1.1.0",
     downloadUrl: RELEASES_URL,
-    assetName: "PhierDL_1.0.0_x64-setup.exe",
+    assetName: "PhierDL_1.1.0_x64-setup.exe",
     companionZipUrl: RELEASES_URL,
     publishedAt: null as string | null,
     isFallback: true,

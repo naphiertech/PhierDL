@@ -38,6 +38,7 @@ const SETTING_DUPLICATE_POLICY: &str = "duplicate_policy";
 const SETTING_THEME_MODE: &str = "theme_mode";
 const SETTING_ACCENT_COLOR: &str = "accent_color";
 const SETTING_CLOSE_TO_TRAY: &str = "close_to_tray";
+const SETTING_LAUNCH_ON_STARTUP: &str = "launch_on_startup";
 const SETTING_NOTIFY_ON_COMPLETE: &str = "notify_on_complete";
 const SETTING_NOTIFY_ON_FAILURE: &str = "notify_on_failure";
 const SETTING_NOTIFY_ON_NEEDS_REFRESH: &str = "notify_on_needs_refresh";
@@ -1085,6 +1086,9 @@ fn get_settings(conn: &Connection, fallback_dir: &Path) -> Result<AppSettings, E
     if let Some(val) = get_setting(conn, SETTING_CLOSE_TO_TRAY)? {
         s.close_to_tray = val == "true" || val == "1";
     }
+    if let Some(val) = get_setting(conn, SETTING_LAUNCH_ON_STARTUP)? {
+        s.launch_on_startup = val == "true" || val == "1";
+    }
     if let Some(val) = get_setting(conn, SETTING_NOTIFY_ON_COMPLETE)? {
         s.notify_on_complete = val == "true" || val == "1";
     }
@@ -1145,6 +1149,11 @@ fn save_settings(conn: &Connection, s: &AppSettings) -> Result<(), EngineError> 
     set_setting(&tx, SETTING_THEME_MODE, s.theme_mode.as_str())?;
     set_setting(&tx, SETTING_ACCENT_COLOR, &s.accent_color)?;
     set_setting(&tx, SETTING_CLOSE_TO_TRAY, bool_str(s.close_to_tray))?;
+    set_setting(
+        &tx,
+        SETTING_LAUNCH_ON_STARTUP,
+        bool_str(s.launch_on_startup),
+    )?;
     set_setting(
         &tx,
         SETTING_NOTIFY_ON_COMPLETE,

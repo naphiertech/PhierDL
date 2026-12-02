@@ -287,6 +287,8 @@ pub struct AppSettings {
     pub accent_color: String,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub launch_on_startup: bool,
     #[serde(default = "default_true")]
     pub notify_on_complete: bool,
     #[serde(default = "default_true")]
@@ -333,6 +335,7 @@ impl AppSettings {
             theme_mode: ThemeMode::Light,
             accent_color: "monochrome".to_string(),
             close_to_tray: true,
+            launch_on_startup: false,
             notify_on_complete: true,
             notify_on_failure: true,
             notify_on_needs_refresh: true,

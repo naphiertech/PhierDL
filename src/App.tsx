@@ -115,6 +115,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   themeMode: "light",
   accentColor: "monochrome",
   closeToTray: true,
+  launchOnStartup: false,
   notifyOnComplete: true,
   notifyOnFailure: true,
   notifyOnNeedsRefresh: true,

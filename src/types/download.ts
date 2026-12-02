@@ -119,6 +119,7 @@ export interface AppSettings {
   themeMode: ThemeMode;
   accentColor: string;
   closeToTray: boolean;
+  launchOnStartup: boolean;
   notifyOnComplete: boolean;
   notifyOnFailure: boolean;
   notifyOnNeedsRefresh: boolean;
