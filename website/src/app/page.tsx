@@ -1,9 +1,17 @@
 import { LandingPageView } from "@/components/LandingPageView";
-import { fetchLatestRelease } from "@/lib/releases";
+import { fetchLatestRelease, fetchReleaseVersions } from "@/lib/releases";
 
 export const revalidate = 300;
 
 export default async function HomePage() {
-  const release = await fetchLatestRelease();
-  return <LandingPageView release={release} />;
+  const [release, availableVersions] = await Promise.all([
+    fetchLatestRelease(),
+    fetchReleaseVersions(),
+  ]);
+  return (
+    <LandingPageView
+      release={release}
+      availableVersions={availableVersions}
+    />
+  );
 }

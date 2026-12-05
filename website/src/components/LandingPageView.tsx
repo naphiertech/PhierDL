@@ -11,9 +11,13 @@ import type { ReleaseInfo } from "@/lib/releases";
 
 interface LandingPageViewProps {
   release: ReleaseInfo;
+  availableVersions?: readonly string[];
 }
 
-export function LandingPageView({ release }: LandingPageViewProps) {
+export function LandingPageView({
+  release,
+  availableVersions,
+}: LandingPageViewProps) {
   return (
     <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]">
       <Navbar release={release} />
@@ -24,7 +28,10 @@ export function LandingPageView({ release }: LandingPageViewProps) {
         <CompanionSection release={release} />
         <ComparisonSection />
         <FaqSection />
-        <BugReportSection release={release} />
+        <BugReportSection
+          release={release}
+          availableVersions={availableVersions}
+        />
       </main>
       <Footer release={release} />
     </div>

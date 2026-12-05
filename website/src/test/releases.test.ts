@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { SITE_CONFIG } from "@/config/site";
-import { fetchLatestRelease } from "@/lib/releases";
+import {
+  fetchLatestRelease,
+  fetchReleaseVersions,
+  mergeSortedVersions,
+} from "@/lib/releases";
 
 describe("fetchLatestRelease", () => {
   it("prefers the Windows NSIS setup.exe installer and extracts companion zip URL", async () => {
@@ -88,5 +92,40 @@ describe("fetchLatestRelease", () => {
     const release = await fetchLatestRelease(mockFetch);
 
     expect(release).toEqual(SITE_CONFIG.fallbackRelease);
+  });
+});
+
+describe("fetchReleaseVersions", () => {
+  it("merges published GitHub release tags with fallbacks, skips drafts, and sorts SemVer descending", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          { tag_name: "v1.0.0", draft: false },
+          { tag_name: "v1.3.0", draft: true },
+          { tag_name: "v1.2.0", draft: false },
+          { tag_name: "v1.1.0", draft: false },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const versions = await fetchReleaseVersions(mockFetch);
+
+    expect(versions).toEqual(["v1.2.0", "v1.1.0", "v1.0.0"]);
+    expect(mergeSortedVersions(["v1.0.0", "1.2.0", "v1.1.0"])).toEqual([
+      "v1.2.0",
+      "v1.1.0",
+      "v1.0.0",
+    ]);
+  });
+
+  it("returns sorted fallback versions when GitHub releases list fails", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(new Response("rate limited", { status: 403 }));
+
+    const versions = await fetchReleaseVersions(mockFetch);
+
+    expect(versions).toEqual([...SITE_CONFIG.fallbackVersions]);
   });
 });

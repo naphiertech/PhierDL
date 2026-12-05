@@ -21,7 +21,7 @@ import {
   validateBugReportFields,
   WINDOWS_VERSION_OPTIONS,
 } from "@/lib/bug-report-options";
-import type { ReleaseInfo } from "@/lib/releases";
+import { mergeSortedVersions, type ReleaseInfo } from "@/lib/releases";
 
 interface TurnstileApi {
   render: (
@@ -88,6 +88,7 @@ function loadTurnstileScript(): Promise<TurnstileApi | null> {
 
 interface BugReportSectionProps {
   release: ReleaseInfo;
+  availableVersions?: readonly string[];
   turnstileSiteKey?: string;
 }
 
@@ -103,11 +104,19 @@ const INPUT_CLASS =
 
 export function BugReportSection({
   release,
+  availableVersions,
   turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() ?? "",
 }: BugReportSectionProps) {
   const baseId = useId();
+  const versionOptions = mergeSortedVersions(
+    [release.version],
+    availableVersions,
+    SITE_CONFIG.fallbackVersions,
+  );
   const [summary, setSummary] = useState("");
-  const [appVersion, setAppVersion] = useState(release.version);
+  const [appVersion, setAppVersion] = useState(
+    release.version || versionOptions[0] || SITE_CONFIG.fallbackRelease.version,
+  );
   const [windowsVersion, setWindowsVersion] = useState<string>(
     WINDOWS_VERSION_OPTIONS[0],
   );
@@ -452,13 +461,10 @@ export function BugReportSection({
                     >
                       PhierDL version
                     </label>
-                    <input
+                    <select
                       id={`${baseId}-version`}
                       name="appVersion"
-                      type="text"
                       required
-                      maxLength={32}
-                      placeholder="v1.0.0"
                       value={appVersion}
                       aria-invalid={Boolean(fieldErrors.appVersion)}
                       aria-describedby={
@@ -471,7 +477,13 @@ export function BugReportSection({
                         clearFieldError("appVersion");
                       }}
                       className={`font-mono-tabular ${INPUT_CLASS}`}
-                    />
+                    >
+                      {versionOptions.map((ver) => (
+                        <option key={ver} value={ver}>
+                          {ver === release.version ? `${ver} (Latest)` : ver}
+                        </option>
+                      ))}
+                    </select>
                     {fieldErrors.appVersion ? (
                       <p
                         id={`${baseId}-version-err`}

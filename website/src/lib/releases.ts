@@ -1,4 +1,5 @@
 import { SITE_CONFIG } from "@/config/site";
+import { APP_VERSION_PATTERN } from "@/lib/bug-report-options";
 
 export interface ReleaseInfo {
   version: string;
@@ -18,7 +19,43 @@ interface GitHubReleasePayload {
   tag_name?: unknown;
   html_url?: unknown;
   published_at?: unknown;
+  draft?: unknown;
   assets?: unknown;
+}
+
+function parseSemverTuple(tag: string): [number, number, number] | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(tag.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export function mergeSortedVersions(
+  ...lists: ReadonlyArray<readonly string[] | undefined>
+): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const list of lists) {
+    if (!list) continue;
+    for (const raw of list) {
+      const trimmed = raw.trim();
+      if (!trimmed || !APP_VERSION_PATTERN.test(trimmed)) continue;
+      const normalized = trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        merged.push(normalized);
+      }
+    }
+  }
+  return merged.sort((a, b) => {
+    const ta = parseSemverTuple(a);
+    const tb = parseSemverTuple(b);
+    if (ta && tb) {
+      if (tb[0] !== ta[0]) return tb[0] - ta[0];
+      if (tb[1] !== ta[1]) return tb[1] - ta[1];
+      if (tb[2] !== ta[2]) return tb[2] - ta[2];
+    }
+    return b.localeCompare(a);
+  });
 }
 
 type FetchLike = (
@@ -121,6 +158,55 @@ export async function fetchLatestRelease(
     };
   } catch {
     return { ...SITE_CONFIG.fallbackRelease };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function fetchReleaseVersions(
+  fetchImpl: FetchLike = fetch,
+): Promise<string[]> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4000);
+
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "PhierDL-Website",
+  };
+  const ghToken = process.env.GITHUB_RELEASES_TOKEN?.trim();
+  if (ghToken) {
+    headers.Authorization = `Bearer ${ghToken}`;
+  }
+
+  try {
+    const response = await fetchImpl(SITE_CONFIG.github.releasesListApiUrl, {
+      headers,
+      signal: controller.signal,
+      next: { revalidate: 300 },
+    });
+
+    if (!response.ok) {
+      return mergeSortedVersions(SITE_CONFIG.fallbackVersions);
+    }
+
+    const data = (await response.json()) as unknown;
+    if (!Array.isArray(data)) {
+      return mergeSortedVersions(SITE_CONFIG.fallbackVersions);
+    }
+
+    const tags = data
+      .filter(
+        (item): item is GitHubReleasePayload =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          (item as GitHubReleasePayload).draft !== true &&
+          typeof (item as GitHubReleasePayload).tag_name === "string",
+      )
+      .map((item) => String(item.tag_name).trim());
+
+    return mergeSortedVersions(tags, SITE_CONFIG.fallbackVersions);
+  } catch {
+    return mergeSortedVersions(SITE_CONFIG.fallbackVersions);
   } finally {
     clearTimeout(timeout);
   }

@@ -28,9 +28,12 @@ export const SITE_CONFIG = {
     releasesUrl: RELEASES_URL,
     releasesApiUrl:
       "https://api.github.com/repos/naphiertech/PhierDL/releases/latest",
+    releasesListApiUrl:
+      "https://api.github.com/repos/naphiertech/PhierDL/releases?per_page=20",
     extensionSourceUrl: `${REPO_URL}/tree/main/extensions/browser`,
     issuesUrl: `${REPO_URL}/issues`,
   },
+  fallbackVersions: ["v1.2.0", "v1.1.0", "v1.0.0"] as readonly string[],
   fallbackRelease: {
     version: "v1.2.0",
     downloadUrl: RELEASES_URL,

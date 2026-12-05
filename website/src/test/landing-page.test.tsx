@@ -495,6 +495,17 @@ describe("LandingPageView", () => {
       within(bugSection).getByText(/enter a short summary between 6 and 120 characters/i),
     ).toBeInTheDocument();
 
+    // PhierDL version selector lists released desktop versions as a dropdown
+    const versionSelect = within(bugSection).getByLabelText(
+      /phierdl version/i,
+    ) as HTMLSelectElement;
+    expect(versionSelect.tagName).toBe("SELECT");
+    expect(
+      Array.from(versionSelect.options).map((o) => o.value),
+    ).toEqual(expect.arrayContaining(["v1.2.0", "v1.1.0", "v1.0.0"]));
+    await user.selectOptions(versionSelect, "v1.2.0");
+    expect(versionSelect.value).toBe("v1.2.0");
+
     // Fill valid fields and submit
     await user.type(
       within(bugSection).getByLabelText(/short summary/i),
@@ -581,13 +592,11 @@ describe("LandingPageView", () => {
     });
 
     const summaryInput = screen.getByLabelText(/short summary/i);
-    const versionInput = screen.getByLabelText(/phierdl version/i);
+    const versionSelect = screen.getByLabelText(/phierdl version/i);
     const descriptionInput = screen.getByLabelText(/what happened\?/i);
     const submitBtn = screen.getByRole("button", { name: /submit bug report/i });
 
-    // Keyboard mash & bad version are blocked client-side before any POST.
-    await user.clear(versionInput);
-    await user.type(versionInput, "dasdasasdasd");
+    // Keyboard mash is blocked client-side before any POST.
     await user.type(summaryInput, "dasdasasdasdsadasddasdasasdasdsadasd");
     await user.type(
       descriptionInput,
@@ -595,16 +604,12 @@ describe("LandingPageView", () => {
     );
     await user.click(submitBtn);
 
-    expect(
-      screen.getByText(/enter a valid phierdl version/i),
-    ).toBeInTheDocument();
     expect(screen.getByText(/clear, readable summary/i)).toBeInTheDocument();
     expect(screen.getByText(/clear description/i)).toBeInTheDocument();
     expect(postedBodies).toHaveLength(0);
 
     // Fix fields, attempt submit before completing Turnstile -> blocked locally.
-    await user.clear(versionInput);
-    await user.type(versionInput, "v1.0.0");
+    await user.selectOptions(versionSelect, "v1.1.0");
     await user.clear(summaryInput);
     await user.type(summaryInput, "Installer icon missing on taskbar");
     await user.clear(descriptionInput);
