@@ -16,6 +16,13 @@ const ROWS: ComparisonRow[] = [
     legacy: "Proprietary",
   },
   {
+    feature: "BitTorrent & Magnets",
+    phierdl: "Pure-Rust DHT, auto-stop",
+    browser: "None",
+    browserUnsupported: true,
+    legacy: "Separate client",
+  },
+  {
     feature: "Stream Sniffer",
     phierdl: "HLS, DASH, MP4, subs",
     browser: "None",

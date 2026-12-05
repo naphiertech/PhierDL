@@ -81,6 +81,19 @@ const ROW_ONE_RIGHT: StackItem[] = [
     ),
   },
   {
+    id: "librqbit",
+    name: "librqbit",
+    role: "BitTorrent · DHT",
+    icon: (
+      <TechIcon>
+        <circle cx="8" cy="4" r="1.8" />
+        <circle cx="3.8" cy="11.5" r="1.8" />
+        <circle cx="12.2" cy="11.5" r="1.8" />
+        <path d="M7 5.5 4.8 9.9M9 5.5l2.2 4.4M5.6 11.5h4.8" />
+      </TechIcon>
+    ),
+  },
+  {
     id: "rusqlite",
     name: "rusqlite",
     role: "Local SQLite",

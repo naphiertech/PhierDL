@@ -37,7 +37,8 @@ export const TUTORIAL_STEPS: readonly TutorialStepMeta[] = [
     index: 2,
     id: "handoff",
     title: "One-click handoff",
-    caption: "Click the toolbar badge to send non-DRM streams straight to PhierDL.",
+    caption:
+      "Send non-DRM streams, .torrent files, and magnet: links straight to PhierDL.",
     durationMs: SCENE_DURATION_MS,
   },
 ] as const;

@@ -89,8 +89,8 @@ export default function OpenGraphImage() {
               lineHeight: 1.4,
             }}
           >
-            Multi-segment HTTP speed · Universal MV3 HLS/DASH Stream Sniffer ·
-            100% Free &amp; Open Source
+            Multi-segment HTTP · Native BitTorrent &amp; Magnets · Universal
+            Stream Sniffer · 100% Free &amp; Open Source
           </div>
         </div>
 

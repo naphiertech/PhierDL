@@ -16,9 +16,10 @@ const SPONSORS_URL = "https://github.com/sponsors/naphiertech";
 
 export const SITE_CONFIG = {
   name: "PhierDL",
-  tagline: "Fast, local-first Rust download manager & universal stream companion.",
+  tagline:
+    "Fast, local-first Rust download manager with native BitTorrent & universal stream companion.",
   description:
-    "Multi-segment HTTP transfers, universal HLS/DASH Stream Sniffer with demuxed audio preservation, and a crisp Geist monochrome interface. 100% free and open source.",
+    "Multi-segment HTTP transfers, native BitTorrent & magnet links (pure-Rust librqbit), universal HLS/DASH Stream Sniffer with demuxed audio preservation, and a crisp Geist monochrome interface. 100% free and open source.",
   siteUrl: process.env.NEXT_PUBLIC_SITE_URL ?? "https://phierdl.vercel.app",
   github: {
     owner: "naphiertech",

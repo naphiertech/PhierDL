@@ -20,9 +20,10 @@ export function Hero({ release }: HeroProps) {
           Downloads, built in <RustHighlight />.
         </h1>
 
-        <p className="mx-auto mt-5 max-w-[500px] text-[17px] leading-[1.5] text-[var(--color-body)] sm:text-[18px]">
-          Fast multi-segment transfers and a universal stream sniffer. Free,
-          open source, and 100% local.
+        <p className="mx-auto mt-5 max-w-[540px] text-[17px] leading-[1.5] text-[var(--color-body)] sm:text-[18px]">
+          Fast multi-segment HTTP transfers, native BitTorrent &amp; magnet
+          links, and a universal stream sniffer. Free, open source, and 100%
+          local.
         </p>
 
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">

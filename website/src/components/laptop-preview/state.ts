@@ -96,17 +96,17 @@ export const INITIAL_TRANSFERS: DemoTransfer[] = [
     category: "software",
     queueName: "Default",
     status: "completed",
-    protocol: "HTTP · 8 seg",
+    protocol: "Torrent · DHT",
     downloadedMb: 5920,
     totalMb: 5920,
     totalIsEstimate: false,
     percent: 100,
     speedMbps: 0,
     baseSpeedMbps: 0,
-    segmentsLabel: "SHA-256 verified",
+    segmentsLabel: "Auto-stopped · 46 seeds",
     savePath: "Downloads\\PhierDL\\Software",
     detailNote:
-      "Exact disk size verified. Click desktop alert to reveal in folder.",
+      "Pure-Rust BitTorrent (librqbit) with DHT, PEX, and per-file selection. Automatically stops seeding on completion.",
   },
 ];
 

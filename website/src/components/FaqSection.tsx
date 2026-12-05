@@ -19,6 +19,12 @@ const FAQ_ITEMS: readonly FaqItem[] = [
       "PhierDL ships as a free, independently built Windows Installer (.exe) without a paid code-signing certificate yet. Every release publishes SHA256SUMS.txt alongside the installer, and the entire Rust and TypeScript workspace is open source on GitHub.",
   },
   {
+    id: "bittorrent",
+    question: "Does PhierDL support BitTorrent and magnet links?",
+    answer:
+      "Yes. PhierDL includes a lazy-initialized, pure-Rust BitTorrent engine (librqbit) with DHT, PEX, uTP, per-file selection, Windows .torrent/magnet: associations, and instant left-click handoff from the Browser Companion. Seeding stops automatically when a download finishes by default (opt-in with share-ratio caps in Settings → Torrents).",
+  },
+  {
     id: "media-tools",
     question: "Do I need to install yt-dlp or ffmpeg manually?",
     answer:

@@ -136,6 +136,14 @@ describe("LandingPageView", () => {
     expect(
       screen.getAllByText(/chrome:\/\/extensions/i).length,
     ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/BitTorrent & Magnets/i).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByRole("button", {
+        name: /does phierdl support bittorrent and magnet links/i,
+      }),
+    ).toBeInTheDocument();
 
     // Footer "Support the Creator" crediting Naphier with exact links
     const footer = screen.getByRole("contentinfo");
@@ -419,7 +427,7 @@ describe("LandingPageView", () => {
     expect(hlsDone?.percent).toBe(100);
   });
 
-  it("renders the 5-item collapsible FAQ accordion collapsed by default and toggles answers on click", async () => {
+  it("renders the 6-item collapsible FAQ accordion collapsed by default and toggles answers on click", async () => {
     stubBrowserApis(true);
     const user = userEvent.setup();
 
@@ -429,7 +437,7 @@ describe("LandingPageView", () => {
       name: /questions, answered\./i,
     });
     const triggers = within(faqSection).getAllByRole("button");
-    expect(triggers).toHaveLength(5);
+    expect(triggers).toHaveLength(6);
     for (const btn of triggers) {
       expect(btn).toHaveAttribute("aria-expanded", "false");
     }
