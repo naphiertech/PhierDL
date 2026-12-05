@@ -3,7 +3,7 @@ import { ArrowUpDown, RotateCcw, Trash2, X } from "lucide-react";
 
 import type { StatusFilter } from "./Sidebar";
 
-export type KindFilter = "all" | "http" | "media";
+export type KindFilter = "all" | "http" | "media" | "torrent";
 export type SortOption = "default" | "name" | "size" | "speed" | "progress";
 
 interface ListFilterBarProps {
@@ -31,6 +31,7 @@ const KIND_OPTIONS: Array<{ id: KindFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "http", label: "Direct" },
   { id: "media", label: "Media" },
+  { id: "torrent", label: "Torrent" },
 ];
 
 export function ListFilterBar({

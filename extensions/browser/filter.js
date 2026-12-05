@@ -54,6 +54,13 @@ export function isHttpUrl(raw) {
   }
 }
 
+export function isMagnetUrl(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  return lower.startsWith("magnet:?") && lower.includes("xt=urn:");
+}
+
 export function isBlobOrDataUrl(raw) {
   if (typeof raw !== "string" || !raw.trim()) return false;
   const trimmed = raw.trim();
@@ -195,13 +202,19 @@ export function shouldInterceptDownload(item, config) {
     return false;
   }
 
+  const ext = extractExtension(item?.filename || "", url);
+  const isTorrentDownload =
+    ext === "torrent" || mime === "application/x-bittorrent";
+  if (isTorrentDownload) {
+    return true;
+  }
+
   const minBytes = Math.max(0, Number(config.minSizeKb) || 0) * 1024;
   const knownSize = typeof item?.fileSize === "number" && item.fileSize >= 0;
   if (knownSize && minBytes > 0 && item.fileSize < minBytes) {
     return false;
   }
 
-  const ext = extractExtension(item?.filename || "", url);
   const allowList = Array.isArray(config.extensions) ? config.extensions : [];
 
   if (allowList.length > 0) {

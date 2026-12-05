@@ -1518,6 +1518,7 @@ async fn execute_yt_dlp_attempt(
                 speed_bps: record.speed_bps,
                 eta_seconds: record.eta_seconds,
                 segments: Vec::new(),
+                torrent_info: None,
             });
 
             if last_checkpoint.elapsed() >= Duration::from_secs(1) {

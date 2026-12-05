@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,12 +24,18 @@ use crate::model::{
     CreateQueueRequest, DownloadFilter, DownloadKind, DownloadRecord, DownloadStatus,
     DuplicatePolicy, EngineConfig, EngineEvent, GlobalSpeedLimit, ImportLocalFileRequest,
     MediaFormatPreset, MediaProbeResult, MediaToolKind, MediaToolsStatus, ProbeMetadata,
-    QueueRecord, RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
+    QueueRecord, RefreshLinkRequest, ToolConfig, TorrentInfo, TorrentProbeResult,
+    UpdateCategoryRequest, UpdateQueueRequest,
 };
 use crate::probe::{build_header_map, probe_url, resolve_filename, sanitize_filename};
 use crate::rate_limit::RateLimiter;
 use crate::scheduler::{Clock, SystemClock, is_within_schedule, validate_schedule};
 use crate::tools::{detect_media_tools, install_or_update_tool, resolve_managed_bin_dir};
+use crate::torrent::{
+    DEFAULT_MAGNET_PROBE_TIMEOUT, TorrentRuntime, decode_torrent_bytes_b64, has_reached_seed_ratio,
+    is_torrent_input, normalize_torrent_url, parse_magnet_display_name, parse_magnet_info_hash,
+    parse_torrent_bytes_metadata, resolve_torrent_final_path, snapshot_torrent_info,
+};
 use crate::transfer::{
     MIN_SPLIT_SIZE_BYTES, TransferContext, TransferStop, run_multi_segment, run_single_stream,
 };
@@ -37,6 +43,7 @@ use crate::transfer::{
 #[derive(Debug, Clone, Copy)]
 enum StopReason {
     Pause,
+    CompleteSeeding,
     Cancel { delete_part: bool },
     Shutdown,
 }
@@ -128,6 +135,7 @@ struct EngineInner {
     clock: Arc<dyn Clock>,
     managed_bin_dir: PathBuf,
     tool_config: ToolConfig,
+    torrent: Arc<TorrentRuntime>,
     global_limiter: Arc<RateLimiter>,
     global_limit_state: Mutex<GlobalSpeedLimit>,
     settings: Mutex<AppSettings>,
@@ -220,6 +228,16 @@ impl DownloadEngine {
         let shutdown_token = CancellationToken::new();
         let auto_resume = settings.auto_resume_on_startup;
         let managed_bin_dir = resolve_managed_bin_dir(&config.db_path, &tools);
+        let data_dir = config
+            .db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let torrent = Arc::new(TorrentRuntime::new(
+            data_dir,
+            config.default_download_dir.clone(),
+        ));
 
         let inner = Arc::new(EngineInner {
             db,
@@ -228,6 +246,7 @@ impl DownloadEngine {
             clock,
             managed_bin_dir,
             tool_config: tools,
+            torrent,
             global_limiter: Arc::new(RateLimiter::new(effective_bps)),
             global_limit_state: Mutex::new(persisted_limit),
             settings: Mutex::new(settings),
@@ -307,6 +326,100 @@ impl DownloadEngine {
         .await
     }
 
+    /// Probes a `.torrent` file (base64), HTTP `.torrent` URL, or `magnet:` URI for metadata and file list.
+    pub async fn probe_torrent(
+        &self,
+        url_or_magnet: Option<&str>,
+        torrent_bytes_b64: Option<&str>,
+        headers: Option<&BTreeMap<String, String>>,
+    ) -> Result<TorrentProbeResult, EngineError> {
+        let settings = self.get_settings();
+        let limit = self.get_global_speed_limit();
+        let effective_dl = (limit.enabled && limit.limit_bps > 0).then_some(limit.limit_bps);
+        let header_map = match headers {
+            Some(map) if !map.is_empty() => Some(build_header_map(map)?),
+            _ => None,
+        };
+        self.inner
+            .torrent
+            .probe_torrent(
+                &self.inner.client,
+                &settings,
+                effective_dl,
+                url_or_magnet,
+                torrent_bytes_b64,
+                header_map.as_ref(),
+            )
+            .await
+    }
+
+    /// Updates which files are selected inside a torrent (applies live if active and persists to SQLite).
+    pub async fn update_torrent_files(
+        &self,
+        id: &str,
+        selected_indices: Vec<usize>,
+    ) -> Result<DownloadRecord, EngineError> {
+        if selected_indices.is_empty() {
+            return Err(EngineError::InvalidSettings(
+                "select at least one file in the torrent".to_string(),
+            ));
+        }
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
+        if record.kind != DownloadKind::Torrent {
+            return Err(EngineError::InvalidSettings(
+                "file selection is only supported for torrent downloads".to_string(),
+            ));
+        }
+
+        let selected_set: HashSet<usize> = selected_indices.iter().copied().collect();
+        if let Some(tinfo) = record.torrent_info.as_mut() {
+            let mut total = 0u64;
+            for file in &mut tinfo.files {
+                file.selected = selected_set.contains(&file.index);
+                if file.selected {
+                    total = total.saturating_add(file.length);
+                }
+            }
+            if !tinfo.files.is_empty() {
+                record.total_bytes = Some(total);
+            }
+        }
+        record.updated_at = Utc::now().to_rfc3339();
+        self.inner.db.update_download(record.clone()).await?;
+
+        let _ = self
+            .inner
+            .torrent
+            .update_active_files(id, &selected_indices)
+            .await?;
+
+        let _ = self.inner.events.send(EngineEvent::Updated {
+            download: record.clone(),
+        });
+        Ok(record)
+    }
+
+    /// Stops seeding an active seeding torrent and marks it `Completed`.
+    pub async fn stop_seeding(&self, id: &str) -> Result<DownloadRecord, EngineError> {
+        if let Some(rx) = signal_active_stop(&self.inner, id, StopReason::CompleteSeeding) {
+            let _ = rx.await;
+            return self.get_download(id).await;
+        }
+        let mut record = self.inner.db.get_download(id.to_string()).await?;
+        if record.status == DownloadStatus::Seeding {
+            record.speed_bps = 0;
+            transition_status(
+                &self.inner.db,
+                &self.inner.events,
+                &mut record,
+                DownloadStatus::Completed,
+                None,
+            )
+            .await?;
+        }
+        Ok(record)
+    }
+
     pub async fn list_downloads(&self) -> Result<Vec<DownloadRecord>, EngineError> {
         let mut records = self.inner.db.list_downloads().await?;
         populate_file_missing_batch(&mut records).await;
@@ -358,6 +471,8 @@ impl DownloadEngine {
             None
         };
         self.inner.global_limiter.set_limit(effective);
+        let upload_limit = self.get_settings().torrent_upload_limit_bps;
+        self.inner.torrent.apply_rate_limits(effective, upload_limit);
         let _ = self
             .inner
             .events
@@ -444,6 +559,11 @@ impl DownloadEngine {
                 .unwrap_or_else(|e| e.into_inner());
             *guard = next.clone();
         }
+        let limit = self.get_global_speed_limit();
+        let effective_dl = (limit.enabled && limit.limit_bps > 0).then_some(limit.limit_bps);
+        self.inner
+            .torrent
+            .apply_rate_limits(effective_dl, next.torrent_upload_limit_bps);
         let _ = self.inner.events.send(EngineEvent::SettingsUpdated {
             settings: next.clone(),
         });
@@ -463,6 +583,11 @@ impl DownloadEngine {
                 .unwrap_or_else(|e| e.into_inner());
             *guard = next.clone();
         }
+        let limit = self.get_global_speed_limit();
+        let effective_dl = (limit.enabled && limit.limit_bps > 0).then_some(limit.limit_bps);
+        self.inner
+            .torrent
+            .apply_rate_limits(effective_dl, next.torrent_upload_limit_bps);
         let _ = self.inner.events.send(EngineEvent::SettingsUpdated {
             settings: next.clone(),
         });
@@ -808,13 +933,125 @@ impl DownloadEngine {
         Ok(updated)
     }
 
-    /// Validates, categorizes, enforces duplicate policy, persists, and enqueues a new HTTP/HTTPS download.
+    /// Validates, categorizes, enforces duplicate policy, persists, and enqueues a new HTTP/HTTPS, media, or torrent download.
     pub async fn add_download(
         &self,
         req: AddDownloadRequest,
     ) -> Result<DownloadRecord, EngineError> {
-        let parsed = validate_http_url(&req.url)?;
-        let _ = build_header_map(&req.headers)?;
+        let is_torrent = req.kind == DownloadKind::Torrent
+            || req
+                .torrent_bytes_b64
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || is_torrent_input(&req.url)
+            || req
+                .filename
+                .as_deref()
+                .is_some_and(|f| f.trim().to_ascii_lowercase().ends_with(".torrent"));
+
+        let mut cached_torrent_bytes: Option<Vec<u8>> = None;
+        let mut initial_torrent_info: Option<TorrentInfo> = None;
+        let mut initial_total_bytes: Option<u64> = None;
+
+        let normalized_url = if is_torrent {
+            if let Some(encoded) = req
+                .torrent_bytes_b64
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let raw_bytes = decode_torrent_bytes_b64(encoded)?;
+                let parsed_meta = parse_torrent_bytes_metadata(&raw_bytes)?;
+                let selected_set: Option<HashSet<usize>> = req
+                    .torrent_selected_files
+                    .as_ref()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| v.iter().copied().collect());
+                let mut files = parsed_meta.files;
+                let mut total = 0u64;
+                for f in &mut files {
+                    if let Some(ref set) = selected_set {
+                        f.selected = set.contains(&f.index);
+                    }
+                    if f.selected {
+                        total = total.saturating_add(f.length);
+                    }
+                }
+                initial_total_bytes = Some(total);
+                initial_torrent_info = Some(TorrentInfo {
+                    info_hash: parsed_meta.info_hash.clone(),
+                    is_private: parsed_meta.is_private,
+                    files,
+                    ..TorrentInfo::default()
+                });
+                cached_torrent_bytes = Some(raw_bytes);
+                if req.url.trim().is_empty() {
+                    format!("magnet:?xt=urn:btih:{}", parsed_meta.info_hash)
+                } else {
+                    normalize_torrent_url(&req.url).unwrap_or_else(|_| {
+                        format!("magnet:?xt=urn:btih:{}", parsed_meta.info_hash)
+                    })
+                }
+            } else {
+                let norm = normalize_torrent_url(&req.url)?;
+                if norm.starts_with("http://") || norm.starts_with("https://") {
+                    let hdrs = if req.headers.is_empty() {
+                        None
+                    } else {
+                        build_header_map(&req.headers).ok()
+                    };
+                    let mut req_builder = self.inner.client.get(&norm);
+                    if let Some(ref map) = hdrs {
+                        req_builder = req_builder.headers(map.clone());
+                    }
+                    if let Ok(Ok(resp)) = tokio::time::timeout(
+                        DEFAULT_MAGNET_PROBE_TIMEOUT,
+                        req_builder.send(),
+                    )
+                    .await
+                        && resp.status().is_success()
+                        && let Ok(body) = resp.bytes().await
+                        && let Ok(parsed_meta) = parse_torrent_bytes_metadata(&body)
+                    {
+                        let selected_set: Option<HashSet<usize>> = req
+                            .torrent_selected_files
+                            .as_ref()
+                            .filter(|v| !v.is_empty())
+                            .map(|v| v.iter().copied().collect());
+                        let mut files = parsed_meta.files;
+                        let mut total = 0u64;
+                        for f in &mut files {
+                            if let Some(ref set) = selected_set {
+                                f.selected = set.contains(&f.index);
+                            }
+                            if f.selected {
+                                total = total.saturating_add(f.length);
+                            }
+                        }
+                        initial_total_bytes = Some(total);
+                        initial_torrent_info = Some(TorrentInfo {
+                            info_hash: parsed_meta.info_hash,
+                            is_private: parsed_meta.is_private,
+                            files,
+                            ..TorrentInfo::default()
+                        });
+                        cached_torrent_bytes = Some(body.to_vec());
+                    }
+                }
+                if initial_torrent_info.is_none() {
+                    let info_hash = parse_magnet_info_hash(&norm).unwrap_or_default();
+                    initial_torrent_info = Some(TorrentInfo {
+                        info_hash,
+                        ..TorrentInfo::default()
+                    });
+                }
+                norm
+            }
+        } else {
+            let parsed = validate_http_url(&req.url)?;
+            let _ = build_header_map(&req.headers)?;
+            parsed.to_string()
+        };
 
         let expected_checksum = match req.expected_checksum.as_deref().map(str::trim) {
             Some(raw) if !raw.is_empty() => {
@@ -835,7 +1072,12 @@ impl DownloadEngine {
         let settings = self.get_settings();
         let categories = self.inner.db.list_categories().await?;
 
-        let is_media = req.kind == DownloadKind::Media;
+        let effective_kind = if is_torrent {
+            DownloadKind::Torrent
+        } else {
+            req.kind
+        };
+        let is_media = effective_kind == DownloadKind::Media;
         let media_preset = if is_media {
             Some(req.media_format.unwrap_or(MediaFormatPreset::BestMp4))
         } else {
@@ -862,13 +1104,29 @@ impl DownloadEngine {
                 None => sanitize_filename(name),
             });
 
-        let initial_filename = match (explicit_filename.as_deref(), media_preset) {
-            (Some(name), _) => name.to_string(),
-            (None, Some(preset)) => ensure_media_filename(
-                &resolve_filename(None, None, parsed.as_str()),
-                preset,
-            ),
-            (None, None) => resolve_filename(None, None, parsed.as_str()),
+        let initial_filename = if is_torrent {
+            if let Some(name) = explicit_filename.as_deref() {
+                name.to_string()
+            } else if let Some(ref raw_bytes) = cached_torrent_bytes
+                && let Ok(meta) = parse_torrent_bytes_metadata(raw_bytes)
+            {
+                sanitize_filename(&meta.name)
+            } else if let Some(dn) = parse_magnet_display_name(&normalized_url) {
+                sanitize_filename(&dn)
+            } else if let Some(hash) = parse_magnet_info_hash(&normalized_url) {
+                format!("torrent-{hash}")
+            } else {
+                resolve_filename(None, None, &normalized_url)
+            }
+        } else {
+            match (explicit_filename.as_deref(), media_preset) {
+                (Some(name), _) => name.to_string(),
+                (None, Some(preset)) => ensure_media_filename(
+                    &resolve_filename(None, None, &normalized_url),
+                    preset,
+                ),
+                (None, None) => resolve_filename(None, None, &normalized_url),
+            }
         };
 
         let matched_category = req
@@ -887,7 +1145,19 @@ impl DownloadEngine {
                     None
                 }
             })
-            .or_else(|| classify_filename(&initial_filename, &categories));
+            .or_else(|| {
+                if is_torrent {
+                    // Single-file torrents inherit category routing; multi-file torrents stay in the chosen folder.
+                    let single_name = initial_torrent_info
+                        .as_ref()
+                        .filter(|t| t.files.len() == 1)
+                        .and_then(|t| t.files.first())
+                        .map(|f| f.path.as_str());
+                    single_name.and_then(|p| classify_filename(p, &categories))
+                } else {
+                    classify_filename(&initial_filename, &categories)
+                }
+            });
         let category_id = matched_category.map(|c| c.id.clone());
 
         let explicit_dir = req
@@ -899,12 +1169,17 @@ impl DownloadEngine {
             Some(dir) => (dir, false),
             None => {
                 let base_dir = PathBuf::from(&settings.default_download_dir);
-                if settings.auto_categorize {
+                if settings.auto_categorize && !is_torrent {
                     if let Some(cat) = matched_category {
                         (resolve_category_dir(&base_dir, cat), true)
                     } else {
                         (base_dir, true)
                     }
+                } else if settings.auto_categorize
+                    && is_torrent
+                    && let Some(cat) = matched_category
+                {
+                    (resolve_category_dir(&base_dir, cat), false)
                 } else {
                     (base_dir, false)
                 }
@@ -918,7 +1193,7 @@ impl DownloadEngine {
         }
 
         let effective_policy = req.duplicate_policy.unwrap_or(settings.duplicate_policy);
-        if effective_policy == DuplicatePolicy::Prompt {
+        if !is_torrent && effective_policy == DuplicatePolicy::Prompt {
             let candidate = dest_dir.join(&initial_filename);
             if path_is_occupied(&candidate).await? {
                 return Err(EngineError::DuplicateFile {
@@ -943,13 +1218,13 @@ impl DownloadEngine {
         let now = Utc::now().to_rfc3339();
         let record = DownloadRecord {
             id: Uuid::new_v4().to_string(),
-            url: parsed.to_string(),
+            url: normalized_url,
             final_url: None,
             filename: initial_filename,
             destination_dir: dest_dir.to_string_lossy().into_owned(),
             temp_path: None,
             final_path: None,
-            total_bytes: None,
+            total_bytes: initial_total_bytes,
             downloaded_bytes: 0,
             speed_bps: 0,
             eta_seconds: None,
@@ -972,16 +1247,23 @@ impl DownloadEngine {
             retry_count: 0,
             segments: Vec::new(),
             file_missing: false,
-            kind: req.kind,
+            kind: effective_kind,
             media_format: media_preset,
             media_format_label,
             media_playlist: is_media && req.media_playlist,
+            torrent_info: initial_torrent_info,
             created_at: now.clone(),
             updated_at: now,
             completed_at: None,
         };
 
         self.inner.db.insert_download(record.clone()).await?;
+        if let Some(bytes) = cached_torrent_bytes {
+            self.inner
+                .db
+                .save_torrent_source(record.id.clone(), bytes)
+                .await?;
+        }
         self.inner
             .pending_launches
             .lock()
@@ -1212,6 +1494,7 @@ impl DownloadEngine {
             media_format: None,
             media_format_label: None,
             media_playlist: false,
+            torrent_info: None,
             created_at: now.clone(),
             updated_at: now.clone(),
             completed_at: Some(now),
@@ -1346,7 +1629,19 @@ impl DownloadEngine {
             && let Some(final_path) = record.final_path.as_deref()
             && tokio::fs::try_exists(final_path).await.unwrap_or(false)
         {
-            let _ = tokio::fs::remove_file(final_path).await;
+            if record.kind == DownloadKind::Torrent {
+                let target = Path::new(final_path);
+                let base_dest = Path::new(&record.destination_dir);
+                if target.is_dir() {
+                    if target != base_dest {
+                        let _ = tokio::fs::remove_dir_all(target).await;
+                    }
+                } else {
+                    let _ = tokio::fs::remove_file(target).await;
+                }
+            } else {
+                let _ = tokio::fs::remove_file(final_path).await;
+            }
         }
 
         self.inner.db.delete_download(id.to_string()).await?;
@@ -1368,6 +1663,9 @@ impl DownloadEngine {
                 from: record.status,
                 to: DownloadStatus::Queued,
             });
+        }
+        if record.kind == DownloadKind::Torrent {
+            return self.resume_download(id).await;
         }
         let part_exists = match record.temp_path.as_deref() {
             Some(p) => tokio::fs::try_exists(p).await.unwrap_or(false),
@@ -1655,6 +1953,7 @@ impl DownloadEngine {
         for rx in receivers {
             let _ = rx.await;
         }
+        self.inner.torrent.shutdown().await;
     }
 }
 
@@ -2042,6 +2341,18 @@ async fn run_download_lifecycle(
                     )
                     .await;
                 }
+                Some(StopReason::CompleteSeeding) => {
+                    record.speed_bps = 0;
+                    record.eta_seconds = Some(0);
+                    let _ = transition_status(
+                        &ctx.db,
+                        &ctx.events,
+                        &mut record,
+                        DownloadStatus::Completed,
+                        None,
+                    )
+                    .await;
+                }
                 Some(StopReason::Pause | StopReason::Shutdown) | None => {
                     let _ = transition_status(
                         &ctx.db,
@@ -2117,6 +2428,10 @@ async fn execute_download(
 
     if ctx.cancel.is_cancelled() {
         return Ok(TransferStop::Cancelled);
+    }
+
+    if record.kind == DownloadKind::Torrent {
+        return run_torrent_transfer(inner, ctx, record).await;
     }
 
     if record.kind == DownloadKind::Media {
@@ -2326,6 +2641,255 @@ async fn execute_download(
     info!(download_id = %record.id, bytes = record.downloaded_bytes, "download completed");
     transition_status(&ctx.db, &ctx.events, record, DownloadStatus::Completed, None).await?;
     Ok(TransferStop::Completed)
+}
+
+async fn run_torrent_transfer(
+    inner: &EngineInner,
+    ctx: &TransferContext,
+    record: &mut DownloadRecord,
+) -> Result<TransferStop, EngineError> {
+    let settings = inner
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let global_limit = *inner
+        .global_limit_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let effective_dl = (global_limit.enabled && global_limit.limit_bps > 0)
+        .then_some(global_limit.limit_bps);
+
+    let cached_bytes = inner
+        .db
+        .get_torrent_source(record.id.clone())
+        .await
+        .unwrap_or(None);
+
+    let only_files: Option<Vec<usize>> = record.torrent_info.as_ref().and_then(|info| {
+        if info.files.is_empty() || info.files.iter().all(|f| f.selected) {
+            None
+        } else {
+            Some(
+                info.files
+                    .iter()
+                    .filter(|f| f.selected)
+                    .map(|f| f.index)
+                    .collect(),
+            )
+        }
+    });
+
+    let dest_dir = PathBuf::from(&record.destination_dir);
+    let session = tokio::select! {
+        biased;
+        () = ctx.cancel.cancelled() => return Ok(TransferStop::Cancelled),
+        res = inner.torrent.get_or_init_session(&settings, effective_dl) => res?,
+    };
+
+    let (rqbit_id, handle) = tokio::select! {
+        biased;
+        () = ctx.cancel.cancelled() => return Ok(TransferStop::Cancelled),
+        res = inner.torrent.add_to_session(
+            &session,
+            &record.url,
+            cached_bytes.clone(),
+            &dest_dir,
+            only_files,
+        ) => res?,
+    };
+
+    inner.torrent.register_active(&record.id, Arc::clone(&handle));
+
+    let mut source_cached = cached_bytes.is_some();
+    let mut last_checkpoint = std::time::Instant::now();
+    let mut ticker = tokio::time::interval(Duration::from_millis(500));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => {
+                let _ = inner.torrent.unregister_active(&record.id);
+                let delete_files = matches!(
+                    inner
+                        .active
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&record.id)
+                        .and_then(|h| *h.stop_reason.lock().unwrap_or_else(|e| e.into_inner())),
+                    Some(StopReason::Cancel { delete_part: true })
+                );
+                if !delete_files {
+                    let _ = session.pause(&handle).await;
+                }
+                inner.torrent.remove_from_session(rqbit_id, delete_files).await;
+                record.speed_bps = 0;
+                record.eta_seconds = None;
+                return Ok(TransferStop::Cancelled);
+            }
+            _ = ticker.tick() => {
+                let stats = handle.stats();
+
+                if !source_cached {
+                    let maybe_bytes = handle
+                        .with_metadata(|meta| {
+                            if meta.torrent_bytes.is_empty() {
+                                None
+                            } else {
+                                Some(meta.torrent_bytes.to_vec())
+                            }
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(bytes) = maybe_bytes {
+                        let _ = inner
+                            .db
+                            .save_torrent_source(record.id.clone(), bytes)
+                            .await;
+                        source_cached = true;
+                    }
+                }
+
+                let tinfo = snapshot_torrent_info(&handle, &stats);
+                if let Some(resolved_name) = handle.name()
+                    && !resolved_name.trim().is_empty()
+                {
+                    let clean = sanitize_filename(&resolved_name);
+                    if record.filename != clean {
+                        record.filename = clean;
+                    }
+                }
+                if stats.total_bytes > 0 {
+                    record.total_bytes = Some(stats.total_bytes);
+                }
+                record.downloaded_bytes = stats.progress_bytes;
+                let (dl_bps, eta_secs) = if let Some(live) = &stats.live {
+                    let bps = live.download_speed.as_bytes();
+                    let eta = live
+                        .time_remaining
+                        .as_ref()
+                        .and_then(|_| {
+                            stats
+                                .total_bytes
+                                .saturating_sub(stats.progress_bytes)
+                                .checked_div(bps)
+                        })
+                        .filter(|&v| v > 0);
+                    (bps, eta)
+                } else {
+                    (0, None)
+                };
+                record.speed_bps = dl_bps;
+                record.eta_seconds = eta_secs;
+                let resolved_path =
+                    resolve_torrent_final_path(&dest_dir, &record.filename, &tinfo.files);
+                record.final_path = Some(resolved_path.to_string_lossy().into_owned());
+                record.torrent_info = Some(tinfo.clone());
+
+                match stats.state {
+                    librqbit::TorrentStatsState::Error => {
+                        let msg = stats
+                            .error
+                            .unwrap_or_else(|| "torrent engine encountered an error".to_string());
+                        let _ = inner.torrent.unregister_active(&record.id);
+                        inner.torrent.remove_from_session(rqbit_id, false).await;
+                        return Err(EngineError::Torrent(msg));
+                    }
+                    librqbit::TorrentStatsState::Initializing { .. } => {
+                        if record.status == DownloadStatus::Probing {
+                            let _ = transition_status(
+                                &ctx.db,
+                                &ctx.events,
+                                record,
+                                DownloadStatus::Verifying,
+                                None,
+                            )
+                            .await;
+                        }
+                    }
+                    librqbit::TorrentStatsState::Live => {
+                        if stats.finished {
+                            let live_settings = inner
+                                .settings
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            let denom = stats.progress_bytes.max(stats.total_bytes);
+                            let should_stop = !live_settings.torrent_seed_on_complete
+                                || has_reached_seed_ratio(
+                                    stats.uploaded_bytes,
+                                    denom,
+                                    live_settings.torrent_max_seed_ratio_percent,
+                                );
+                            if should_stop {
+                                let _ = inner.torrent.unregister_active(&record.id);
+                                let _ = session.pause(&handle).await;
+                                inner.torrent.remove_from_session(rqbit_id, false).await;
+                                record.speed_bps = 0;
+                                record.eta_seconds = Some(0);
+                                record.file_missing = false;
+                                if let Some(info) = record.torrent_info.as_mut() {
+                                    info.upload_speed_bps = 0;
+                                    info.peers_connected = 0;
+                                    info.seeders_connected = 0;
+                                }
+                                transition_status(
+                                    &ctx.db,
+                                    &ctx.events,
+                                    record,
+                                    DownloadStatus::Completed,
+                                    None,
+                                )
+                                .await?;
+                                return Ok(TransferStop::Completed);
+                            } else if record.status != DownloadStatus::Seeding {
+                                record.speed_bps = 0;
+                                record.eta_seconds = Some(0);
+                                transition_status(
+                                    &ctx.db,
+                                    &ctx.events,
+                                    record,
+                                    DownloadStatus::Seeding,
+                                    None,
+                                )
+                                .await?;
+                            }
+                        } else if record.status != DownloadStatus::Downloading {
+                            transition_status(
+                                &ctx.db,
+                                &ctx.events,
+                                record,
+                                DownloadStatus::Downloading,
+                                None,
+                            )
+                            .await?;
+                        }
+                    }
+                    librqbit::TorrentStatsState::Paused => {}
+                }
+
+                let _ = ctx.events.send(EngineEvent::Progress {
+                    id: record.id.clone(),
+                    downloaded_bytes: record.downloaded_bytes,
+                    total_bytes: record.total_bytes,
+                    total_bytes_is_estimate: false,
+                    fragment_index: None,
+                    fragment_count: None,
+                    speed_bps: record.speed_bps,
+                    eta_seconds: record.eta_seconds,
+                    segments: Vec::new(),
+                    torrent_info: Some(tinfo),
+                });
+
+                if last_checkpoint.elapsed() >= Duration::from_secs(2) {
+                    record.updated_at = Utc::now().to_rfc3339();
+                    let _ = ctx.db.update_download(record.clone()).await;
+                    last_checkpoint = std::time::Instant::now();
+                }
+            }
+        }
+    }
 }
 
 async fn ensure_category_dirs(base_dir: &Path, categories: &[CategoryRecord]) {

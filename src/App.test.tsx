@@ -19,6 +19,7 @@ import type {
   EngineEvent,
   NotificationClickEvent,
   QueueRecord,
+  TorrentOpenEvent,
   UpdateProgressEvent,
 } from "./types/download";
 
@@ -53,6 +54,13 @@ const mocks = vi.hoisted(() => ({
   getMediaToolsStatus: vi.fn(),
   installMediaTool: vi.fn(),
   probeMediaUrl: vi.fn(),
+  probeTorrent: vi.fn(),
+  updateTorrentFiles: vi.fn(),
+  stopSeeding: vi.fn(),
+  pickTorrentFile: vi.fn(),
+  readLocalTorrentFile: vi.fn(),
+  takePendingTorrentOpens: vi.fn(),
+  registerTorrentAssociations: vi.fn(),
   listQueues: vi.fn(),
   createQueue: vi.fn(),
   updateQueue: vi.fn(),
@@ -69,10 +77,12 @@ const mocks = vi.hoisted(() => ({
   subscribeEngineEvents: vi.fn(),
   subscribeClipboardUrls: vi.fn(),
   subscribeBrowserHandoffs: vi.fn(),
+  subscribeTorrentOpens: vi.fn(),
   subscribeNotificationClicks: vi.fn(),
   emit: null as ((event: EngineEvent) => void) | null,
   emitClipboard: null as ((event: ClipboardUrlEvent) => void) | null,
   emitHandoff: null as ((event: BrowserHandoffEvent) => void) | null,
+  emitTorrentOpen: null as ((event: TorrentOpenEvent) => void) | null,
   emitNotificationClick: null as
     | ((event: NotificationClickEvent) => void)
     | null,
@@ -113,6 +123,13 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     getMediaToolsStatus: mocks.getMediaToolsStatus,
     installMediaTool: mocks.installMediaTool,
     probeMediaUrl: mocks.probeMediaUrl,
+    probeTorrent: mocks.probeTorrent,
+    updateTorrentFiles: mocks.updateTorrentFiles,
+    stopSeeding: mocks.stopSeeding,
+    pickTorrentFile: mocks.pickTorrentFile,
+    readLocalTorrentFile: mocks.readLocalTorrentFile,
+    takePendingTorrentOpens: mocks.takePendingTorrentOpens,
+    registerTorrentAssociations: mocks.registerTorrentAssociations,
     listQueues: mocks.listQueues,
     createQueue: mocks.createQueue,
     updateQueue: mocks.updateQueue,
@@ -129,6 +146,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     subscribeEngineEvents: mocks.subscribeEngineEvents,
     subscribeClipboardUrls: mocks.subscribeClipboardUrls,
     subscribeBrowserHandoffs: mocks.subscribeBrowserHandoffs,
+    subscribeTorrentOpens: mocks.subscribeTorrentOpens,
     subscribeNotificationClicks: mocks.subscribeNotificationClicks,
   };
 });
@@ -154,6 +172,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   clipboardMonitorEnabled: false,
   loopbackPort: 47832,
   loopbackAuthToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  torrentDhtEnabled: true,
+  torrentSeedOnComplete: false,
+  torrentMaxSeedRatioPercent: 100,
+  torrentUploadLimitBps: 0,
+  torrentListenPort: 0,
 };
 
 const DEFAULT_QUEUES: QueueRecord[] = [
@@ -247,6 +270,7 @@ describe("PhierDL App", () => {
     mocks.emit = null;
     mocks.emitClipboard = null;
     mocks.emitHandoff = null;
+    mocks.emitTorrentOpen = null;
     mocks.emitNotificationClick = null;
     mocks.emitUpdateProgress = null;
     mocks.getAppVersion.mockResolvedValue("1.0.0");
@@ -356,6 +380,41 @@ describe("PhierDL App", () => {
     });
     mocks.listQueues.mockResolvedValue([...DEFAULT_QUEUES]);
     mocks.listCategories.mockResolvedValue([...DEFAULT_CATEGORIES]);
+    mocks.takePendingTorrentOpens.mockResolvedValue([]);
+    mocks.registerTorrentAssociations.mockResolvedValue(undefined);
+    mocks.pickTorrentFile.mockResolvedValue(null);
+    mocks.probeTorrent.mockResolvedValue({
+      infoHash: "0123456789abcdef0123456789abcdef01234567",
+      name: "ubuntu-24.04.iso",
+      totalBytes: 2048,
+      isPrivate: false,
+      trackers: ["udp://tracker.opentrackr.org:1337"],
+      files: [
+        {
+          index: 0,
+          path: "ubuntu-24.04.iso",
+          length: 1536,
+          downloadedBytes: 0,
+          selected: true,
+        },
+        {
+          index: 1,
+          path: "SHA256SUMS",
+          length: 512,
+          downloadedBytes: 0,
+          selected: true,
+        },
+      ],
+      torrentBytesB64: "ZDE6YQ==",
+    });
+    mocks.subscribeTorrentOpens.mockImplementation(
+      async (handler: (event: TorrentOpenEvent) => void) => {
+        mocks.emitTorrentOpen = handler;
+        return () => {
+          mocks.emitTorrentOpen = null;
+        };
+      },
+    );
     mocks.getGlobalSpeedLimit.mockResolvedValue({
       enabled: false,
       limitBps: 0,
@@ -2079,5 +2138,200 @@ describe("PhierDL App", () => {
       expect(mocks.installMediaTool).toHaveBeenCalledWith("yt_dlp");
       expect(mocks.installMediaTool).toHaveBeenCalledWith("deno");
     });
+  });
+
+  it("supports picking a .torrent file with per-file selection, Torrent kind filter, and Stop seeding", async () => {
+    const user = userEvent.setup();
+    const seedingTorrent = makeRecord({
+      id: "tor-1",
+      kind: "torrent",
+      url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+      filename: "ubuntu-24.04.iso",
+      status: "seeding",
+      downloadedBytes: 1536,
+      totalBytes: 1536,
+      torrentInfo: {
+        infoHash: "0123456789abcdef0123456789abcdef01234567",
+        uploadedBytes: 768,
+        uploadSpeedBps: 51200,
+        peersConnected: 4,
+        seedersConnected: 2,
+        peersSeen: 10,
+        shareRatio: 0.5,
+        isPrivate: false,
+        files: [
+          {
+            index: 0,
+            path: "ubuntu-24.04.iso",
+            length: 1536,
+            downloadedBytes: 1536,
+            selected: true,
+          },
+          {
+            index: 1,
+            path: "SHA256SUMS",
+            length: 512,
+            downloadedBytes: 0,
+            selected: false,
+          },
+        ],
+      },
+    });
+    const httpItem = makeRecord({
+      id: "http-1",
+      kind: "http",
+      filename: "notes.pdf",
+      status: "completed",
+    });
+    mocks.listDownloads.mockResolvedValue([seedingTorrent, httpItem]);
+    mocks.pickTorrentFile.mockResolvedValue({
+      url: null,
+      torrentBytesB64: "ZDE6YQ==",
+      filename: "ubuntu-24.04.torrent",
+    });
+    mocks.addDownload.mockResolvedValue(
+      makeRecord({
+        id: "tor-2",
+        kind: "torrent",
+        filename: "ubuntu-24.04.iso",
+        status: "queued",
+      }),
+    );
+    mocks.stopSeeding.mockResolvedValue({
+      ...seedingTorrent,
+      status: "completed",
+    });
+
+    render(<App />);
+
+    // Filter to Torrent kind only.
+    const torrentPill = await screen.findByRole("radio", {
+      name: /^torrent$/i,
+    });
+    await user.click(torrentPill);
+    expect(screen.getByText("ubuntu-24.04.iso")).toBeInTheDocument();
+    expect(screen.queryByText("notes.pdf")).not.toBeInTheDocument();
+
+    // Stop seeding directly from the row action.
+    await user.click(
+      screen.getByRole("button", { name: /stop seeding ubuntu-24\.04\.iso/i }),
+    );
+    expect(mocks.stopSeeding).toHaveBeenCalledWith("tor-1");
+
+    // Open Add Download dialog, pick a local .torrent file, deselect second file, and submit.
+    await user.click(screen.getByRole("button", { name: /new download/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: /open \.torrent file/i }),
+    );
+    const secondFileCheckbox = await within(dialog).findByRole("checkbox", {
+      name: /sha256sums/i,
+    });
+    await user.click(secondFileCheckbox);
+    await user.click(
+      within(dialog).getByRole("button", { name: /^download$/i }),
+    );
+
+    await waitFor(() => {
+      expect(mocks.addDownload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "torrent",
+          torrentBytesB64: "ZDE6YQ==",
+          torrentSelectedFiles: [0],
+        }),
+      );
+    });
+  });
+
+  it("saves Torrents settings and registers magnet/.torrent associations", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    const torrentsSection = await screen.findByRole("region", {
+      name: /torrents/i,
+    });
+    const seedCheckbox = within(torrentsSection).getByRole("checkbox", {
+      name: /continue seeding after download completes/i,
+    });
+    expect(seedCheckbox).not.toBeChecked();
+    await user.click(seedCheckbox);
+
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          torrentSeedOnComplete: true,
+        }),
+      );
+    });
+
+    await user.click(
+      within(torrentsSection).getByRole("button", {
+        name: /register magnet: & \.torrent handler/i,
+      }),
+    );
+    expect(mocks.registerTorrentAssociations).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats extensionless .torrent browser handoffs as torrents with browser headers and hides Probe as media", async () => {
+    mocks.probeTorrent.mockResolvedValue({
+      infoHash: "0615c439f33d1156f7bd129f18887678f09128a5",
+      name: "Demo Movie (2026) [1080p]",
+      totalBytes: 1_750_000_000,
+      isPrivate: false,
+      trackers: ["udp://tracker.opentrackr.org:1337"],
+      files: [
+        {
+          index: 0,
+          path: "Demo.Movie.2026.1080p.mp4",
+          length: 1_750_000_000,
+          downloadedBytes: 0,
+          selected: true,
+        },
+      ],
+      torrentBytesB64: "ZDE6YQ==",
+    });
+
+    render(<App />);
+    await waitFor(() => expect(mocks.emitHandoff).not.toBeNull());
+
+    act(() => {
+      mocks.emitHandoff?.({
+        url: "https://yts.pw/torrent/download/0615C439F33D1156F7BD129F18887678F09128A5",
+        filename: "Demo Movie (2026) [1080p].torrent",
+        fileSize: null,
+        mime: "application/octet-stream",
+        referer: "https://yts.pw/movies/demo-2026",
+        headers: {
+          Referer: "https://yts.pw/movies/demo-2026",
+          Cookie: "cf=ok",
+        },
+        expectedChecksum: null,
+        queueId: "default",
+        source: "browser",
+      });
+    });
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: /add torrent/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: /probe as media/i }),
+    ).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(mocks.probeTorrent).toHaveBeenCalledWith(
+        "https://yts.pw/torrent/download/0615C439F33D1156F7BD129F18887678F09128A5",
+        null,
+        {
+          Referer: "https://yts.pw/movies/demo-2026",
+          Cookie: "cf=ok",
+        },
+      );
+    });
+    expect(
+      await within(dialog).findByText("Demo.Movie.2026.1080p.mp4"),
+    ).toBeInTheDocument();
   });
 });

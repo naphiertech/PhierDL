@@ -10,6 +10,7 @@ pub enum DownloadStatus {
     Queued,
     Probing,
     Downloading,
+    Seeding,
     Paused,
     NeedsRefresh,
     Verifying,
@@ -24,6 +25,7 @@ impl DownloadStatus {
             Self::Queued => "queued",
             Self::Probing => "probing",
             Self::Downloading => "downloading",
+            Self::Seeding => "seeding",
             Self::Paused => "paused",
             Self::NeedsRefresh => "needs_refresh",
             Self::Verifying => "verifying",
@@ -38,6 +40,7 @@ impl DownloadStatus {
             "queued" => Some(Self::Queued),
             "probing" => Some(Self::Probing),
             "downloading" => Some(Self::Downloading),
+            "seeding" => Some(Self::Seeding),
             "paused" => Some(Self::Paused),
             "needs_refresh" => Some(Self::NeedsRefresh),
             "verifying" => Some(Self::Verifying),
@@ -57,13 +60,14 @@ impl DownloadStatus {
                 | (Probing, Downloading | Paused | NeedsRefresh | Failed | Cancelled)
                 | (
                     Downloading,
-                    Verifying | Completed | Paused | NeedsRefresh | Failed | Cancelled
+                    Verifying | Seeding | Completed | Paused | NeedsRefresh | Failed | Cancelled
                 )
-                | (Paused, Queued | Probing | Downloading | Cancelled | Failed)
+                | (Seeding, Completed | Paused | Cancelled | Failed)
+                | (Paused, Queued | Probing | Downloading | Seeding | Cancelled | Failed)
                 | (NeedsRefresh, Queued | Probing | Cancelled)
-                | (Verifying, Completed | Failed | Paused | Cancelled)
+                | (Verifying, Downloading | Seeding | Completed | Failed | Paused | Cancelled)
                 | (Failed, Queued | Probing | Cancelled)
-                | (Completed, Queued | Verifying)
+                | (Completed, Queued | Seeding | Verifying)
                 | (Cancelled, Queued)
         )
     }
@@ -311,12 +315,29 @@ pub struct AppSettings {
     pub loopback_auth_token: String,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub torrent_dht_enabled: bool,
+    #[serde(default)]
+    pub torrent_seed_on_complete: bool,
+    /// Target share ratio percentage before stopping seeding (`0` = unlimited, `100` = 1.0x, `200` = 2.0x).
+    #[serde(default = "default_seed_ratio_percent")]
+    pub torrent_max_seed_ratio_percent: u32,
+    /// Global torrent upload speed limit in bytes/sec (`0` = unlimited).
+    #[serde(default)]
+    pub torrent_upload_limit_bps: u64,
+    /// Incoming BitTorrent TCP/uTP listen port (`0` = automatic).
+    #[serde(default)]
+    pub torrent_listen_port: u16,
 }
 
 pub const DEFAULT_LOOPBACK_PORT: u16 = 47832;
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_seed_ratio_percent() -> u32 {
+    100
 }
 
 const fn default_loopback_port() -> u16 {
@@ -347,6 +368,11 @@ impl AppSettings {
             loopback_port: DEFAULT_LOOPBACK_PORT,
             loopback_auth_token: String::new(),
             auto_check_updates: true,
+            torrent_dht_enabled: true,
+            torrent_seed_on_complete: false,
+            torrent_max_seed_ratio_percent: 100,
+            torrent_upload_limit_bps: 0,
+            torrent_listen_port: 0,
         }
     }
 }
@@ -426,13 +452,14 @@ pub struct DownloadFilter {
     pub search: Option<String>,
 }
 
-/// Transfer mechanism used by a download item (`http` direct multi-segment vs `media` via `yt-dlp`).
+/// Transfer mechanism used by a download item (`http` direct multi-segment, `media` via `yt-dlp`, or `torrent` via BitTorrent).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadKind {
     #[default]
     Http,
     Media,
+    Torrent,
 }
 
 impl DownloadKind {
@@ -440,6 +467,7 @@ impl DownloadKind {
         match self {
             Self::Http => "http",
             Self::Media => "media",
+            Self::Torrent => "torrent",
         }
     }
 
@@ -447,9 +475,61 @@ impl DownloadKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "http" => Some(Self::Http),
             "media" => Some(Self::Media),
+            "torrent" => Some(Self::Torrent),
             _ => None,
         }
     }
+}
+
+/// One file inside a single-file or multi-file BitTorrent download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentFileEntry {
+    pub index: usize,
+    pub path: String,
+    pub length: u64,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default = "default_true")]
+    pub selected: bool,
+}
+
+/// Resolved metadata preview returned when probing a `.torrent` file, `.torrent` URL, or `magnet:` URI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentProbeResult {
+    pub info_hash: String,
+    pub name: String,
+    pub total_bytes: u64,
+    pub is_private: bool,
+    pub trackers: Vec<String>,
+    pub files: Vec<TorrentFileEntry>,
+    /// Base64-encoded `.torrent` metainfo bytes when available so submitting skips re-fetching metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub torrent_bytes_b64: Option<String>,
+}
+
+/// Persisted and live BitTorrent swarm/file telemetry attached to `DownloadKind::Torrent` records.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentInfo {
+    pub info_hash: String,
+    #[serde(default)]
+    pub upload_speed_bps: u64,
+    #[serde(default)]
+    pub uploaded_bytes: u64,
+    #[serde(default)]
+    pub peers_connected: u32,
+    #[serde(default)]
+    pub seeders_connected: u32,
+    #[serde(default)]
+    pub peers_seen: u32,
+    #[serde(default)]
+    pub share_ratio: f64,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub files: Vec<TorrentFileEntry>,
 }
 
 /// Quality/container presets supported by PhierDL's managed `yt-dlp` runner.
@@ -695,6 +775,12 @@ pub struct AddDownloadRequest {
     pub media_format_label: Option<String>,
     #[serde(default)]
     pub media_playlist: bool,
+    /// Optional base64-encoded `.torrent` metainfo bytes (local file picker, drag-and-drop, or pre-probed magnet).
+    #[serde(default)]
+    pub torrent_bytes_b64: Option<String>,
+    /// Optional subset of 0-based file indices to download for a torrent (`None` = all files).
+    #[serde(default)]
+    pub torrent_selected_files: Option<Vec<usize>>,
 }
 
 /// Parameters for importing an already-downloaded local file (e.g., browser `blob:` / `data:` capture)
@@ -782,6 +868,8 @@ pub struct DownloadRecord {
     pub media_format_label: Option<String>,
     #[serde(default)]
     pub media_playlist: bool,
+    #[serde(default)]
+    pub torrent_info: Option<TorrentInfo>,
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
@@ -818,6 +906,8 @@ pub enum EngineEvent {
         #[serde(rename = "etaSeconds")]
         eta_seconds: Option<u64>,
         segments: Vec<SegmentRecord>,
+        #[serde(default, rename = "torrentInfo", skip_serializing_if = "Option::is_none")]
+        torrent_info: Option<TorrentInfo>,
     },
     Completed {
         download: DownloadRecord,

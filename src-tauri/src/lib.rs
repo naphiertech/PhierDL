@@ -1,3 +1,4 @@
+pub mod associations;
 pub mod aumid;
 pub mod autostart;
 pub mod bridge;
@@ -14,7 +15,8 @@ use phierdl_engine::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, CreateQueueRequest,
     DownloadEngine, DownloadFilter, DownloadRecord, DownloadStatus, EngineConfig, EngineEvent,
     GlobalSpeedLimit, ImportLocalFileRequest, MediaProbeResult, MediaToolKind, MediaToolsStatus,
-    QueueRecord, RefreshLinkRequest, ToolConfig, UpdateCategoryRequest, UpdateQueueRequest,
+    QueueRecord, RefreshLinkRequest, ToolConfig, TorrentProbeResult, UpdateCategoryRequest,
+    UpdateQueueRequest,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -194,6 +196,7 @@ struct AppState {
     quitting: Arc<AtomicBool>,
     shutdown_token: CancellationToken,
     pending_update: Arc<AsyncMutex<Option<tauri_plugin_updater::Update>>>,
+    pending_torrent_opens: Arc<std::sync::Mutex<Vec<associations::TorrentOpenPayload>>>,
 }
 
 #[tauri::command]
@@ -613,6 +616,97 @@ async fn probe_media_url(
 }
 
 #[tauri::command]
+async fn probe_torrent(
+    url: Option<String>,
+    torrent_bytes_b64: Option<String>,
+    headers: Option<BTreeMap<String, String>>,
+    state: State<'_, AppState>,
+) -> Result<TorrentProbeResult, String> {
+    state
+        .engine
+        .probe_torrent(url.as_deref(), torrent_bytes_b64.as_deref(), headers.as_ref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_torrent_files(
+    id: String,
+    selected_indices: Vec<usize>,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .update_torrent_files(&id, selected_indices)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_seeding(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<DownloadRecord, String> {
+    state
+        .engine
+        .stop_seeding(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_torrent_file(
+    app: AppHandle,
+) -> Result<Option<associations::TorrentOpenPayload>, String> {
+    let (tx, rx) = oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("BitTorrent files", &["torrent"])
+        .pick_file(move |file| {
+            let resolved = file.and_then(|fp| fp.into_path().ok());
+            let _ = tx.send(resolved);
+        });
+    let maybe_path = rx
+        .await
+        .map_err(|_| "torrent file picker closed unexpectedly".to_string())?;
+    match maybe_path {
+        Some(path) => tokio::task::spawn_blocking(move || associations::read_torrent_file_payload(&path))
+            .await
+            .map_err(|e| format!("failed to read torrent file: {e}"))?
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn read_local_torrent_file(
+    path: String,
+) -> Result<associations::TorrentOpenPayload, String> {
+    let pb = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || associations::read_torrent_file_payload(&pb))
+        .await
+        .map_err(|e| format!("failed to read torrent file: {e}"))?
+}
+
+#[tauri::command]
+fn take_pending_torrent_opens(
+    state: State<'_, AppState>,
+) -> Vec<associations::TorrentOpenPayload> {
+    state
+        .pending_torrent_opens
+        .lock()
+        .map(|mut guard| std::mem::take(&mut *guard))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn register_torrent_associations() -> Result<(), String> {
+    tokio::task::spawn_blocking(associations::register_windows_torrent_associations)
+        .await
+        .map_err(|e| format!("failed to register torrent associations: {e}"))?
+}
+
+#[tauri::command]
 async fn list_queues(state: State<'_, AppState>) -> Result<Vec<QueueRecord>, String> {
     state.engine.list_queues().await.map_err(|e| e.to_string())
 }
@@ -985,8 +1079,18 @@ pub fn run() {
 
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         show_main_window(app);
+        for target in associations::extract_torrent_cli_targets(&args) {
+            match associations::load_target_payload(&target) {
+                Ok(payload) => {
+                    if let Err(err) = app.emit("phierdl://torrent-open", &payload) {
+                        warn!("failed to emit single-instance torrent-open event: {err}");
+                    }
+                }
+                Err(err) => warn!("failed to load single-instance torrent target: {err}"),
+            }
+        }
     }));
 
     let app = builder
@@ -1061,6 +1165,19 @@ pub fn run() {
 
             let quitting = Arc::new(AtomicBool::new(false));
             let shutdown_token = CancellationToken::new();
+            let startup_args: Vec<String> = std::env::args().collect();
+            let initial_torrent_opens: Vec<associations::TorrentOpenPayload> =
+                associations::extract_torrent_cli_targets(&startup_args)
+                    .iter()
+                    .filter_map(|t| match associations::load_target_payload(t) {
+                        Ok(p) => Some(p),
+                        Err(err) => {
+                            warn!("failed to load startup torrent target: {err}");
+                            None
+                        }
+                    })
+                    .collect();
+
             app.manage(AppState {
                 engine: Arc::clone(&engine),
                 bridge,
@@ -1068,6 +1185,7 @@ pub fn run() {
                 quitting: Arc::clone(&quitting),
                 shutdown_token: shutdown_token.clone(),
                 pending_update: Arc::new(AsyncMutex::new(None)),
+                pending_torrent_opens: Arc::new(std::sync::Mutex::new(initial_torrent_opens)),
             });
 
             if let Err(err) =
@@ -1179,6 +1297,13 @@ pub fn run() {
             get_media_tools_status,
             install_media_tool,
             probe_media_url,
+            probe_torrent,
+            update_torrent_files,
+            stop_seeding,
+            pick_torrent_file,
+            read_local_torrent_file,
+            take_pending_torrent_opens,
+            register_torrent_associations,
             list_queues,
             create_queue,
             update_queue,
@@ -1255,6 +1380,7 @@ mod tests {
             media_format: None,
             media_format_label: None,
             media_playlist: false,
+            torrent_info: None,
             created_at: "2026-11-28T00:00:00Z".to_string(),
             updated_at: "2026-11-28T00:00:00Z".to_string(),
             completed_at: Some("2026-11-28T00:00:05Z".to_string()),

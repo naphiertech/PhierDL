@@ -30,6 +30,8 @@ interface InspectorDrawerProps {
   onClose: () => void;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
+  onStopSeeding?: (id: string) => Promise<void>;
+  onUpdateTorrentFiles?: (id: string, selectedIndices: number[]) => Promise<void>;
   onCancel: (id: string, deletePart: boolean) => Promise<void>;
   onRetry: (id: string) => Promise<void>;
   onRestart: (id: string) => Promise<void>;
@@ -60,6 +62,8 @@ export function InspectorDrawer({
   onClose,
   onPause,
   onResume,
+  onStopSeeding,
+  onUpdateTorrentFiles,
   onCancel,
   onRetry,
   onRestart,
@@ -193,14 +197,26 @@ export function InspectorDrawer({
 
   const isActiveTransfer =
     download.status === "downloading" ||
+    download.status === "seeding" ||
     download.status === "probing" ||
     download.status === "verifying" ||
     download.status === "queued";
 
   const canPause =
     download.status === "downloading" ||
+    download.status === "seeding" ||
     download.status === "probing" ||
     download.status === "queued";
+
+  async function handleToggleTorrentFile(fileIndex: number) {
+    if (!onUpdateTorrentFiles || !download.torrentInfo) return;
+    const files = download.torrentInfo.files;
+    const nextIndices = files
+      .filter((f) => (f.index === fileIndex ? !f.selected : f.selected))
+      .map((f) => f.index);
+    if (nextIndices.length === 0) return;
+    await onUpdateTorrentFiles(download.id, nextIndices);
+  }
 
   return (
     <aside
@@ -264,7 +280,133 @@ export function InspectorDrawer({
         ) : null}
 
         {/* Signature visual anchor: hairline-segmented live chunk progress bar (HTTP) or single-bar media transfer */}
-        {download.kind === "media" ? (
+        {download.kind === "torrent" ? (
+          <section aria-label="Torrent swarm" className="space-y-4">
+            <div>
+              <div className="mb-2 flex items-baseline justify-between gap-2">
+                <h2 className="font-mono-tabular shrink-0 text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                  BitTorrent
+                </h2>
+                <span className="font-mono-tabular truncate text-[12px] text-[var(--color-body)]">
+                  {download.torrentInfo?.isPrivate ? "Private" : "DHT · PEX"}
+                </span>
+              </div>
+
+              <div
+                data-testid="torrent-progress-bar"
+                className="h-2 w-full overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-inset)]"
+              >
+                <div
+                  className="h-full transition-[width] duration-150"
+                  style={{
+                    width:
+                      download.status === "completed" ||
+                      download.status === "seeding"
+                        ? "100%"
+                        : totalBytes > 0
+                          ? `${Math.min(100, (download.downloadedBytes / totalBytes) * 100)}%`
+                          : "0%",
+                    backgroundColor: isActiveTransfer
+                      ? "var(--color-accent)"
+                      : "var(--color-ink)",
+                  }}
+                />
+              </div>
+
+              <div className="font-mono-tabular mt-2 flex items-center justify-between gap-2 text-[12px] text-[var(--color-mute)]">
+                <span className="truncate">
+                  {formatBytes(download.downloadedBytes)}
+                  {totalBytes > 0 ? ` / ${formatBytes(totalBytes)}` : ""}
+                </span>
+                <span className="shrink-0">
+                  {download.status === "downloading"
+                    ? `↓ ${formatSpeed(download.speedBps)}`
+                    : download.status === "seeding" && download.torrentInfo
+                      ? `↑ ${formatSpeed(download.torrentInfo.uploadSpeedBps)}`
+                      : download.status}
+                </span>
+              </div>
+            </div>
+
+            {download.torrentInfo ? (
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-2.5">
+                  <p className="font-mono-tabular text-[10px] uppercase text-[var(--color-mute)]">
+                    Peers / Seeds
+                  </p>
+                  <p className="font-mono-tabular mt-0.5 text-[13px] font-medium text-[var(--color-ink)]">
+                    {download.torrentInfo.peersConnected} ({download.torrentInfo.seedersConnected} seeds)
+                  </p>
+                </div>
+                <div className="rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-2.5">
+                  <p className="font-mono-tabular text-[10px] uppercase text-[var(--color-mute)]">
+                    Uploaded · Ratio
+                  </p>
+                  <p className="font-mono-tabular mt-0.5 text-[13px] font-medium text-[var(--color-ink)]">
+                    {formatBytes(download.torrentInfo.uploadedBytes)} ·{" "}
+                    {download.torrentInfo.shareRatio.toFixed(2)}×
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            {download.status === "seeding" && onStopSeeding ? (
+              <button
+                type="button"
+                onClick={() => void onStopSeeding(download.id)}
+                className={GHOST_BTN}
+              >
+                Stop seeding
+              </button>
+            ) : null}
+
+            {download.torrentInfo && download.torrentInfo.files.length > 0 ? (
+              <div>
+                <div className="mb-2 flex items-baseline justify-between">
+                  <h3 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                    Torrent files ({download.torrentInfo.files.filter((f) => f.selected).length}/{download.torrentInfo.files.length})
+                  </h3>
+                </div>
+                <ul className="phier-scroll max-h-56 divide-y divide-[var(--color-hairline)] overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)]">
+                  {download.torrentInfo.files.map((file) => {
+                    const selectedCount =
+                      download.torrentInfo?.files.filter((f) => f.selected)
+                        .length ?? 0;
+                    const disableUncheck = file.selected && selectedCount <= 1;
+                    return (
+                      <li
+                        key={file.index}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[12px]"
+                      >
+                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={file.selected}
+                            disabled={disableUncheck || !onUpdateTorrentFiles}
+                            onChange={() =>
+                              void handleToggleTorrentFile(file.index)
+                            }
+                            className="h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
+                          />
+                          <span
+                            className="truncate text-[var(--color-ink)]"
+                            title={file.path}
+                          >
+                            {file.path}
+                          </span>
+                        </label>
+                        <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--color-mute)]">
+                          {formatBytes(file.downloadedBytes)} /{" "}
+                          {formatBytes(file.length)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+          </section>
+        ) : download.kind === "media" ? (
           <section aria-label="Media transfer">
             <div className="mb-2 flex items-baseline justify-between gap-2">
               <h2 className="font-mono-tabular shrink-0 text-[12px] font-medium uppercase text-[var(--color-mute)]">
@@ -772,7 +914,14 @@ export function InspectorDrawer({
                 {download.finalPath ?? download.destinationDir}
               </dd>
             </div>
-            {download.kind === "media" ? (
+            {download.kind === "torrent" ? (
+              <div className="flex justify-between">
+                <dt className="text-[var(--color-mute)]">Transfer engine</dt>
+                <dd className="font-mono-tabular text-[var(--color-ink)]">
+                  BitTorrent (librqbit)
+                </dd>
+              </div>
+            ) : download.kind === "media" ? (
               <div className="flex justify-between">
                 <dt className="text-[var(--color-mute)]">Transfer engine</dt>
                 <dd className="font-mono-tabular text-[var(--color-ink)]">

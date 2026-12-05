@@ -7,6 +7,7 @@ import {
   isBlobOrDataUrl,
   isCanonicalMediaPage,
   isHttpUrl,
+  isMagnetUrl,
   normalizeConfig,
   resolveCookieLookupUrls,
   shouldInterceptDownload,
@@ -533,7 +534,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Prefer linkUrl, then an HTTP(S) srcUrl (skipping blob: video src),
     // falling back to the active page/tab URL so right-clicking a YouTube/Facebook page works.
     const candidates = [info.linkUrl, info.srcUrl, info.pageUrl, tab?.url];
-    const targetUrl = candidates.find((u) => isHttpUrl(u));
+    const targetUrl = candidates.find((u) => isHttpUrl(u) || isMagnetUrl(u));
     if (!targetUrl) return;
     await handoffToPhierDL({
       url: targetUrl,
@@ -555,6 +556,56 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message.type !== "string") {
     return false;
+  }
+
+  if (message.type === "phierdl-handoff-magnet") {
+    void (async () => {
+      try {
+        const magnetUrl =
+          typeof message.url === "string" ? message.url.trim() : "";
+        if (!isMagnetUrl(magnetUrl)) {
+          sendResponse({ ok: false, reason: "invalid_url" });
+          return;
+        }
+        const config = await getConfig();
+        if (!config.enabled || !(config.token || "").trim()) {
+          sendResponse({ ok: false, reason: "disabled_or_unpaired" });
+          return;
+        }
+        const referer =
+          typeof message.referer === "string" && message.referer.trim()
+            ? message.referer.trim()
+            : _sender?.tab?.url || null;
+        if (referer && isDomainExcluded(referer, config.excludedDomains)) {
+          sendResponse({ ok: false, reason: "excluded_domain" });
+          return;
+        }
+        const online = await isPhierDLOnline(config.port);
+        if (!online) {
+          sendResponse({ ok: false, reason: "offline" });
+          return;
+        }
+        const accepted = await handoffToPhierDL({
+          url: magnetUrl,
+          filename: null,
+          fileSize: null,
+          mime: "application/x-bittorrent",
+          referer,
+          origin: null,
+          source: "magnet_click",
+          incognito: Boolean(_sender?.tab?.incognito),
+          forceConfirm: true,
+          config,
+        });
+        sendResponse({
+          ok: accepted,
+          reason: accepted ? "accepted" : "rejected",
+        });
+      } catch {
+        sendResponse({ ok: false, reason: "error" });
+      }
+    })();
+    return true;
   }
 
   if (message.type === "phierdl-get-tab-media") {

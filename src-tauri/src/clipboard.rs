@@ -6,7 +6,7 @@ const DOWNLOADABLE_EXTENSIONS: &[&str] = &[
     "zip", "tar", "gz", "tgz", "7z", "rar", "xz", "bz2", "zst", "exe", "msi", "dmg", "pkg", "deb",
     "rpm", "appimage", "iso", "img", "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
     "mp4", "mkv", "webm", "mov", "avi", "mp3", "flac", "wav", "ogg", "m4a", "apk", "bin", "whl",
-    "jar", "war",
+    "jar", "war", "torrent",
 ];
 
 const MAX_SEEN_URLS: usize = 512;
@@ -18,6 +18,12 @@ pub fn extract_downloadable_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_whitespace) {
         return None;
+    }
+
+    if phierdl_engine::is_magnet_url(trimmed)
+        && phierdl_engine::normalize_torrent_url(trimmed).is_ok()
+    {
+        return Some(trimmed.to_string());
     }
 
     let parsed = Url::parse(trimmed).ok()?;
@@ -115,6 +121,18 @@ mod tests {
         assert_eq!(
             extract_downloadable_url("https://files.example.com/item?id=42&download=1"),
             Some("https://files.example.com/item?id=42&download=1".to_string())
+        );
+        assert_eq!(
+            extract_downloadable_url(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu"
+            ),
+            Some(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu".to_string()
+            )
+        );
+        assert_eq!(
+            extract_downloadable_url("https://releases.ubuntu.com/ubuntu-24.04.torrent"),
+            Some("https://releases.ubuntu.com/ubuntu-24.04.torrent".to_string())
         );
         assert_eq!(extract_downloadable_url("https://example.com/docs"), None);
         assert_eq!(extract_downloadable_url("ftp://example.com/a.zip"), None);

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/engine", "src-tauri"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 
@@ -15,6 +15,7 @@ chrono = { version = "0.4", features = ["serde"] }
 crc32fast = "1"
 flate2 = "1"
 futures-util = "0.3"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 md-5 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
@@ -35,3 +36,8 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

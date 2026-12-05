@@ -10,6 +10,7 @@ mod probe;
 mod rate_limit;
 mod scheduler;
 mod tools;
+mod torrent;
 mod transfer;
 
 pub use engine::DownloadEngine;
@@ -23,9 +24,14 @@ pub use model::{
     AddDownloadRequest, AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus,
     CreateQueueRequest, DownloadFilter, DownloadKind, DownloadRecord, DownloadStatus,
     DuplicatePolicy, EngineConfig, EngineEvent, GlobalSpeedLimit, ImportLocalFileRequest,
-    MediaFormatOption,
-    MediaFormatPreset, MediaProbeResult, MediaToolInfo, MediaToolKind, MediaToolsStatus,
-    QueueRecord, RefreshLinkRequest, SegmentRecord, SegmentStatus, ThemeMode, ToolConfig,
-    ToolSource, UpdateCategoryRequest, UpdateQueueRequest,
+    MediaFormatOption, MediaFormatPreset, MediaProbeResult, MediaToolInfo, MediaToolKind,
+    MediaToolsStatus, QueueRecord, RefreshLinkRequest, SegmentRecord, SegmentStatus, ThemeMode,
+    ToolConfig, ToolSource, TorrentFileEntry, TorrentInfo, TorrentProbeResult,
+    UpdateCategoryRequest, UpdateQueueRequest,
 };
 pub use scheduler::{Clock, SystemClock, is_within_schedule};
+pub use torrent::{
+    compute_share_ratio, decode_base32_infohash, is_bare_info_hash, is_magnet_url,
+    is_torrent_http_url, is_torrent_input, is_v2_only_magnet, normalize_torrent_url,
+    parse_magnet_display_name, parse_magnet_info_hash, parse_torrent_bytes_metadata,
+};

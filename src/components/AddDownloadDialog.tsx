@@ -28,6 +28,13 @@ import { formatBytes } from "../lib/format";
 import { parseHeaderLines } from "../lib/headers";
 import { parseDuplicateError } from "../lib/ipc";
 import { formatDuration, isLikelyMediaUrl } from "../lib/media";
+import {
+  isBareInfoHash,
+  isMagnetUrl,
+  isTorrentHttpUrl,
+  isTorrentInput,
+  parseMagnetDisplayName,
+} from "../lib/torrent";
 import type {
   AddDownloadRequest,
   BrowserHandoffEvent,
@@ -40,6 +47,8 @@ import type {
   MediaToolKind,
   MediaToolsStatus,
   QueueRecord,
+  TorrentOpenEvent,
+  TorrentProbeResult,
 } from "../types/download";
 
 interface AddDownloadDialogProps {
@@ -50,13 +59,20 @@ interface AddDownloadDialogProps {
   queues: QueueRecord[];
   initialQueueId?: string;
   initialUrl?: string;
+  initialTorrent?: TorrentOpenEvent | null;
   handoff?: BrowserHandoffEvent | null;
   onClose: () => void;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
+  onPickTorrentFile?: () => Promise<TorrentOpenEvent | null>;
   onProbeMedia: (
     url: string,
     headers?: Record<string, string>,
   ) => Promise<MediaProbeResult>;
+  onProbeTorrent?: (
+    url?: string | null,
+    torrentBytesB64?: string | null,
+    headers?: Record<string, string> | null,
+  ) => Promise<TorrentProbeResult>;
   onInstallMediaTool: (tool: MediaToolKind) => Promise<MediaToolsStatus>;
   onSubmit: (request: AddDownloadRequest) => Promise<void>;
   onImportStagedBlob?: (request: ImportStagedBlobRequest) => Promise<void>;
@@ -282,10 +298,13 @@ export function AddDownloadDialog({
   queues,
   initialQueueId,
   initialUrl,
+  initialTorrent,
   handoff,
   onClose,
   onPickFolder,
+  onPickTorrentFile,
   onProbeMedia,
+  onProbeTorrent,
   onInstallMediaTool,
   onSubmit,
   onImportStagedBlob,
@@ -302,8 +321,31 @@ export function AddDownloadDialog({
       ? handoff.queueId
       : (initialQueueId ?? "default");
 
-  const [url, setUrl] = useState(handoff?.url ?? initialUrl ?? "");
-  const [filename, setFilename] = useState(handoff?.filename ?? "");
+  const [url, setUrl] = useState(
+    handoff?.url ?? initialTorrent?.url ?? initialUrl ?? "",
+  );
+  const [torrentBytesB64, setTorrentBytesB64] = useState<string | null>(
+    initialTorrent?.torrentBytesB64 ?? null,
+  );
+  const [torrentFileLabel, setTorrentFileLabel] = useState<string | null>(
+    initialTorrent?.filename ?? null,
+  );
+  const [probingTorrent, setProbingTorrent] = useState(false);
+  const [torrentProbe, setTorrentProbe] = useState<TorrentProbeResult | null>(
+    null,
+  );
+  const [torrentProbeError, setTorrentProbeError] = useState<string | null>(
+    null,
+  );
+  const [selectedTorrentFiles, setSelectedTorrentFiles] = useState<number[]>(
+    [],
+  );
+  const torrentProbeSeqRef = useRef(0);
+  const [filename, setFilename] = useState(
+    handoff?.filename ??
+      initialTorrent?.filename ??
+      (initialTorrent?.url ? parseMagnetDisplayName(initialTorrent.url) ?? "" : ""),
+  );
   const [filenameEdited, setFilenameEdited] = useState(
     Boolean(handoff?.filename),
   );
@@ -364,13 +406,108 @@ export function AddDownloadDialog({
     Boolean(handoff && Object.keys(handoff.headers).length > 0) &&
     !originMatchesHandoff;
 
+  const handoffFilenameIsTorrent = Boolean(
+    handoff?.filename?.trim().toLowerCase().endsWith(".torrent") &&
+      originMatchesHandoff,
+  );
+  const handoffMimeIsTorrent = Boolean(
+    handoff?.mime?.toLowerCase() === "application/x-bittorrent" &&
+      originMatchesHandoff,
+  );
+  const isTorrentCandidate =
+    !isStagedBlob &&
+    (Boolean(torrentBytesB64) ||
+      isTorrentInput(url) ||
+      handoffMimeIsTorrent ||
+      handoffFilenameIsTorrent);
   const isMediaCandidate =
     !isStagedBlob &&
+    !isTorrentCandidate &&
     (mediaModeOverride ||
       Boolean(handoff?.isMedia && originMatchesHandoff) ||
       isLikelyMediaUrl(url));
-  const isFileHandoff = isConfirmMode && !isMediaCandidate;
-  const isTwoColumn = isMediaCandidate || isFileHandoff;
+  const isFileHandoff = isConfirmMode && !isMediaCandidate && !isTorrentCandidate;
+  const isTwoColumn = isMediaCandidate || isFileHandoff || isTorrentCandidate;
+
+  async function runTorrentProbe(
+    targetUrl?: string | null,
+    bytesB64?: string | null,
+  ) {
+    if (!onProbeTorrent) return;
+    const seq = ++torrentProbeSeqRef.current;
+    setProbingTorrent(true);
+    setTorrentProbeError(null);
+    try {
+      const probeHeaders =
+        targetUrl &&
+        handoff &&
+        sameUrlOrigin(targetUrl, handoff.url) &&
+        Object.keys(handoff.headers).length > 0
+          ? handoff.headers
+          : null;
+      const result = await onProbeTorrent(
+        targetUrl?.trim() || null,
+        bytesB64 ?? null,
+        probeHeaders,
+      );
+      if (!mountedRef.current || torrentProbeSeqRef.current !== seq) return;
+      setTorrentProbe(result);
+      setSelectedTorrentFiles(result.files.map((f) => f.index));
+      if (
+        result.name &&
+        (!filenameEdited ||
+          filename.trim().toLowerCase().endsWith(".torrent"))
+      ) {
+        setFilename(result.name);
+        setFilenameEdited(false);
+      }
+    } catch (err) {
+      if (!mountedRef.current || torrentProbeSeqRef.current !== seq) return;
+      setTorrentProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current && torrentProbeSeqRef.current === seq) {
+        setProbingTorrent(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!onProbeTorrent) return;
+    if (torrentBytesB64) {
+      void runTorrentProbe(null, torrentBytesB64);
+      return;
+    }
+    const trimmed = url.trim();
+    const isHttp =
+      trimmed.startsWith("http://") || trimmed.startsWith("https://");
+    if (isTorrentHttpUrl(trimmed) || (isHttp && isTorrentCandidate)) {
+      const timer = setTimeout(() => {
+        void runTorrentProbe(trimmed, null);
+      }, 200);
+      return () => clearTimeout(timer);
+    }
+    setTorrentProbe(null);
+    setTorrentProbeError(null);
+    setSelectedTorrentFiles([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [torrentBytesB64, url, isTorrentCandidate]);
+
+  async function handlePickLocalTorrent() {
+    if (!onPickTorrentFile) return;
+    try {
+      const picked = await onPickTorrentFile();
+      if (!picked) return;
+      setTorrentBytesB64(picked.torrentBytesB64);
+      setTorrentFileLabel(picked.filename);
+      setUrl(picked.url ?? "");
+      setError(null);
+      if (picked.filename && !filenameEdited) {
+        setFilename(picked.filename.replace(/\.torrent$/i, ""));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   async function runProbe(targetUrl: string) {
     const trimmed = targetUrl.trim();
@@ -518,9 +655,11 @@ export function AddDownloadDialog({
       url: url.trim(),
       filename: filename.trim()
         ? filename.trim()
-        : mediaProbe?.title
-          ? mediaProbe.title
-          : null,
+        : torrentProbe?.name
+          ? torrentProbe.name
+          : mediaProbe?.title
+            ? mediaProbe.title
+            : null,
       destinationDir: destinationDir.trim() ? destinationDir.trim() : null,
       headers,
       maxConnections:
@@ -537,7 +676,13 @@ export function AddDownloadDialog({
       queueId,
     };
 
-    if (isMediaCandidate) {
+    if (isTorrentCandidate) {
+      req.kind = "torrent";
+      req.torrentBytesB64 = torrentProbe?.torrentBytesB64 ?? torrentBytesB64 ?? null;
+      if (torrentProbe && selectedTorrentFiles.length > 0) {
+        req.torrentSelectedFiles = selectedTorrentFiles;
+      }
+    } else if (isMediaCandidate) {
       const selectedOption = mediaProbe?.formats.find(
         (f) => f.preset === selectedPreset,
       );
@@ -564,8 +709,16 @@ export function AddDownloadDialog({
 
   async function submitWithPolicy(override?: DuplicatePolicy) {
     const trimmedUrl = url.trim();
-    if (!trimmedUrl) {
-      setError("Enter a valid HTTP or HTTPS URL");
+    if (!trimmedUrl && !torrentBytesB64) {
+      setError("Enter a valid HTTP, HTTPS, magnet link, or select a .torrent file");
+      return;
+    }
+    if (
+      isTorrentCandidate &&
+      torrentProbe &&
+      selectedTorrentFiles.length === 0
+    ) {
+      setError("Select at least one file in the torrent to download");
       return;
     }
 
@@ -616,11 +769,13 @@ export function AddDownloadDialog({
     }
   }
 
-  const dialogTitle = isMediaCandidate
-    ? "Download media"
-    : isConfirmMode
-      ? "Confirm download"
-      : "New download";
+  const dialogTitle = isTorrentCandidate
+    ? "Add torrent"
+    : isMediaCandidate
+      ? "Download media"
+      : isConfirmMode
+        ? "Confirm download"
+        : "New download";
 
   const displayFilename =
     filename.trim() ||
@@ -943,7 +1098,10 @@ export function AddDownloadDialog({
                 >
                   {isStagedBlob ? "Source" : "URL"}
                 </label>
-                {!isStagedBlob && !isMediaCandidate && url.trim().startsWith("http") ? (
+                {!isStagedBlob &&
+                !isMediaCandidate &&
+                !isTorrentCandidate &&
+                url.trim().startsWith("http") ? (
                   <button
                     type="button"
                     onClick={() => setMediaModeOverride(true)}
@@ -952,25 +1110,179 @@ export function AddDownloadDialog({
                     Probe as media
                   </button>
                 ) : null}
+                {!isStagedBlob && onPickTorrentFile ? (
+                  <button
+                    type="button"
+                    onClick={() => void handlePickLocalTorrent()}
+                    className="shrink-0 text-[12px] font-medium text-[var(--color-mute)] transition-colors hover:text-[var(--color-ink)]"
+                  >
+                    Open .torrent file
+                  </button>
+                ) : null}
               </div>
               <input
                 id="dl-url"
-                type={isStagedBlob ? "text" : "url"}
+                type="text"
                 readOnly={isStagedBlob}
-                autoFocus={!isConfirmMode && !isMediaCandidate}
-                required
+                autoFocus={!isConfirmMode && !isMediaCandidate && !isTorrentCandidate}
+                required={!torrentBytesB64}
                 value={url}
                 onChange={(e) => {
                   if (isStagedBlob) return;
                   setUrl(e.target.value);
+                  setTorrentBytesB64(null);
+                  setTorrentFileLabel(null);
                   setMediaModeOverride(false);
                 }}
-                placeholder="https://example.com/archive.tar.gz"
+                placeholder={
+                  torrentFileLabel
+                    ? `Loaded ${torrentFileLabel}`
+                    : "https://example.com/archive.tar.gz or magnet:?xt=urn:btih:..."
+                }
                 className={`${INPUT_CLASS}${isStagedBlob ? " font-mono-tabular bg-[var(--color-canvas)] text-[var(--color-body)]" : ""}`}
               />
             </div>
 
-            {isMediaCandidate ? (
+            {isTorrentCandidate ? (
+              <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
+                <section
+                  aria-label="Torrent files"
+                  className="phier-view-enter min-w-0 space-y-3 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
+                >
+                  {probingTorrent ? (
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 py-4 text-[14px] text-[var(--color-body)]"
+                    >
+                      <Loader2
+                        size={16}
+                        strokeWidth={1.5}
+                        className="shrink-0 animate-spin text-[var(--color-mute)]"
+                      />
+                      <span>Fetching torrent metadata...</span>
+                    </div>
+                  ) : torrentProbe ? (
+                    <>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p
+                            className="line-clamp-2 text-[14px] font-semibold text-[var(--color-ink)]"
+                            title={torrentProbe.name}
+                          >
+                            {torrentProbe.name}
+                          </p>
+                          <span className="font-mono-tabular shrink-0 rounded-[4px] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--color-mute)]">
+                            {torrentProbe.isPrivate ? "Private" : "DHT"}
+                          </span>
+                        </div>
+                        <p className="font-mono-tabular text-[12px] text-[var(--color-mute)]">
+                          {selectedTorrentFiles.length}/{torrentProbe.files.length} files ·{" "}
+                          {formatBytes(
+                            torrentProbe.files
+                              .filter((f) => selectedTorrentFiles.includes(f.index))
+                              .reduce((acc, f) => acc + f.length, 0),
+                          )}{" "}
+                          / {formatBytes(torrentProbe.totalBytes)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3 text-[12px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedTorrentFiles(
+                              torrentProbe.files.map((f) => f.index),
+                            )
+                          }
+                          className="font-medium text-[var(--color-ink)] hover:underline"
+                        >
+                          Select all
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTorrentFiles([])}
+                          className="text-[var(--color-mute)] hover:text-[var(--color-ink)]"
+                        >
+                          Clear
+                        </button>
+                      </div>
+
+                      <ul className="phier-scroll max-h-56 divide-y divide-[var(--color-hairline)] overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)]">
+                        {torrentProbe.files.map((file) => {
+                          const checked = selectedTorrentFiles.includes(file.index);
+                          return (
+                            <li
+                              key={file.index}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[12px]"
+                            >
+                              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedTorrentFiles((prev) =>
+                                      prev.includes(file.index)
+                                        ? prev.filter((idx) => idx !== file.index)
+                                        : [...prev, file.index],
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
+                                />
+                                <span
+                                  className="truncate text-[var(--color-ink)]"
+                                  title={file.path}
+                                >
+                                  {file.path}
+                                </span>
+                              </label>
+                              <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--color-mute)]">
+                                {formatBytes(file.length)}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </>
+                  ) : (
+                    <div className="space-y-3">
+                      <div>
+                        <p className="text-[14px] font-medium text-[var(--color-ink)]">
+                          {isMagnetUrl(url) || isBareInfoHash(url)
+                            ? "Magnet link ready"
+                            : "Torrent file ready"}
+                        </p>
+                        <p className="mt-1 text-[12px] text-[var(--color-mute)]">
+                          Click Download to start immediately and resolve files
+                          from peers/DHT, or fetch metadata first to cherry-pick
+                          files.
+                        </p>
+                      </div>
+                      {torrentProbeError ? (
+                        <p
+                          role="alert"
+                          className="break-words text-[12px] text-[var(--color-error)]"
+                        >
+                          {torrentProbeError}
+                        </p>
+                      ) : null}
+                      {onProbeTorrent ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runTorrentProbe(url || null, torrentBytesB64)
+                          }
+                          className="phier-press inline-flex h-8 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[13px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+                        >
+                          <span>Fetch files first</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
+                </section>
+
+                <div className="min-w-0 space-y-3">{transferOptionsFields}</div>
+              </div>
+            ) : isMediaCandidate ? (
               <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
                 <section
                   aria-label="Media formats"

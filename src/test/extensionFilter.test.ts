@@ -7,6 +7,7 @@ import {
   extractBlobOrigin,
   isBlobOrDataUrl,
   isCanonicalMediaPage,
+  isMagnetUrl,
   normalizeConfig,
   resolveCookieLookupUrls,
   shouldInterceptDownload,
@@ -530,5 +531,46 @@ describe("Browser extension interception filter", () => {
     });
     expect(variantOnly).toHaveLength(1);
     expect(variantOnly[0]?.url).toBe(videoVariantUrl);
+  });
+
+  it("recognizes magnet: URIs and intercepts tiny .torrent downloads regardless of minSizeKb", () => {
+    expect(
+      isMagnetUrl(
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu",
+      ),
+    ).toBe(true);
+    expect(isMagnetUrl("https://example.com/file.torrent")).toBe(false);
+    expect(isMagnetUrl("magnet:?dn=NoHash")).toBe(false);
+
+    const strictConfig = normalizeConfig({
+      ...DEFAULT_CONFIG,
+      minSizeKb: 500,
+    });
+
+    // Small 18 KB .torrent file bypasses minSizeKb.
+    expect(
+      shouldInterceptDownload(
+        {
+          url: "https://releases.ubuntu.com/ubuntu-24.04.torrent",
+          filename: "ubuntu-24.04.torrent",
+          mime: "application/x-bittorrent",
+          fileSize: 18 * 1024,
+        },
+        strictConfig,
+      ),
+    ).toBe(true);
+
+    // Extensionless URL with BitTorrent MIME also bypasses minSizeKb.
+    expect(
+      shouldInterceptDownload(
+        {
+          url: "https://tracker.example.org/download?id=991",
+          filename: "release-meta",
+          mime: "application/x-bittorrent",
+          fileSize: 12 * 1024,
+        },
+        strictConfig,
+      ),
+    ).toBe(true);
   });
 });

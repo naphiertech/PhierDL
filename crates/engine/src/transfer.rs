@@ -345,6 +345,7 @@ pub async fn run_multi_segment(
                         speed_bps,
                         eta_seconds,
                         segments: segments.clone(),
+                        torrent_info: None,
                     });
                     if tick_count.is_multiple_of(CHECKPOINT_EVERY_TICKS) {
                         let _ = ticker_db
@@ -1052,6 +1053,7 @@ pub async fn run_single_stream(
                     speed_bps,
                     eta_seconds,
                     segments: segs.clone(),
+                    torrent_info: None,
                 });
 
                 if last_checkpoint.elapsed() >= Duration::from_millis(500) {

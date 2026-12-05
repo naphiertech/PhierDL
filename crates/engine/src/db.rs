@@ -10,18 +10,19 @@ use crate::error::EngineError;
 use crate::model::{
     AppSettings, CategoryRecord, ChecksumAlgorithm, ChecksumStatus, DownloadFilter, DownloadKind,
     DownloadRecord, DownloadStatus, DuplicatePolicy, GlobalSpeedLimit, MediaFormatPreset,
-    QueueRecord, SegmentRecord, SegmentStatus, ThemeMode,
+    QueueRecord, SegmentRecord, SegmentStatus, ThemeMode, TorrentInfo,
 };
 
 const MIGRATION_0001: &str = include_str!("migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("migrations/0002_media_downloads.sql");
+const MIGRATION_0003: &str = include_str!("migrations/0003_torrents.sql");
 const DOWNLOAD_COLUMNS: &str = "id, url, final_url, filename, destination_dir, temp_path, final_path, \
     total_bytes, downloaded_bytes, status, error_message, queue_id, queue_position, category_id, \
     max_connections, speed_limit_bps, headers_json, etag, last_modified, accepts_ranges, \
     expected_checksum_algo, expected_checksum_hex, computed_checksum_algo, \
     computed_checksum_hex, checksum_status, retry_count, \
     download_kind, media_format, media_format_label, media_playlist, \
-    created_at, updated_at, completed_at";
+    created_at, updated_at, completed_at, torrent_info_json";
 
 const QUEUE_COLUMNS: &str = "id, name, max_concurrent, schedule_enabled, schedule_start_time, \
     schedule_stop_time, schedule_days_mask, is_default, created_at";
@@ -50,6 +51,11 @@ const SETTING_CLIPBOARD_MONITOR_ENABLED: &str = "clipboard_monitor_enabled";
 const SETTING_LOOPBACK_PORT: &str = "loopback_port";
 const SETTING_LOOPBACK_AUTH_TOKEN: &str = "loopback_auth_token";
 const SETTING_AUTO_CHECK_UPDATES: &str = "auto_check_updates";
+const SETTING_TORRENT_DHT_ENABLED: &str = "torrent_dht_enabled";
+const SETTING_TORRENT_SEED_ON_COMPLETE: &str = "torrent_seed_on_complete";
+const SETTING_TORRENT_MAX_SEED_RATIO_PERCENT: &str = "torrent_max_seed_ratio_percent";
+const SETTING_TORRENT_UPLOAD_LIMIT_BPS: &str = "torrent_upload_limit_bps";
+const SETTING_TORRENT_LISTEN_PORT: &str = "torrent_listen_port";
 
 #[derive(Clone)]
 pub struct DbHandle {
@@ -154,6 +160,15 @@ enum DbCommand {
         destination_dir: Option<String>,
         reply: oneshot::Sender<Result<CategoryRecord, EngineError>>,
     },
+    SaveTorrentSource {
+        download_id: String,
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
+    GetTorrentSource {
+        download_id: String,
+        reply: oneshot::Sender<Result<Option<Vec<u8>>, EngineError>>,
+    },
 }
 
 impl DbHandle {
@@ -248,6 +263,27 @@ impl DbHandle {
 
     pub async fn delete_download(&self, id: String) -> Result<(), EngineError> {
         self.call(|reply| DbCommand::DeleteDownload { id, reply })
+            .await
+    }
+
+    pub async fn save_torrent_source(
+        &self,
+        download_id: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), EngineError> {
+        self.call(|reply| DbCommand::SaveTorrentSource {
+            download_id,
+            bytes,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn get_torrent_source(
+        &self,
+        download_id: String,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
+        self.call(|reply| DbCommand::GetTorrentSource { download_id, reply })
             .await
     }
 
@@ -463,6 +499,16 @@ fn dispatch_db_command(conn: &Connection, cmd: DbCommand) {
                 destination_dir.as_deref(),
             ));
         }
+        DbCommand::SaveTorrentSource {
+            download_id,
+            bytes,
+            reply,
+        } => {
+            let _ = reply.send(save_torrent_source(conn, &download_id, &bytes));
+        }
+        DbCommand::GetTorrentSource { download_id, reply } => {
+            let _ = reply.send(get_torrent_source(conn, &download_id));
+        }
     }
 }
 
@@ -537,17 +583,47 @@ fn open_and_migrate(db_path: &PathBuf) -> Result<Connection, EngineError> {
             .map_err(|e| EngineError::Database(e.to_string()))?;
     }
 
+    let applied_v3: Option<i64> = conn
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 3",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| EngineError::Database(e.to_string()))?;
+
+    if applied_v3.is_none() {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| EngineError::Database(e.to_string()))?;
+        tx.execute_batch(MIGRATION_0003)
+            .map_err(|e| EngineError::Database(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+            params![Utc::now().to_rfc3339()],
+        )
+        .map_err(|e| EngineError::Database(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| EngineError::Database(e.to_string()))?;
+    }
+
     Ok(conn)
 }
 
 fn insert_download(conn: &Connection, record: &DownloadRecord) -> Result<(), EngineError> {
     let headers_json =
         serde_json::to_string(&record.headers).map_err(|e| EngineError::Database(e.to_string()))?;
+    let torrent_info_json = record
+        .torrent_info
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| EngineError::Database(e.to_string()))?;
 
     let sql = format!(
         "INSERT INTO downloads ({DOWNLOAD_COLUMNS}) VALUES (\
          ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)"
+         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)"
     );
 
     conn.execute(
@@ -586,6 +662,7 @@ fn insert_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
             record.created_at,
             record.updated_at,
             record.completed_at,
+            torrent_info_json,
         ],
     )
     .map_err(|e| EngineError::Database(e.to_string()))?;
@@ -600,6 +677,12 @@ fn insert_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
 fn update_download(conn: &Connection, record: &DownloadRecord) -> Result<(), EngineError> {
     let headers_json =
         serde_json::to_string(&record.headers).map_err(|e| EngineError::Database(e.to_string()))?;
+    let torrent_info_json = record
+        .torrent_info
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| EngineError::Database(e.to_string()))?;
 
     let updated = conn
         .execute(
@@ -634,7 +717,8 @@ fn update_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
             media_format_label = ?29,
             media_playlist = ?30,
             updated_at = ?31,
-            completed_at = ?32
+            completed_at = ?32,
+            torrent_info_json = ?33
          WHERE id = ?1",
             params![
                 record.id,
@@ -669,6 +753,7 @@ fn update_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
                 i64::from(record.media_playlist),
                 record.updated_at,
                 record.completed_at,
+                torrent_info_json,
             ],
         )
         .map_err(|e| EngineError::Database(e.to_string()))?;
@@ -677,6 +762,34 @@ fn update_download(conn: &Connection, record: &DownloadRecord) -> Result<(), Eng
         return Err(EngineError::NotFound(record.id.clone()));
     }
     Ok(())
+}
+
+fn save_torrent_source(
+    conn: &Connection,
+    download_id: &str,
+    bytes: &[u8],
+) -> Result<(), EngineError> {
+    conn.execute(
+        "INSERT INTO torrent_sources (download_id, source_bytes, updated_at) \
+         VALUES (?1, ?2, ?3) \
+         ON CONFLICT(download_id) DO UPDATE SET source_bytes = excluded.source_bytes, updated_at = excluded.updated_at",
+        params![download_id, bytes, Utc::now().to_rfc3339()],
+    )
+    .map_err(|e| EngineError::Database(e.to_string()))?;
+    Ok(())
+}
+
+fn get_torrent_source(
+    conn: &Connection,
+    download_id: &str,
+) -> Result<Option<Vec<u8>>, EngineError> {
+    conn.query_row(
+        "SELECT source_bytes FROM torrent_sources WHERE download_id = ?1",
+        params![download_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| EngineError::Database(e.to_string()))
 }
 
 fn delete_download(conn: &Connection, id: &str) -> Result<(), EngineError> {
@@ -818,7 +931,9 @@ fn query_downloads(
         match status {
             "" | "all" => {}
             "active" => {
-                clauses.push("status IN ('probing', 'downloading', 'verifying')".to_string());
+                clauses.push(
+                    "status IN ('probing', 'downloading', 'seeding', 'verifying')".to_string(),
+                );
             }
             "queued" => {
                 clauses.push("status = 'queued'".to_string());
@@ -968,7 +1083,7 @@ fn recover_interrupted(conn: &Connection) -> Result<Vec<String>, EngineError> {
     let mut stmt = tx
         .prepare(
             "SELECT id FROM downloads \
-             WHERE status IN ('queued', 'probing', 'downloading', 'verifying') \
+             WHERE status IN ('queued', 'probing', 'downloading', 'seeding', 'verifying') \
              ORDER BY queue_position ASC, created_at ASC",
         )
         .map_err(|e| EngineError::Database(e.to_string()))?;
@@ -983,7 +1098,7 @@ fn recover_interrupted(conn: &Connection) -> Result<Vec<String>, EngineError> {
         let now = Utc::now().to_rfc3339();
         tx.execute(
             "UPDATE downloads SET status = 'paused', updated_at = ?1 \
-             WHERE status IN ('queued', 'probing', 'downloading', 'verifying')",
+             WHERE status IN ('queued', 'probing', 'downloading', 'seeding', 'verifying')",
             params![now],
         )
         .map_err(|e| EngineError::Database(e.to_string()))?;
@@ -1127,6 +1242,27 @@ fn get_settings(conn: &Connection, fallback_dir: &Path) -> Result<AppSettings, E
     if let Some(val) = get_setting(conn, SETTING_AUTO_CHECK_UPDATES)? {
         s.auto_check_updates = val == "true" || val == "1";
     }
+    if let Some(val) = get_setting(conn, SETTING_TORRENT_DHT_ENABLED)? {
+        s.torrent_dht_enabled = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_TORRENT_SEED_ON_COMPLETE)? {
+        s.torrent_seed_on_complete = val == "true" || val == "1";
+    }
+    if let Some(val) = get_setting(conn, SETTING_TORRENT_MAX_SEED_RATIO_PERCENT)?
+        && let Ok(pct) = val.parse::<u32>()
+    {
+        s.torrent_max_seed_ratio_percent = pct.min(10_000);
+    }
+    if let Some(val) = get_setting(conn, SETTING_TORRENT_UPLOAD_LIMIT_BPS)?
+        && let Ok(bps) = val.parse::<u64>()
+    {
+        s.torrent_upload_limit_bps = bps;
+    }
+    if let Some(val) = get_setting(conn, SETTING_TORRENT_LISTEN_PORT)?
+        && let Ok(port) = val.parse::<u16>()
+    {
+        s.torrent_listen_port = port;
+    }
 
     Ok(s)
 }
@@ -1200,6 +1336,31 @@ fn save_settings(conn: &Connection, s: &AppSettings) -> Result<(), EngineError> 
         &tx,
         SETTING_AUTO_CHECK_UPDATES,
         bool_str(s.auto_check_updates),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_TORRENT_DHT_ENABLED,
+        bool_str(s.torrent_dht_enabled),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_TORRENT_SEED_ON_COMPLETE,
+        bool_str(s.torrent_seed_on_complete),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_TORRENT_MAX_SEED_RATIO_PERCENT,
+        &s.torrent_max_seed_ratio_percent.to_string(),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_TORRENT_UPLOAD_LIMIT_BPS,
+        &s.torrent_upload_limit_bps.to_string(),
+    )?;
+    set_setting(
+        &tx,
+        SETTING_TORRENT_LISTEN_PORT,
+        &s.torrent_listen_port.to_string(),
     )?;
     tx.commit()
         .map_err(|e| EngineError::Database(e.to_string()))?;
@@ -1438,6 +1599,10 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {
     let media_format_raw: Option<String> = row.get(27)?;
     let media_format_label: Option<String> = row.get(28)?;
     let media_playlist: i64 = row.get(29)?;
+    let torrent_info_raw: Option<String> = row.get(33)?;
+    let torrent_info: Option<TorrentInfo> = torrent_info_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok());
 
     Ok(DownloadRecord {
         id: row.get(0)?,
@@ -1477,6 +1642,7 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {
             .and_then(MediaFormatPreset::parse),
         media_format_label,
         media_playlist: media_playlist != 0,
+        torrent_info,
         created_at: row.get(30)?,
         updated_at: row.get(31)?,
         completed_at: row.get(32)?,

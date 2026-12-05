@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -37,6 +37,7 @@ interface DownloadListProps {
   onToggleCheck: (id: string, shiftKey: boolean) => void;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
+  onStopSeeding?: (id: string) => Promise<void>;
   onRetry: (id: string) => Promise<void>;
   onCancel: (id: string, deletePart: boolean) => Promise<void>;
   onRequestRemove: (item: DownloadRecord) => void;
@@ -51,6 +52,7 @@ const STATUS_LABELS: Record<DownloadStatus, string> = {
   queued: "Queued",
   probing: "Probing",
   downloading: "Downloading",
+  seeding: "Seeding",
   paused: "Paused",
   needs_refresh: "Needs refresh",
   verifying: "Verifying",
@@ -61,6 +63,42 @@ const STATUS_LABELS: Record<DownloadStatus, string> = {
 
 const ICON_BTN =
   "phier-press flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] text-[var(--color-body)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)] disabled:opacity-40";
+
+function ActionIconButton({
+  label,
+  ariaLabel,
+  alignRight = false,
+  disabled = false,
+  onClick,
+  children,
+}: {
+  label: string;
+  ariaLabel: string;
+  alignRight?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={ariaLabel}
+      onClick={onClick}
+      className={`${ICON_BTN} group relative`}
+    >
+      {children}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute bottom-full z-30 mb-1.5 whitespace-nowrap rounded-[4px] bg-[var(--color-primary)] px-2 py-1 text-[11px] font-medium leading-none text-[var(--color-on-primary)] opacity-0 shadow-[var(--shadow-floating)] transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:opacity-0 ${
+          alignRight ? "right-0" : "left-1/2 -translate-x-1/2"
+        }`}
+      >
+        {label}
+      </span>
+    </button>
+  );
+}
 
 function hostOf(rawUrl: string): string {
   try {
@@ -83,6 +121,7 @@ export function DownloadList({
   onToggleCheck,
   onPause,
   onResume,
+  onStopSeeding,
   onRetry,
   onCancel,
   onRequestRemove,
@@ -140,7 +179,7 @@ export function DownloadList({
 
   return (
     <div className="phier-scroll @container flex-1 overflow-y-auto p-3 @[600px]:p-6">
-      <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)]">
+      <div className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)]">
         <ul
           role="listbox"
           aria-label="Downloads"
@@ -148,7 +187,7 @@ export function DownloadList({
         >
           {downloads.map((item, idx) => {
             const pct =
-              item.status === "completed"
+              item.status === "completed" || item.status === "seeding"
                 ? 100
                 : item.fragmentCount &&
                     item.fragmentCount > 0 &&
@@ -171,6 +210,7 @@ export function DownloadList({
             const isCompleted = item.status === "completed";
             const isActiveTransfer =
               item.status === "downloading" ||
+              item.status === "seeding" ||
               item.status === "probing" ||
               item.status === "verifying" ||
               item.status === "queued";
@@ -179,6 +219,7 @@ export function DownloadList({
             const isHighlighted = highlightedId === item.id;
             const canPause =
               item.status === "downloading" ||
+              item.status === "seeding" ||
               item.status === "probing" ||
               item.status === "queued";
             const canResume = item.status === "paused";
@@ -207,7 +248,7 @@ export function DownloadList({
                     onSelect(item.id);
                   }
                 }}
-                className={`cursor-pointer border-l-2 px-3 py-3 transition-colors @[600px]:px-4 ${
+                className={`cursor-pointer border-l-2 px-3 py-3 transition-colors first:rounded-t-[var(--radius-md)] last:rounded-b-[var(--radius-md)] @[600px]:px-4 ${
                   isHighlighted
                     ? "phier-row-highlight border-l-[var(--color-accent)] bg-[var(--color-canvas)]"
                     : isSelected
@@ -243,6 +284,11 @@ export function DownloadList({
                       >
                         {item.filename}
                       </p>
+                      {item.kind === "torrent" ? (
+                        <span className="font-mono-tabular shrink-0 rounded-[4px] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-1.5 py-0.5 text-[10px] font-medium uppercase text-[var(--color-mute)]">
+                          Torrent
+                        </span>
+                      ) : null}
                       {item.checksumStatus === "verified" ? (
                         <span
                           title="Checksum verified"
@@ -269,7 +315,9 @@ export function DownloadList({
                       ) : null}
                     </div>
                     <p className="mt-0.5 truncate text-[12px] text-[var(--color-mute)]">
-                      {hostOf(item.finalUrl ?? item.url)}
+                      {item.kind === "torrent" && item.torrentInfo
+                        ? `${item.torrentInfo.peersConnected} peers (${item.torrentInfo.seedersConnected} seeds) · ↑ ${formatSpeed(item.torrentInfo.uploadSpeedBps)} · ${item.torrentInfo.shareRatio.toFixed(2)}×`
+                        : hostOf(item.finalUrl ?? item.url)}
                     </p>
                   </div>
 
@@ -280,7 +328,9 @@ export function DownloadList({
                     <span className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--color-ink)] @[780px]:w-20">
                       {item.status === "downloading"
                         ? formatSpeed(item.speedBps)
-                        : "--"}
+                        : item.status === "seeding" && item.torrentInfo
+                          ? `↑ ${formatSpeed(item.torrentInfo.uploadSpeedBps)}`
+                          : "--"}
                     </span>
                     <span className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--color-mute)] @[780px]:w-14">
                       {item.status === "downloading"
@@ -312,108 +362,111 @@ export function DownloadList({
                   >
                     {canReorderQueue && onMovePriority ? (
                       <>
-                        <button
-                          type="button"
+                        <ActionIconButton
+                          label="Move up"
                           disabled={idx === 0}
-                          aria-label={`Move ${item.filename} up`}
+                          ariaLabel={`Move ${item.filename} up`}
                           onClick={() => void onMovePriority(item.id, "up")}
-                          className={ICON_BTN}
                         >
                           <ArrowUp size={16} strokeWidth={1.5} />
-                        </button>
-                        <button
-                          type="button"
+                        </ActionIconButton>
+                        <ActionIconButton
+                          label="Move down"
                           disabled={idx === downloads.length - 1}
-                          aria-label={`Move ${item.filename} down`}
+                          ariaLabel={`Move ${item.filename} down`}
                           onClick={() => void onMovePriority(item.id, "down")}
-                          className={ICON_BTN}
                         >
                           <ArrowDown size={16} strokeWidth={1.5} />
-                        </button>
+                        </ActionIconButton>
                       </>
                     ) : null}
 
-                    {canPause ? (
+                    {item.status === "seeding" && onStopSeeding ? (
                       <button
                         type="button"
-                        aria-label={`Pause ${item.filename}`}
+                        aria-label={`Stop seeding ${item.filename}`}
+                        title="Stop seeding and mark completed"
+                        onClick={() => void onStopSeeding(item.id)}
+                        className="phier-press inline-flex h-7 shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-2 text-[11px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)]"
+                      >
+                        Stop seeding
+                      </button>
+                    ) : null}
+
+                    {canPause ? (
+                      <ActionIconButton
+                        label="Pause"
+                        ariaLabel={`Pause ${item.filename}`}
                         onClick={() => void onPause(item.id)}
-                        className={ICON_BTN}
                       >
                         <Pause size={16} strokeWidth={1.5} />
-                      </button>
+                      </ActionIconButton>
                     ) : null}
                     {canResume ? (
-                      <button
-                        type="button"
-                        aria-label={`Resume ${item.filename}`}
+                      <ActionIconButton
+                        label="Resume"
+                        ariaLabel={`Resume ${item.filename}`}
                         onClick={() => void onResume(item.id)}
-                        className={ICON_BTN}
                       >
                         <Play size={16} strokeWidth={1.5} />
-                      </button>
+                      </ActionIconButton>
                     ) : null}
                     {canRetry ? (
-                      <button
-                        type="button"
-                        aria-label={`Retry ${item.filename}`}
+                      <ActionIconButton
+                        label="Retry"
+                        ariaLabel={`Retry ${item.filename}`}
                         onClick={() => void onRetry(item.id)}
-                        className={ICON_BTN}
                       >
                         <RotateCw size={16} strokeWidth={1.5} />
-                      </button>
+                      </ActionIconButton>
                     ) : null}
                     {canCancel ? (
-                      <button
-                        type="button"
-                        aria-label={`Cancel ${item.filename}`}
+                      <ActionIconButton
+                        label="Cancel"
+                        ariaLabel={`Cancel ${item.filename}`}
                         onClick={() => void onCancel(item.id, true)}
-                        className={ICON_BTN}
                       >
                         <X size={16} strokeWidth={1.5} />
-                      </button>
+                      </ActionIconButton>
                     ) : null}
 
                     {isCompleted && item.finalPath && !item.fileMissing ? (
                       <>
-                        <button
-                          type="button"
-                          aria-label={`Open ${item.filename}`}
+                        <ActionIconButton
+                          label="Open file"
+                          ariaLabel={`Open ${item.filename}`}
                           onClick={() => void onOpenFile(item.finalPath!)}
-                          className={ICON_BTN}
                         >
                           <ExternalLink size={16} strokeWidth={1.5} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Reveal ${item.filename}`}
+                        </ActionIconButton>
+                        <ActionIconButton
+                          label="Show in folder"
+                          ariaLabel={`Reveal ${item.filename}`}
                           onClick={() => void onRevealFile(item.finalPath!)}
-                          className={ICON_BTN}
                         >
                           <FolderOpen size={16} strokeWidth={1.5} />
-                        </button>
+                        </ActionIconButton>
                       </>
                     ) : null}
 
                     {isCompleted ? (
-                      <button
-                        type="button"
-                        aria-label={`Copy URL for ${item.filename}`}
+                      <ActionIconButton
+                        label="Copy URL"
+                        ariaLabel={`Copy URL for ${item.filename}`}
                         onClick={() => void onCopyUrl(item.url)}
-                        className={ICON_BTN}
                       >
                         <Copy size={16} strokeWidth={1.5} />
-                      </button>
+                      </ActionIconButton>
                     ) : null}
 
-                    <button
-                      type="button"
-                      aria-label={`Remove ${item.filename}`}
+                    <ActionIconButton
+                      label="Remove"
+                      alignRight
+                      ariaLabel={`Remove ${item.filename}`}
                       onClick={() => onRequestRemove(item)}
-                      className={ICON_BTN}
                     >
                       <Trash2 size={16} strokeWidth={1.5} />
-                    </button>
+                    </ActionIconButton>
                   </div>
                 </div>
 

@@ -2,6 +2,7 @@ export type DownloadStatus =
   | "queued"
   | "probing"
   | "downloading"
+  | "seeding"
   | "paused"
   | "needs_refresh"
   | "verifying"
@@ -39,7 +40,43 @@ export type ThemeMode = "light" | "dark" | "system";
 
 export type ChimeKind = "complete" | "attention";
 
-export type DownloadKind = "http" | "media";
+export type DownloadKind = "http" | "media" | "torrent";
+
+export interface TorrentFileEntry {
+  index: number;
+  path: string;
+  length: number;
+  downloadedBytes: number;
+  selected: boolean;
+}
+
+export interface TorrentProbeResult {
+  infoHash: string;
+  name: string;
+  totalBytes: number;
+  isPrivate: boolean;
+  trackers: string[];
+  files: TorrentFileEntry[];
+  torrentBytesB64?: string | null;
+}
+
+export interface TorrentInfo {
+  infoHash: string;
+  uploadSpeedBps: number;
+  uploadedBytes: number;
+  peersConnected: number;
+  seedersConnected: number;
+  peersSeen: number;
+  shareRatio: number;
+  isPrivate: boolean;
+  files: TorrentFileEntry[];
+}
+
+export interface TorrentOpenEvent {
+  url: string | null;
+  torrentBytesB64: string | null;
+  filename: string | null;
+}
 
 export type MediaFormatPreset =
   | "best_mp4"
@@ -131,6 +168,11 @@ export interface AppSettings {
   loopbackPort: number;
   loopbackAuthToken: string;
   autoCheckUpdates?: boolean;
+  torrentDhtEnabled?: boolean;
+  torrentSeedOnComplete?: boolean;
+  torrentMaxSeedRatioPercent?: number;
+  torrentUploadLimitBps?: number;
+  torrentListenPort?: number;
 }
 
 export interface ClipboardUrlEvent {
@@ -251,6 +293,7 @@ export interface DownloadRecord {
   mediaFormat?: MediaFormatPreset | null;
   mediaFormatLabel?: string | null;
   mediaPlaylist?: boolean;
+  torrentInfo?: TorrentInfo | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -272,6 +315,8 @@ export interface AddDownloadRequest {
   mediaFormat?: MediaFormatPreset | null;
   mediaFormatLabel?: string | null;
   mediaPlaylist?: boolean;
+  torrentBytesB64?: string | null;
+  torrentSelectedFiles?: number[] | null;
 }
 
 export interface ImportStagedBlobRequest {
@@ -319,6 +364,7 @@ export type EngineEvent =
       speedBps: number;
       etaSeconds: number | null;
       segments: SegmentRecord[];
+      torrentInfo?: TorrentInfo | null;
     }
   | {
       type: "completed";

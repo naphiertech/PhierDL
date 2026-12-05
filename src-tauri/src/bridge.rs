@@ -305,11 +305,14 @@ async fn handle_health() -> Json<HealthResponse> {
     })
 }
 
-fn validate_http_url(raw: &str) -> Result<String, String> {
+fn validate_handoff_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    let parsed = Url::parse(trimmed).map_err(|_| "invalid HTTP or HTTPS URL".to_string())?;
+    if phierdl_engine::is_magnet_url(trimmed) {
+        return phierdl_engine::normalize_torrent_url(trimmed).map_err(|e| e.to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "invalid HTTP, HTTPS, or magnet URL".to_string())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err("only http and https URLs are supported".to_string());
+        return Err("only http, https, and magnet URLs are supported".to_string());
     }
     if parsed.host_str().is_none_or(str::is_empty) {
         return Err("URL must include a valid host".to_string());
@@ -321,7 +324,7 @@ async fn handle_add_download(
     State(state): State<BridgeState>,
     Json(body): Json<BridgeAddDownloadRequest>,
 ) -> Response {
-    let url = match validate_http_url(&body.url) {
+    let url = match validate_handoff_url(&body.url) {
         Ok(valid) => valid,
         Err(msg) => return error_response(StatusCode::BAD_REQUEST, &msg),
     };
@@ -337,15 +340,32 @@ async fn handle_add_download(
     };
 
     let settings = state.engine.get_settings();
-    let is_media = body
-        .is_media
-        .unwrap_or_else(|| phierdl_engine::is_media_site_url(&url));
+    let is_torrent = phierdl_engine::is_torrent_input(&url)
+        || body
+            .mime
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("application/x-bittorrent"))
+        || body
+            .filename
+            .as_deref()
+            .is_some_and(|f| f.trim().to_ascii_lowercase().ends_with(".torrent"));
+    let is_media = !is_torrent
+        && body
+            .is_media
+            .unwrap_or_else(|| phierdl_engine::is_media_site_url(&url));
     let requires_confirmation =
-        body.force_confirm || is_media || !settings.auto_start_browser_downloads;
+        body.force_confirm || is_media || is_torrent || !settings.auto_start_browser_downloads;
 
     if requires_confirmation
         && let Some(on_handoff) = &state.on_handoff
     {
+        let normalized_mime = if is_torrent {
+            Some("application/x-bittorrent".to_string())
+        } else {
+            body.mime
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
         let payload = BrowserHandoffPayload {
             url,
             filename: body
@@ -353,10 +373,7 @@ async fn handle_add_download(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             file_size: body.file_size,
-            mime: body
-                .mime
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            mime: normalized_mime,
             referer: body
                 .referer
                 .map(|s| s.trim().to_string())
@@ -396,7 +413,9 @@ async fn handle_add_download(
         headers: merged_headers,
         expected_checksum: body.expected_checksum,
         queue_id: body.queue_id,
-        kind: if is_media {
+        kind: if is_torrent {
+            phierdl_engine::DownloadKind::Torrent
+        } else if is_media {
             phierdl_engine::DownloadKind::Media
         } else {
             phierdl_engine::DownloadKind::Http

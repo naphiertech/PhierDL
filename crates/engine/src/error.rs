@@ -54,6 +54,9 @@ pub enum EngineError {
     #[error("media tool error: {0}")]
     MediaTool(String),
 
+    #[error("torrent error: {0}")]
+    Torrent(String),
+
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),
 

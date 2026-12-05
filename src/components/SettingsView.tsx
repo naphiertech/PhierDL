@@ -53,6 +53,7 @@ interface SettingsViewProps {
   onInstallUpdate?: () => Promise<void>;
   onSaveCategory: (id: string, req: UpdateCategoryRequest) => Promise<void>;
   onPickFolder: (defaultPath?: string | null) => Promise<string | null>;
+  onRegisterTorrentAssociations?: () => Promise<void>;
   onNotify?: (message: string, tone?: "success" | "info" | "error") => void;
 }
 
@@ -66,7 +67,7 @@ export function SettingsView({
   settings,
   categories,
   mediaTools,
-  appVersion = "1.1.0",
+  appVersion = "1.2.0",
   availableUpdate = null,
   checkingUpdate = false,
   installingUpdate = false,
@@ -83,6 +84,7 @@ export function SettingsView({
   onInstallUpdate,
   onSaveCategory,
   onPickFolder,
+  onRegisterTorrentAssociations,
   onNotify,
 }: SettingsViewProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -90,6 +92,16 @@ export function SettingsView({
     settings.accentColor.startsWith("#") ? settings.accentColor : "",
   );
   const [portInput, setPortInput] = useState(String(settings.loopbackPort));
+  const [torrentUploadKb, setTorrentUploadKb] = useState(() =>
+    settings.torrentUploadLimitBps
+      ? String(Math.round(settings.torrentUploadLimitBps / 1024))
+      : "0",
+  );
+  const [torrentPortInput, setTorrentPortInput] = useState(
+    String(settings.torrentListenPort ?? 0),
+  );
+  const [torrentError, setTorrentError] = useState<string | null>(null);
+  const [torrentMessage, setTorrentMessage] = useState<string | null>(null);
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [accentError, setAccentError] = useState<string | null>(null);
   const [desktopError, setDesktopError] = useState<string | null>(null);
@@ -115,6 +127,12 @@ export function SettingsView({
   useEffect(() => {
     setDraft(settings);
     setPortInput(String(settings.loopbackPort));
+    setTorrentUploadKb(
+      settings.torrentUploadLimitBps
+        ? String(Math.round(settings.torrentUploadLimitBps / 1024))
+        : "0",
+    );
+    setTorrentPortInput(String(settings.torrentListenPort ?? 0));
     if (settings.accentColor.startsWith("#")) {
       setCustomHex(settings.accentColor);
     }
@@ -208,6 +226,69 @@ export function SettingsView({
     } catch (err) {
       setDraft(settings);
       setBridgeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function commitTorrentPatch(
+    patch: Partial<
+      Pick<
+        AppSettings,
+        | "torrentDhtEnabled"
+        | "torrentSeedOnComplete"
+        | "torrentMaxSeedRatioPercent"
+        | "torrentUploadLimitBps"
+        | "torrentListenPort"
+      >
+    >,
+  ) {
+    setSaving(true);
+    setTorrentError(null);
+    setTorrentMessage(null);
+    const next = { ...settings, ...patch };
+    setDraft(next);
+    try {
+      await onSaveSettings(next);
+      setTorrentMessage("Saved");
+    } catch (err) {
+      setDraft(settings);
+      setTorrentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSaveTorrentLimits(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const kb = Number.parseInt(torrentUploadKb, 10);
+    const port = Number.parseInt(torrentPortInput, 10);
+    if (!Number.isFinite(kb) || kb < 0) {
+      setTorrentError("Upload limit must be 0 (unlimited) or a positive KB/s value");
+      return;
+    }
+    if (!Number.isFinite(port) || port < 0 || port > 65535) {
+      setTorrentError("Listen port must be 0 (automatic) or between 1 and 65535");
+      return;
+    }
+    await commitTorrentPatch({
+      torrentUploadLimitBps: kb * 1024,
+      torrentListenPort: port,
+    });
+    onNotify?.("Torrent settings saved", "success");
+  }
+
+  async function handleRegisterTorrentAssociations() {
+    if (!onRegisterTorrentAssociations) return;
+    setSaving(true);
+    setTorrentError(null);
+    setTorrentMessage(null);
+    try {
+      await onRegisterTorrentAssociations();
+      setTorrentMessage("Registered magnet: & .torrent");
+      onNotify?.("Registered PhierDL for magnet: links and .torrent files", "success");
+    } catch (err) {
+      setTorrentError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -1287,6 +1368,163 @@ export function SettingsView({
               {updateError}
             </p>
           ) : null}
+        </section>
+
+        {/* Row 4b: BitTorrent settings */}
+        <section
+          aria-label="Torrents"
+          className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-surface)] p-5"
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-mono-tabular text-[12px] font-medium uppercase text-[var(--color-mute)]">
+                Torrents
+              </h2>
+              <p className="mt-1 text-[12px] text-[var(--color-mute)]">
+                Pure-Rust BitTorrent engine (DHT, PEX, uTP, HTTP/UDP trackers).
+                Lazy-initialized only when torrents are added.
+              </p>
+            </div>
+            {torrentMessage ? (
+              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-mute)]">
+                <Check size={16} strokeWidth={1.5} />
+                <span>{torrentMessage}</span>
+              </span>
+            ) : null}
+          </div>
+
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.torrentDhtEnabled ?? true}
+                  onChange={(e) =>
+                    void commitTorrentPatch({
+                      torrentDhtEnabled: e.target.checked,
+                    })
+                  }
+                />
+                <span>Enable DHT peer discovery (magnet links without trackers)</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[14px] text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={settings.torrentSeedOnComplete ?? false}
+                  onChange={(e) =>
+                    void commitTorrentPatch({
+                      torrentSeedOnComplete: e.target.checked,
+                    })
+                  }
+                />
+                <span>Continue seeding after download completes</span>
+              </label>
+            </div>
+
+            {settings.torrentSeedOnComplete ? (
+              <div className="max-w-xs">
+                <label
+                  htmlFor="settings-torrent-ratio"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Stop seeding at share ratio
+                </label>
+                <select
+                  id="settings-torrent-ratio"
+                  value={String(settings.torrentMaxSeedRatioPercent ?? 100)}
+                  onChange={(e) =>
+                    void commitTorrentPatch({
+                      torrentMaxSeedRatioPercent: Number.parseInt(
+                        e.target.value,
+                        10,
+                      ),
+                    })
+                  }
+                  className={INPUT_CLASS}
+                >
+                  <option value="100">1.0× (recommended)</option>
+                  <option value="200">2.0×</option>
+                  <option value="500">5.0×</option>
+                  <option value="0">Unlimited (manual stop)</option>
+                </select>
+              </div>
+            ) : null}
+
+            <form
+              onSubmit={handleSaveTorrentLimits}
+              className="flex flex-wrap items-end gap-3"
+            >
+              <div className="w-44">
+                <label
+                  htmlFor="settings-torrent-upload"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Upload limit (KB/s, 0 = off)
+                </label>
+                <input
+                  id="settings-torrent-upload"
+                  type="number"
+                  min={0}
+                  value={torrentUploadKb}
+                  onChange={(e) => {
+                    setTorrentUploadKb(e.target.value);
+                    setTorrentError(null);
+                  }}
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+
+              <div className="w-44">
+                <label
+                  htmlFor="settings-torrent-port"
+                  className="mb-1 block text-[14px] font-medium text-[var(--color-ink)]"
+                >
+                  Listen port (0 = auto)
+                </label>
+                <input
+                  id="settings-torrent-port"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={torrentPortInput}
+                  onChange={(e) => {
+                    setTorrentPortInput(e.target.value);
+                    setTorrentError(null);
+                  }}
+                  className={`font-mono-tabular ${INPUT_CLASS}`}
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="phier-press inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)] disabled:opacity-50"
+              >
+                Save torrent limits
+              </button>
+
+              {onRegisterTorrentAssociations ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleRegisterTorrentAssociations()}
+                  className="phier-press inline-flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-inset)] disabled:opacity-50"
+                >
+                  Register magnet: &amp; .torrent handler
+                </button>
+              ) : null}
+            </form>
+
+            {torrentError ? (
+              <p
+                role="alert"
+                className="text-[12px] text-[var(--color-error)]"
+              >
+                {torrentError}
+              </p>
+            ) : null}
+          </div>
         </section>
 
         {/* Row 4: Categories (full-width responsive 2-column grid) */}

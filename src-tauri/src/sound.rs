@@ -305,6 +305,7 @@ mod tests {
             media_format: None,
             media_format_label: None,
             media_playlist: false,
+            torrent_info: None,
             created_at: "2026-11-27T00:00:00Z".to_string(),
             updated_at: "2026-11-27T00:00:00Z".to_string(),
             completed_at: None,
@@ -375,6 +376,7 @@ mod tests {
             speed_bps: 100,
             eta_seconds: Some(5),
             segments: Vec::new(),
+            torrent_info: None,
         };
 
         assert_eq!(chime_for_event(&settings, &completed_ev), Some(ChimeKind::Complete));

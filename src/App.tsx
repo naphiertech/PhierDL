@@ -57,10 +57,14 @@ import {
   pauseDownload,
   pauseQueue,
   pickFolder,
+  pickTorrentFile,
   probeMediaUrl,
+  probeTorrent,
   queryDownloads,
+  readLocalTorrentFile,
   refreshDownloadLink,
   regenerateLoopbackToken,
+  registerTorrentAssociations,
   removeDownload,
   reorderQueue,
   restartDownload,
@@ -71,19 +75,24 @@ import {
   setDownloadSpeedLimit,
   setGlobalSpeedLimit,
   startQueue,
+  stopSeeding,
   subscribeBrowserHandoffs,
   subscribeClipboardUrls,
   subscribeEngineEvents,
   subscribeNotificationClicks,
+  subscribeTorrentOpens,
   subscribeUpdateProgress,
+  takePendingTorrentOpens,
   testNotificationSound,
   updateCategory,
   updateQueue,
   updateSettings,
+  updateTorrentFiles,
   verifyDownloadChecksum,
 } from "./lib/ipc";
 import { isLikelyMediaUrl } from "./lib/media";
 import { applyThemeAndAccent } from "./lib/theme";
+import { isTorrentInput, readDroppedTorrentFile } from "./lib/torrent";
 import type {
   AddDownloadRequest,
   AppSettings,
@@ -99,6 +108,7 @@ import type {
   MediaToolsStatus,
   QueueRecord,
   RefreshLinkRequest,
+  TorrentOpenEvent,
   UpdateAvailableInfo,
   UpdateCategoryRequest,
   UpdateProgressEvent,
@@ -127,6 +137,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   loopbackPort: 47832,
   loopbackAuthToken: "",
   autoCheckUpdates: true,
+  torrentDhtEnabled: true,
+  torrentSeedOnComplete: false,
+  torrentMaxSeedRatioPercent: 100,
+  torrentUploadLimitBps: 0,
+  torrentListenPort: 0,
 };
 
 const DEFAULT_QUEUE: QueueRecord = {
@@ -143,7 +158,10 @@ const DEFAULT_QUEUE: QueueRecord = {
 
 function isActiveStatus(status: DownloadRecord["status"]): boolean {
   return (
-    status === "probing" || status === "downloading" || status === "verifying"
+    status === "probing" ||
+    status === "downloading" ||
+    status === "seeding" ||
+    status === "verifying"
   );
 }
 
@@ -211,6 +229,10 @@ function applyDownloadEvent(
               speedBps: event.speedBps,
               etaSeconds: event.etaSeconds,
               segments: event.segments,
+              torrentInfo:
+                event.torrentInfo !== undefined
+                  ? event.torrentInfo
+                  : (d.torrentInfo ?? null),
             }
           : d,
       );
@@ -231,6 +253,9 @@ function extractHttpUrl(raw: string): string | null {
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
+    if (isTorrentInput(trimmed)) {
+      return trimmed;
+    }
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
@@ -321,6 +346,8 @@ export default function App() {
   const [addInitialUrl, setAddInitialUrl] = useState<string | undefined>(
     undefined,
   );
+  const [addInitialTorrent, setAddInitialTorrent] =
+    useState<TorrentOpenEvent | null>(null);
   const [handoffQueue, setHandoffQueue] = useState<
     Array<{ payload: BrowserHandoffEvent; seq: number }>
   >([]);
@@ -389,6 +416,7 @@ export default function App() {
     let unlisten: (() => void) | null = null;
     let unlistenClipboard: (() => void) | null = null;
     let unlistenHandoff: (() => void) | null = null;
+    let unlistenTorrentOpen: (() => void) | null = null;
     let unlistenNotification: (() => void) | null = null;
 
     void subscribeNotificationClicks((payload) => {
@@ -430,6 +458,7 @@ export default function App() {
       if (!active) return;
       const nextSeq = ++handoffSeqRef.current;
       setAddInitialUrl(undefined);
+      setAddInitialTorrent(null);
       setHandoffQueue((prev) => [...prev, { payload, seq: nextSeq }]);
       setAddOpen(true);
     })
@@ -438,6 +467,33 @@ export default function App() {
           unlistenHandoff = fn;
         } else {
           fn();
+        }
+      })
+      .catch(() => {});
+
+    const openIncomingTorrent = (payload: TorrentOpenEvent) => {
+      if (!active) return;
+      setAddInitialUrl(payload.url ?? undefined);
+      setAddInitialTorrent(payload);
+      setAddOpen(true);
+    };
+
+    void subscribeTorrentOpens(openIncomingTorrent)
+      .then((fn) => {
+        if (active) {
+          unlistenTorrentOpen = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+
+    void takePendingTorrentOpens()
+      .then((pending) => {
+        if (!active || !Array.isArray(pending) || pending.length === 0) return;
+        const first = pending[0];
+        if (first) {
+          openIncomingTorrent(first);
         }
       })
       .catch(() => {});
@@ -603,6 +659,7 @@ export default function App() {
       unlisten?.();
       unlistenClipboard?.();
       unlistenHandoff?.();
+      unlistenTorrentOpen?.();
       unlistenNotification?.();
       unlistenUpdateProgress?.();
     };
@@ -1112,6 +1169,7 @@ export default function App() {
         event.preventDefault();
         if (
           selectedDownload.status === "downloading" ||
+          selectedDownload.status === "seeding" ||
           selectedDownload.status === "probing" ||
           selectedDownload.status === "queued"
         ) {
@@ -1192,6 +1250,30 @@ export default function App() {
   async function handleCancel(id: string, deletePart: boolean) {
     try {
       const updated = await cancelDownload(id, deletePart);
+      setDownloads((prev) => upsertDownload(prev, updated));
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleStopSeeding(id: string) {
+    try {
+      const updated = await stopSeeding(id);
+      setDownloads((prev) => upsertDownload(prev, updated));
+      pushToast("Seeding stopped", "success");
+      setActionError(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleUpdateTorrentFiles(
+    id: string,
+    selectedIndices: number[],
+  ) {
+    try {
+      const updated = await updateTorrentFiles(id, selectedIndices);
       setDownloads((prev) => upsertDownload(prev, updated));
       setActionError(null);
     } catch (err) {
@@ -1459,7 +1541,8 @@ export default function App() {
     if (!clipboardUrl) return;
     const urlToAdd = clipboardUrl;
     setClipboardUrl(null);
-    if (isLikelyMediaUrl(urlToAdd)) {
+    if (isLikelyMediaUrl(urlToAdd) || isTorrentInput(urlToAdd)) {
+      setAddInitialTorrent(null);
       setAddInitialUrl(urlToAdd);
       setAddOpen(true);
       return;
@@ -1513,6 +1596,14 @@ export default function App() {
 
   async function handleOpenFile(path: string) {
     try {
+      if (path.trim().toLowerCase().endsWith(".torrent")) {
+        const payload = await readLocalTorrentFile(path);
+        setAddInitialUrl(undefined);
+        setAddInitialTorrent(payload);
+        setAddOpen(true);
+        setActionError(null);
+        return;
+      }
       await openFile(path);
       setActionError(null);
     } catch (err) {
@@ -1554,7 +1645,11 @@ export default function App() {
       return;
     }
     const types = Array.from(event.dataTransfer?.types ?? []);
-    if (!types.includes("text/uri-list") && !types.includes("text/plain")) {
+    if (
+      !types.includes("text/uri-list") &&
+      !types.includes("text/plain") &&
+      !types.includes("Files")
+    ) {
       return;
     }
     event.preventDefault();
@@ -1590,11 +1685,29 @@ export default function App() {
     ) {
       return;
     }
+    const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
+    const torrentFile = droppedFiles.find((file) =>
+      file.name.toLowerCase().endsWith(".torrent"),
+    );
+    if (torrentFile) {
+      event.preventDefault();
+      void readDroppedTorrentFile(torrentFile)
+        .then((payload) => {
+          setAddInitialUrl(undefined);
+          setAddInitialTorrent(payload);
+          setAddOpen(true);
+        })
+        .catch((err) => {
+          setActionError(err instanceof Error ? err.message : String(err));
+        });
+      return;
+    }
     const uriList = event.dataTransfer?.getData("text/uri-list") ?? "";
     const plain = event.dataTransfer?.getData("text/plain") ?? "";
     const url = extractHttpUrl(uriList) ?? extractHttpUrl(plain);
     if (!url) return;
     event.preventDefault();
+    setAddInitialTorrent(null);
     setAddInitialUrl(url);
     setAddOpen(true);
   }
@@ -1663,6 +1776,7 @@ export default function App() {
             onPauseQueue={pauseQueue}
             onOpenAddDialog={() => {
               setAddInitialUrl(undefined);
+              setAddInitialTorrent(null);
               setAddOpen(true);
             }}
           />
@@ -1861,6 +1975,7 @@ export default function App() {
               onInstallUpdate={handleInstallUpdate}
               onSaveCategory={handleSaveCategory}
               onPickFolder={pickFolder}
+              onRegisterTorrentAssociations={registerTorrentAssociations}
               onNotify={pushToast}
             />
           ) : (
@@ -1929,6 +2044,7 @@ export default function App() {
                 onToggleCheck={handleToggleCheck}
                 onPause={handlePause}
                 onResume={handleResume}
+                onStopSeeding={handleStopSeeding}
                 onRetry={handleRetry}
                 onCancel={handleCancel}
                 onRequestRemove={(item) => setRemoveTargets([item])}
@@ -1938,6 +2054,7 @@ export default function App() {
                 onMovePriority={handleMovePriority}
                 onOpenAddDialog={() => {
                   setAddInitialUrl(undefined);
+                  setAddInitialTorrent(null);
                   setAddOpen(true);
                 }}
               />
@@ -1953,6 +2070,8 @@ export default function App() {
           onClose={() => setSelectedId(null)}
           onPause={handlePause}
           onResume={handleResume}
+          onStopSeeding={handleStopSeeding}
+          onUpdateTorrentFiles={handleUpdateTorrentFiles}
           onCancel={handleCancel}
           onRetry={handleRetry}
           onRestart={handleRestart}
@@ -1972,7 +2091,9 @@ export default function App() {
           key={
             handoffQueue[0]
               ? `handoff-${handoffQueue[0].seq}`
-              : `new-${addInitialUrl ?? ""}`
+              : addInitialTorrent
+                ? `torrent-${addInitialTorrent.url ?? addInitialTorrent.filename ?? "file"}`
+                : `new-${addInitialUrl ?? ""}`
           }
           defaultDir={settings.defaultDownloadDir}
           defaultMaxConnections={settings.defaultMaxConnections}
@@ -1983,9 +2104,11 @@ export default function App() {
             activeNav.kind === "queue" ? activeNav.queueId : "default"
           }
           {...(addInitialUrl ? { initialUrl: addInitialUrl } : {})}
+          {...(addInitialTorrent ? { initialTorrent: addInitialTorrent } : {})}
           {...(handoffQueue[0] ? { handoff: handoffQueue[0].payload } : {})}
           onClose={() => {
             setAddInitialUrl(undefined);
+            setAddInitialTorrent(null);
             setHandoffQueue((prev) => {
               if (prev.length > 1) {
                 return prev.slice(1);
@@ -1995,7 +2118,9 @@ export default function App() {
             });
           }}
           onPickFolder={pickFolder}
+          onPickTorrentFile={pickTorrentFile}
           onProbeMedia={probeMediaUrl}
+          onProbeTorrent={probeTorrent}
           onInstallMediaTool={handleInstallMediaTool}
           onSubmit={handleAddDownload}
           onImportStagedBlob={handleImportStagedBlob}
@@ -2039,7 +2164,7 @@ export default function App() {
               className="text-[var(--color-ink)]"
             />
             <p className="text-[14px] font-semibold text-[var(--color-ink)]">
-              Drop URL to download
+              Drop URL, magnet, or .torrent file
             </p>
             <p className="text-[12px] text-[var(--color-mute)]">
               Release to open pre-filled download dialog

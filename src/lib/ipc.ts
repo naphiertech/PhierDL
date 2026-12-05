@@ -22,6 +22,8 @@ import type {
   NotificationClickEvent,
   QueueRecord,
   RefreshLinkRequest,
+  TorrentOpenEvent,
+  TorrentProbeResult,
   UpdateAvailableInfo,
   UpdateCategoryRequest,
   UpdateProgressEvent,
@@ -33,6 +35,7 @@ export const CLIPBOARD_URL_CHANNEL = "phierdl://clipboard-url";
 export const BROWSER_HANDOFF_CHANNEL = "phierdl://browser-handoff";
 export const NOTIFICATION_CLICK_CHANNEL = "phierdl://notification-click";
 export const UPDATE_PROGRESS_CHANNEL = "phierdl://update-progress";
+export const TORRENT_OPEN_CHANNEL = "phierdl://torrent-open";
 
 export function parseDuplicateError(err: unknown): DuplicateConflict | null {
   const msg = err instanceof Error ? err.message : String(err);
@@ -215,6 +218,50 @@ export async function probeMediaUrl(
   });
 }
 
+export async function probeTorrent(
+  url?: string | null,
+  torrentBytesB64?: string | null,
+  headers?: Record<string, string> | null,
+): Promise<TorrentProbeResult> {
+  return invoke<TorrentProbeResult>("probe_torrent", {
+    url: url ?? null,
+    torrentBytesB64: torrentBytesB64 ?? null,
+    headers: headers ?? null,
+  });
+}
+
+export async function updateTorrentFiles(
+  id: string,
+  selectedIndices: number[],
+): Promise<DownloadRecord> {
+  return invoke<DownloadRecord>("update_torrent_files", {
+    id,
+    selectedIndices,
+  });
+}
+
+export async function stopSeeding(id: string): Promise<DownloadRecord> {
+  return invoke<DownloadRecord>("stop_seeding", { id });
+}
+
+export async function pickTorrentFile(): Promise<TorrentOpenEvent | null> {
+  return invoke<TorrentOpenEvent | null>("pick_torrent_file");
+}
+
+export async function readLocalTorrentFile(
+  path: string,
+): Promise<TorrentOpenEvent> {
+  return invoke<TorrentOpenEvent>("read_local_torrent_file", { path });
+}
+
+export async function takePendingTorrentOpens(): Promise<TorrentOpenEvent[]> {
+  return invoke<TorrentOpenEvent[]>("take_pending_torrent_opens");
+}
+
+export async function registerTorrentAssociations(): Promise<void> {
+  return invoke<void>("register_torrent_associations");
+}
+
 export async function listQueues(): Promise<QueueRecord[]> {
   return invoke<QueueRecord[]>("list_queues");
 }
@@ -313,6 +360,14 @@ export async function subscribeNotificationClicks(
   handler: (event: NotificationClickEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<NotificationClickEvent>(NOTIFICATION_CLICK_CHANNEL, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function subscribeTorrentOpens(
+  handler: (event: TorrentOpenEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<TorrentOpenEvent>(TORRENT_OPEN_CHANNEL, (event) => {
     handler(event.payload);
   });
 }
