@@ -31,7 +31,11 @@ import {
   type ToastTone,
 } from "./components/ToastViewport";
 import { Toolbar } from "./components/Toolbar";
+import { UpdateAvailableDialog } from "./components/UpdateAvailableDialog";
 import { computePercent } from "./lib/format";
+
+const UPDATE_POLL_INTERVAL_MS = 30 * 60 * 1000;
+const UPDATE_FOCUS_THROTTLE_MS = 10 * 60 * 1000;
 import {
   addDownload,
   cancelDownload,
@@ -305,7 +309,13 @@ export default function App() {
   );
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [confirmUpdateRestart, setConfirmUpdateRestart] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const startupUpdateCheckedRef = useRef(false);
+  const promptedUpdateVersionRef = useRef<string | null>(null);
+  const lastUpdateCheckAtRef = useRef<number>(0);
+  const backgroundCheckInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const [globalLimit, setGlobalLimit] = useState<GlobalSpeedLimit>({
     enabled: false,
     limitBps: 0,
@@ -409,6 +419,50 @@ export default function App() {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const seenClipboardUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const runAutoUpdateCheck = useCallback(async (force: boolean) => {
+    if (!(settingsRef.current.autoCheckUpdates ?? true)) return;
+    if (backgroundCheckInFlightRef.current) return;
+    const now = Date.now();
+    if (
+      !force &&
+      lastUpdateCheckAtRef.current > 0 &&
+      now - lastUpdateCheckAtRef.current < UPDATE_FOCUS_THROTTLE_MS
+    ) {
+      return;
+    }
+
+    backgroundCheckInFlightRef.current = true;
+    lastUpdateCheckAtRef.current = now;
+    try {
+      const found = await checkForUpdate();
+      if (!mountedRef.current) return;
+      if (found) {
+        setAvailableUpdate(found);
+        setUpdateBannerDismissed(false);
+        if (promptedUpdateVersionRef.current !== found.version) {
+          promptedUpdateVersionRef.current = found.version;
+          setConfirmUpdateRestart(false);
+          setUpdateModalOpen(true);
+        }
+      }
+    } catch {
+      // Silent background check: ignore offline/unsigned errors.
+    } finally {
+      backgroundCheckInFlightRef.current = false;
+    }
+  }, []);
 
   // Initial load and engine event subscription.
   useEffect(() => {
@@ -613,22 +667,14 @@ export default function App() {
     void getSettings()
       .then((loaded) => {
         if (active && loaded) {
+          settingsRef.current = loaded;
           setSettings(loaded);
           if (
             (loaded.autoCheckUpdates ?? true) &&
             !startupUpdateCheckedRef.current
           ) {
             startupUpdateCheckedRef.current = true;
-            void checkForUpdate()
-              .then((found) => {
-                if (active && found) {
-                  setAvailableUpdate(found);
-                  setUpdateBannerDismissed(false);
-                }
-              })
-              .catch(() => {
-                // Silent startup check: ignore offline/unsigned errors.
-              });
+            void runAutoUpdateCheck(true);
           }
         } else {
           void getDefaultDownloadDir()
@@ -663,7 +709,30 @@ export default function App() {
       unlistenNotification?.();
       unlistenUpdateProgress?.();
     };
-  }, []);
+  }, [runAutoUpdateCheck]);
+
+  // Periodically check for updates in the background and when returning focus to PhierDL.
+  useEffect(() => {
+    if (!(settings.autoCheckUpdates ?? true)) return;
+
+    const intervalId = window.setInterval(() => {
+      void runAutoUpdateCheck(true);
+    }, UPDATE_POLL_INTERVAL_MS);
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      void runAutoUpdateCheck(false);
+    };
+
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+    };
+  }, [settings.autoCheckUpdates, runAutoUpdateCheck]);
 
   // Apply theme & accent live + listen to OS color scheme when themeMode === "system".
   useEffect(() => {
@@ -1476,6 +1545,7 @@ export default function App() {
 
   async function handleSaveSettings(next: AppSettings) {
     const saved = await updateSettings(next);
+    settingsRef.current = saved;
     setSettings(saved);
   }
 
@@ -1505,11 +1575,13 @@ export default function App() {
     setCheckingUpdate(true);
     setUpdateError(null);
     setUpdateCheckMessage(null);
+    lastUpdateCheckAtRef.current = Date.now();
     try {
       const found = await checkForUpdate();
       if (found) {
         setAvailableUpdate(found);
         setUpdateBannerDismissed(false);
+        promptedUpdateVersionRef.current = found.version;
         setUpdateCheckMessage(`Update v${found.version} available`);
         pushToast(`PhierDL v${found.version} is available`, "info");
       } else {
@@ -2148,6 +2220,30 @@ export default function App() {
 
       {shortcutsOpen ? (
         <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />
+      ) : null}
+
+      {updateModalOpen && availableUpdate ? (
+        <UpdateAvailableDialog
+          update={availableUpdate}
+          installing={installingUpdate}
+          progress={updateProgress}
+          error={updateError}
+          activeDownloadCount={statusCounts.active}
+          confirmRestart={confirmUpdateRestart}
+          onRequestRestart={() => {
+            if (statusCounts.active > 0) {
+              setConfirmUpdateRestart(true);
+            } else {
+              void handleInstallUpdate();
+            }
+          }}
+          onConfirmRestart={() => void handleInstallUpdate()}
+          onCancelConfirmRestart={() => setConfirmUpdateRestart(false)}
+          onLater={() => {
+            setConfirmUpdateRestart(false);
+            setUpdateModalOpen(false);
+          }}
+        />
       ) : null}
 
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />

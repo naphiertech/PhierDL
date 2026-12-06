@@ -67,7 +67,7 @@ export function SettingsView({
   settings,
   categories,
   mediaTools,
-  appVersion = "1.2.2",
+  appVersion = "1.2.3",
   availableUpdate = null,
   checkingUpdate = false,
   installingUpdate = false,

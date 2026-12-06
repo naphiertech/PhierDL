@@ -2388,4 +2388,66 @@ describe("PhierDL App", () => {
       "Save to C:/Downloads/Documents/PAW Patrol The Dino Movie (2026)",
     );
   });
+
+  it("opens the proactive update dialog on startup and lets the user defer via Later or install", async () => {
+    const user = userEvent.setup();
+    mocks.checkForUpdate.mockResolvedValue({
+      currentVersion: "1.2.2",
+      version: "1.2.3",
+      date: "2026-12-06T00:00:00Z",
+      body: "Proactive update popup and focus polling.",
+    });
+
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", {
+      name: /phierdl v1\.2\.3 available/i,
+    });
+    expect(dialog).toHaveTextContent(/Installed: v1\.2\.2/i);
+    expect(dialog).toHaveTextContent(/Proactive update popup/i);
+
+    await user.click(within(dialog).getByRole("button", { name: /^later$/i }));
+    expect(
+      screen.queryByRole("dialog", { name: /phierdl v1\.2\.3 available/i }),
+    ).not.toBeInTheDocument();
+
+    // Top banner stays visible after dismissing the modal.
+    expect(
+      screen.getByRole("status", { name: /application update available/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("re-checks for updates on window focus after throttle window and pops up the dialog", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    mocks.checkForUpdate.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      currentVersion: "1.2.2",
+      version: "1.2.3",
+      date: "2026-12-06T00:00:00Z",
+      body: "Released while app stayed open.",
+    });
+
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1);
+      });
+
+      // Immediate focus (< 10 min) is throttled and does not re-check.
+      now += 2 * 60 * 1000;
+      window.dispatchEvent(new Event("focus"));
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1);
+
+      // Focus after >= 10 min re-checks and opens the Update Available popup automatically.
+      now += 9 * 60 * 1000;
+      window.dispatchEvent(new Event("focus"));
+
+      const dialog = await screen.findByRole("dialog", {
+        name: /phierdl v1\.2\.3 available/i,
+      });
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2);
+      expect(dialog).toHaveTextContent(/Released while app stayed open\./i);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
