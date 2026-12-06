@@ -61,4 +61,4 @@ For release versioning, signing, and publishing steps, see [docs/agents/release.
 
 ## License
 
-MIT © [Naphier](https://www.naphierawalie.tech/) ([@naphiertech](https://github.com/naphiertech))
+GNU GPLv3 (`GPL-3.0-only`) © [Naphier](https://www.naphierawalie.tech/) ([@naphiertech](https://github.com/naphiertech)) — see [LICENSE](LICENSE).
