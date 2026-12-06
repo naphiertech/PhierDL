@@ -2334,4 +2334,58 @@ describe("PhierDL App", () => {
       await within(dialog).findByText("Demo.Movie.2026.1080p.mp4"),
     ).toBeInTheDocument();
   });
+
+  it("previews primary-file Category and dedicated subfolder for multi-file torrents and updates live on checkbox toggle", async () => {
+    const user = userEvent.setup();
+    mocks.pickTorrentFile.mockResolvedValue({
+      url: null,
+      torrentBytesB64: "ZDE6YQ==",
+      filename: "PAW.Patrol.2026.torrent",
+    });
+    mocks.probeTorrent.mockResolvedValue({
+      infoHash: "0615c439f33d1156f7bd129f18887678f09128a5",
+      name: "PAW Patrol The Dino Movie (2026)",
+      totalBytes: 1_700_038_848,
+      isPrivate: false,
+      trackers: ["udp://tracker.opentrackr.org:1337"],
+      files: [
+        {
+          index: 0,
+          path: "YTSProxies.com.txt",
+          length: 848,
+          downloadedBytes: 0,
+          selected: true,
+        },
+        {
+          index: 1,
+          path: "PAW.Patrol.2026.1080p.mp4",
+          length: 1_700_000_000,
+          downloadedBytes: 0,
+          selected: true,
+        },
+      ],
+      torrentBytesB64: "ZDE6YQ==",
+    });
+
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /new download/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: /open \.torrent file/i }),
+    );
+
+    const preview = await within(dialog).findByTestId("torrent-save-preview");
+    expect(preview).toHaveTextContent(
+      "Save to C:/Downloads/Video/PAW Patrol The Dino Movie (2026)",
+    );
+
+    // Unchecking the .mp4 leaves only the .txt selected -> preview switches to Documents.
+    const videoCheckbox = within(dialog).getByRole("checkbox", {
+      name: /paw\.patrol\.2026\.1080p\.mp4/i,
+    });
+    await user.click(videoCheckbox);
+    expect(preview).toHaveTextContent(
+      "Save to C:/Downloads/Documents/PAW Patrol The Dino Movie (2026)",
+    );
+  });
 });

@@ -1,3 +1,5 @@
+import type { TorrentFileEntry } from "../types/download";
+
 export function isMagnetUrl(raw: string): boolean {
   const trimmed = raw.trim();
   return trimmed.length >= 8 && trimmed.slice(0, 8).toLowerCase() === "magnet:?";
@@ -56,4 +58,48 @@ export async function readDroppedTorrentFile(
     torrentBytesB64: arrayBufferToBase64(buf),
     filename: file.name,
   };
+}
+
+/**
+ * Picks the largest selected file (falling back to the largest overall) to mirror the engine's
+ * primary-file category routing for multi-file torrents.
+ */
+export function pickPrimaryTorrentFile(
+  files: readonly TorrentFileEntry[],
+  selectedIndices?: readonly number[],
+): TorrentFileEntry | null {
+  if (files.length === 0) return null;
+  const selectedSet =
+    selectedIndices && selectedIndices.length > 0
+      ? new Set(selectedIndices)
+      : null;
+  const pool = selectedSet
+    ? files.filter((f) => selectedSet.has(f.index))
+    : files;
+  const candidates = pool.length > 0 ? pool : files;
+  let best = candidates[0] ?? null;
+  for (const file of candidates) {
+    if (
+      !best ||
+      file.length > best.length ||
+      (file.length === best.length && file.index < best.index)
+    ) {
+      best = file;
+    }
+  }
+  return best;
+}
+
+/**
+ * Mirrors the engine's Windows-safe dedicated subfolder sanitization for multi-file torrents.
+ */
+export function sanitizeTorrentFolderName(raw: string): string {
+  const stripped = raw.trim().replace(/\.torrent$/i, "").trim();
+  if (!stripped) return "torrent";
+  const leaf = stripped.split(/[\\/]/).pop() ?? stripped;
+  const cleaned = leaf
+    .replace(/[<>:"/\\|?*]/g, "_")
+    .replace(/[\s.]+$/g, "")
+    .replace(/^[\s.]+/g, "");
+  return cleaned || "torrent";
 }

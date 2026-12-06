@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,8 +19,13 @@ use reqwest::Client;
 use tokio::sync::OnceCell;
 use url::Url;
 
+use crate::category::{classify_filename, extract_extension, resolve_category_dir};
 use crate::error::EngineError;
-use crate::model::{AppSettings, TorrentFileEntry, TorrentInfo, TorrentProbeResult};
+use crate::model::{
+    AppSettings, CategoryRecord, DownloadRecord, DuplicatePolicy, TorrentFileEntry, TorrentInfo,
+    TorrentProbeResult,
+};
+use crate::probe::sanitize_filename;
 
 /// Default timeout when resolving magnet link metadata over DHT/peers in `probe_torrent`.
 pub const DEFAULT_MAGNET_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -789,6 +794,393 @@ pub fn resolve_torrent_final_path(
     output_dir.to_path_buf()
 }
 
+/// Selects the primary file of a torrent (largest selected file, falling back to largest overall)
+/// and classifies it against active categories.
+///
+/// For unprobed magnet transfers (`files` is empty), only classifies from `fallback_name` when it
+/// carries an explicit file extension (e.g. `Episode.08.mkv`); otherwise returns `None` so the
+/// transfer can be classified once peer metadata arrives instead of prematurely routing to `other`.
+pub fn classify_torrent_category<'a>(
+    files: &[TorrentFileEntry],
+    fallback_name: Option<&str>,
+    categories: &'a [CategoryRecord],
+) -> Option<&'a CategoryRecord> {
+    let primary = files
+        .iter()
+        .filter(|f| f.selected)
+        .max_by(|a, b| a.length.cmp(&b.length).then_with(|| b.index.cmp(&a.index)))
+        .or_else(|| {
+            files
+                .iter()
+                .max_by(|a, b| a.length.cmp(&b.length).then_with(|| b.index.cmp(&a.index)))
+        });
+
+    if let Some(entry) = primary {
+        let leaf = entry.path.rsplit(['/', '\\']).next().unwrap_or(&entry.path);
+        return classify_filename(leaf, categories);
+    }
+
+    let candidate = fallback_name?.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    let stripped = strip_torrent_suffix(candidate);
+    extract_extension(stripped).and_then(|_| classify_filename(stripped, categories))
+}
+
+fn strip_torrent_suffix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() > 8 && trimmed[trimmed.len() - 8..].eq_ignore_ascii_case(".torrent") {
+        &trimmed[..trimmed.len() - 8]
+    } else {
+        trimmed
+    }
+}
+
+/// Sanitizes a torrent display name into a Windows-safe single directory name.
+pub fn sanitize_torrent_folder_name(raw: &str) -> String {
+    let stripped = strip_torrent_suffix(raw);
+    if stripped.is_empty() {
+        return "torrent".to_string();
+    }
+    let sanitized = sanitize_filename(stripped);
+    if sanitized == "download.bin" && !stripped.eq_ignore_ascii_case("download.bin") {
+        "torrent".to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// Reserves a dedicated subfolder path for a multi-file torrent (or unprobed magnet) inside `base_dir`,
+/// honoring `policy` when a colliding folder already exists.
+pub async fn reserve_unique_torrent_dir(
+    base_dir: &Path,
+    raw_folder_name: &str,
+    policy: DuplicatePolicy,
+) -> Result<PathBuf, EngineError> {
+    let clean = sanitize_torrent_folder_name(raw_folder_name);
+    let initial = base_dir.join(&clean);
+    let occupied = tokio::fs::try_exists(&initial).await.unwrap_or(false);
+    if !occupied || policy == DuplicatePolicy::Overwrite {
+        return Ok(initial);
+    }
+    if policy == DuplicatePolicy::Prompt {
+        return Err(EngineError::DuplicateFile {
+            filename: clean,
+            path: initial.to_string_lossy().into_owned(),
+        });
+    }
+    for n in 2..=9_999u32 {
+        let candidate = base_dir.join(format!("{clean} ({n})"));
+        if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
+            return Ok(candidate);
+        }
+    }
+    Err(EngineError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("could not find a unique folder name for '{clean}'"),
+    )))
+}
+
+/// Reserves a unique single-file path inside `base_dir` for relocating a completed single-file magnet.
+pub async fn reserve_unique_single_file(
+    base_dir: &Path,
+    relative_path: &str,
+    policy: DuplicatePolicy,
+) -> Result<PathBuf, EngineError> {
+    let leaf = relative_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(relative_path);
+    let clean = sanitize_filename(leaf);
+    let initial = base_dir.join(&clean);
+    let occupied = tokio::fs::try_exists(&initial).await.unwrap_or(false);
+    if !occupied || policy == DuplicatePolicy::Overwrite {
+        return Ok(initial);
+    }
+    let (stem, ext) = match Path::new(&clean)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .zip(Path::new(&clean).extension().and_then(|e| e.to_str()))
+    {
+        Some((s, e)) => (s.to_string(), Some(e.to_string())),
+        None => (clean.clone(), None),
+    };
+    for n in 2..=9_999u32 {
+        let name = match &ext {
+            Some(e) => format!("{stem} ({n}).{e}"),
+            None => format!("{stem} ({n})"),
+        };
+        let candidate = base_dir.join(name);
+        if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
+            return Ok(candidate);
+        }
+    }
+    Err(EngineError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("could not find a unique filename for '{clean}'"),
+    )))
+}
+
+fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        out.push(comp);
+    }
+    out
+}
+
+fn paths_equal_normalized(a: &Path, b: &Path) -> bool {
+    let na = normalize_path_for_compare(a);
+    let nb = normalize_path_for_compare(b);
+    #[cfg(target_os = "windows")]
+    {
+        na.to_string_lossy()
+            .eq_ignore_ascii_case(&nb.to_string_lossy())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        na == nb
+    }
+}
+
+fn is_strict_descendant(candidate: &Path, ancestor: &Path) -> bool {
+    let nc = normalize_path_for_compare(candidate);
+    let na = normalize_path_for_compare(ancestor);
+    if paths_equal_normalized(&nc, &na) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let c_str = nc.to_string_lossy().to_ascii_lowercase();
+        let mut a_str = na.to_string_lossy().to_ascii_lowercase();
+        if !a_str.ends_with('\\') && !a_str.ends_with('/') {
+            a_str.push('\\');
+        }
+        c_str.starts_with(&a_str)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        nc.starts_with(&na)
+    }
+}
+
+/// Returns `true` only when `target` is a transfer-owned dedicated subfolder strictly nested inside
+/// `base_dir` and is neither the default download root nor any configured category directory.
+pub fn is_safe_torrent_subfolder(
+    target: &Path,
+    base_dir: &Path,
+    default_download_dir: &Path,
+    categories: &[CategoryRecord],
+) -> bool {
+    if !is_strict_descendant(target, base_dir) {
+        return false;
+    }
+    if paths_equal_normalized(target, default_download_dir) {
+        return false;
+    }
+    for cat in categories {
+        let cat_dir = resolve_category_dir(default_download_dir, cat);
+        if paths_equal_normalized(target, &cat_dir) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates a relative torrent entry path so `..`, root prefixes, or drive letters can never escape `base`.
+fn safe_relative_torrent_path(raw: &str) -> Option<PathBuf> {
+    let normalized = raw.replace('\\', "/");
+    let mut out = PathBuf::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+async fn remove_file_with_retry(path: &Path) -> Result<(), std::io::Error> {
+    let mut last_err = None;
+    for attempt in 0..5u32 {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 4 {
+                    tokio::time::sleep(Duration::from_millis(120 * u64::from(attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to remove file")))
+}
+
+async fn remove_dir_all_with_retry(path: &Path) -> Result<(), std::io::Error> {
+    let mut last_err = None;
+    for attempt in 0..5u32 {
+        match tokio::fs::remove_dir_all(path).await {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 4 {
+                    tokio::time::sleep(Duration::from_millis(120 * u64::from(attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to remove directory")))
+}
+
+/// Safely removes on-disk files owned by a torrent transfer:
+/// 1. Dedicated subfolder strictly nested inside `destination_dir`: deletes the entire subfolder.
+/// 2. Single-file path: deletes that file.
+/// 3. Legacy flat-layout torrent (`final_path == destination_dir`): deletes every safe relative file
+///    listed in `record.torrent_info.files` and prunes any now-empty torrent subdirectories without
+///    touching sibling transfers or the root/category directory.
+pub async fn delete_torrent_files_safely(
+    record: &DownloadRecord,
+    default_download_dir: &Path,
+    categories: &[CategoryRecord],
+) -> Result<(), std::io::Error> {
+    let base_dest = Path::new(&record.destination_dir);
+
+    if let Some(final_path_str) = record.final_path.as_deref() {
+        let target = Path::new(final_path_str);
+        if let Ok(meta) = tokio::fs::metadata(target).await {
+            if meta.is_dir() {
+                if is_safe_torrent_subfolder(target, base_dest, default_download_dir, categories) {
+                    return remove_dir_all_with_retry(target).await;
+                }
+                // Legacy flat-layout fallback: delete listed torrent files strictly inside `target`.
+                return delete_listed_torrent_files(record, target).await;
+            }
+            return remove_file_with_retry(target).await;
+        }
+    }
+
+    // Fallback if `final_path` was never set yet (e.g. cancelled early): clean up any listed files in `base_dest`.
+    delete_listed_torrent_files(record, base_dest).await
+}
+
+async fn delete_listed_torrent_files(
+    record: &DownloadRecord,
+    root_dir: &Path,
+) -> Result<(), std::io::Error> {
+    let Some(info) = record.torrent_info.as_ref() else {
+        return Ok(());
+    };
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    let mut first_err: Option<std::io::Error> = None;
+
+    for entry in &info.files {
+        let Some(rel) = safe_relative_torrent_path(&entry.path) else {
+            continue;
+        };
+        let full = root_dir.join(&rel);
+        if !is_strict_descendant(&full, root_dir) {
+            continue;
+        }
+        if tokio::fs::try_exists(&full).await.unwrap_or(false)
+            && let Err(err) = remove_file_with_retry(&full).await
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+        let mut cursor = full.parent();
+        while let Some(parent) = cursor {
+            if !is_strict_descendant(parent, root_dir) {
+                break;
+            }
+            candidate_dirs.push(parent.to_path_buf());
+            cursor = parent.parent();
+        }
+    }
+
+    // Prune deepest subdirectories first; `remove_dir` only removes empty directories.
+    candidate_dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    candidate_dirs.dedup();
+    for dir in candidate_dirs {
+        let _ = tokio::fs::remove_dir(&dir).await;
+    }
+
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Moves a file or directory from `src` to `dst`, retrying briefly for Windows handle release
+/// and falling back to recursive copy + remove across drives/filesystems.
+pub async fn move_path_with_fallback(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    if paths_equal_normalized(src, dst) {
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut last_err = None;
+    for attempt in 0..4u32 {
+        match tokio::fs::rename(src, dst).await {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let is_cross_device = err.kind() == std::io::ErrorKind::CrossesDevices
+                    || matches!(err.raw_os_error(), Some(17) | Some(18));
+                if is_cross_device {
+                    copy_path_recursive(src, dst).await?;
+                    let meta = tokio::fs::metadata(src).await?;
+                    if meta.is_dir() {
+                        remove_dir_all_with_retry(src).await?;
+                    } else {
+                        remove_file_with_retry(src).await?;
+                    }
+                    return Ok(());
+                }
+                last_err = Some(err);
+                if attempt < 3 {
+                    tokio::time::sleep(Duration::from_millis(120 * u64::from(attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to move torrent path")))
+}
+
+async fn copy_path_recursive(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    let meta = tokio::fs::metadata(src).await?;
+    if !meta.is_dir() {
+        if let Some(parent) = dst.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::copy(src, dst).await?;
+        return Ok(());
+    }
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((cur_src, cur_dst)) = stack.pop() {
+        tokio::fs::create_dir_all(&cur_dst).await?;
+        let mut entries = tokio::fs::read_dir(&cur_src).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let file_type = entry.file_type().await?;
+            let child_src = entry.path();
+            let child_dst = cur_dst.join(entry.file_name());
+            if file_type.is_dir() {
+                stack.push((child_src, child_dst));
+            } else {
+                tokio::fs::copy(&child_src, &child_dst).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,5 +1285,233 @@ mod tests {
         assert!(!has_reached_seed_ratio(500, 1000, 100));
         assert!(has_reached_seed_ratio(1000, 1000, 100));
         assert!(!has_reached_seed_ratio(5000, 1000, 0));
+    }
+
+    fn sample_categories() -> Vec<CategoryRecord> {
+        vec![
+            CategoryRecord {
+                id: "video".to_string(),
+                name: "Video".to_string(),
+                extensions: vec!["mp4".to_string(), "mkv".to_string()],
+                destination_dir: None,
+                is_builtin: true,
+                sort_order: 1,
+            },
+            CategoryRecord {
+                id: "documents".to_string(),
+                name: "Documents".to_string(),
+                extensions: vec!["pdf".to_string(), "txt".to_string()],
+                destination_dir: None,
+                is_builtin: true,
+                sort_order: 2,
+            },
+            CategoryRecord {
+                id: "images".to_string(),
+                name: "Images".to_string(),
+                extensions: vec!["jpg".to_string(), "png".to_string()],
+                destination_dir: None,
+                is_builtin: true,
+                sort_order: 3,
+            },
+            CategoryRecord {
+                id: "other".to_string(),
+                name: "Other".to_string(),
+                extensions: Vec::new(),
+                destination_dir: None,
+                is_builtin: true,
+                sort_order: 4,
+            },
+        ]
+    }
+
+    #[test]
+    fn classifies_multifile_torrent_by_largest_selected_file() {
+        let cats = sample_categories();
+        let files = vec![
+            TorrentFileEntry {
+                index: 0,
+                path: "YTSProxies.com.txt".to_string(),
+                length: 848,
+                downloaded_bytes: 0,
+                selected: true,
+            },
+            TorrentFileEntry {
+                index: 1,
+                path: "YTS.GG - Official site.jpg".to_string(),
+                length: 38_000,
+                downloaded_bytes: 0,
+                selected: true,
+            },
+            TorrentFileEntry {
+                index: 2,
+                path: "PAW.Patrol.2026.1080p.mp4".to_string(),
+                length: 1_700_000_000,
+                downloaded_bytes: 0,
+                selected: true,
+            },
+        ];
+
+        assert_eq!(
+            classify_torrent_category(&files, Some("PAW Patrol (2026)"), &cats)
+                .map(|c| c.id.as_str()),
+            Some("video")
+        );
+
+        // Deselecting the video and jpg leaves only the .txt selected -> Documents.
+        let mut only_txt = files;
+        only_txt[1].selected = false;
+        only_txt[2].selected = false;
+        assert_eq!(
+            classify_torrent_category(&only_txt, Some("PAW Patrol (2026)"), &cats)
+                .map(|c| c.id.as_str()),
+            Some("documents")
+        );
+
+        // Unprobed magnet without extension returns None (deferred until metadata).
+        assert!(classify_torrent_category(&[], Some("PAW Patrol (2026)"), &cats).is_none());
+        // Unprobed magnet with explicit .mkv display name classifies immediately.
+        assert_eq!(
+            classify_torrent_category(&[], Some("[Judas] Beerus - S01E08.mkv"), &cats)
+                .map(|c| c.id.as_str()),
+            Some("video")
+        );
+    }
+
+    #[test]
+    fn sanitizes_torrent_folder_names_safely() {
+        assert_eq!(
+            sanitize_torrent_folder_name("Movie: Title? *2026*... "),
+            "Movie_ Title_ _2026_"
+        );
+        assert_eq!(
+            sanitize_torrent_folder_name("../escape/Pack.Name.torrent"),
+            "Pack.Name"
+        );
+        assert_eq!(sanitize_torrent_folder_name("   ...  "), "torrent");
+    }
+
+    #[tokio::test]
+    async fn reserves_unique_torrent_subfolders_and_deletes_safely() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let root = tmp.path();
+        let cats = sample_categories();
+        let video_dir = root.join("Video");
+        let _ = tokio::fs::create_dir_all(&video_dir).await;
+
+        // First reservation -> <root>/Video/Demo Movie
+        let first = reserve_unique_torrent_dir(&video_dir, "Demo Movie", DuplicatePolicy::AutoRename)
+            .await
+            .unwrap_or_else(|e| panic!("first reserve: {e}"));
+        assert_eq!(first, video_dir.join("Demo Movie"));
+        let _ = tokio::fs::create_dir_all(&first).await;
+        let _ = tokio::fs::write(first.join("movie.mp4"), b"video").await;
+        let _ = tokio::fs::write(video_dir.join("sibling.mkv"), b"keep").await;
+
+        // Second reservation with collision -> <root>/Video/Demo Movie (2)
+        let second =
+            reserve_unique_torrent_dir(&video_dir, "Demo Movie", DuplicatePolicy::AutoRename)
+                .await
+                .unwrap_or_else(|e| panic!("second reserve: {e}"));
+        assert_eq!(second, video_dir.join("Demo Movie (2)"));
+
+        // Safety checks refuse root and category directories.
+        assert!(!is_safe_torrent_subfolder(&video_dir, root, root, &cats));
+        assert!(!is_safe_torrent_subfolder(root, root, root, &cats));
+        assert!(is_safe_torrent_subfolder(&first, &video_dir, root, &cats));
+
+        // Dedicated subfolder deletion removes ONLY `Demo Movie`, preserving sibling & Video dir.
+        let mut record = DownloadRecord {
+            id: "t1".to_string(),
+            url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+            final_url: None,
+            filename: "Demo Movie".to_string(),
+            destination_dir: video_dir.to_string_lossy().into_owned(),
+            temp_path: None,
+            final_path: Some(first.to_string_lossy().into_owned()),
+            total_bytes: Some(5),
+            downloaded_bytes: 5,
+            speed_bps: 0,
+            eta_seconds: None,
+            status: crate::model::DownloadStatus::Completed,
+            error_message: None,
+            etag: None,
+            last_modified: None,
+            accepts_ranges: false,
+            queue_id: "default".to_string(),
+            queue_position: 0,
+            category_id: Some("video".to_string()),
+            max_connections: 1,
+            speed_limit_bps: None,
+            headers: std::collections::BTreeMap::new(),
+            expected_checksum_algo: None,
+            expected_checksum_hex: None,
+            computed_checksum_algo: None,
+            computed_checksum_hex: None,
+            checksum_status: crate::model::ChecksumStatus::Unverified,
+            retry_count: 0,
+            segments: Vec::new(),
+            file_missing: false,
+            kind: crate::model::DownloadKind::Torrent,
+            media_format: None,
+            media_format_label: None,
+            media_playlist: false,
+            torrent_info: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            completed_at: None,
+        };
+        delete_torrent_files_safely(&record, root, &cats)
+            .await
+            .unwrap_or_else(|e| panic!("delete subfolder: {e}"));
+        assert!(!first.exists());
+        assert!(video_dir.join("sibling.mkv").exists());
+
+        // Legacy flat-layout fallback: two torrents share root & Subs\ folder; deleting first
+        // removes only its listed files and keeps sibling + non-empty Subs\ intact.
+        let subs = root.join("Subs");
+        let _ = tokio::fs::create_dir_all(&subs).await;
+        let _ = tokio::fs::write(root.join("paw.mp4"), b"paw").await;
+        let _ = tokio::fs::write(root.join("whalefall.mp4"), b"whale").await;
+        let _ = tokio::fs::write(subs.join("paw.srt"), b"s1").await;
+        let _ = tokio::fs::write(subs.join("whale.srt"), b"s2").await;
+
+        record.destination_dir = root.to_string_lossy().into_owned();
+        record.final_path = Some(root.to_string_lossy().into_owned());
+        record.torrent_info = Some(TorrentInfo {
+            files: vec![
+                TorrentFileEntry {
+                    index: 0,
+                    path: "paw.mp4".to_string(),
+                    length: 3,
+                    downloaded_bytes: 3,
+                    selected: true,
+                },
+                TorrentFileEntry {
+                    index: 1,
+                    path: "Subs/paw.srt".to_string(),
+                    length: 2,
+                    downloaded_bytes: 2,
+                    selected: true,
+                },
+                // Traversal path must be ignored safely.
+                TorrentFileEntry {
+                    index: 2,
+                    path: "../outside.txt".to_string(),
+                    length: 1,
+                    downloaded_bytes: 1,
+                    selected: true,
+                },
+            ],
+            ..TorrentInfo::default()
+        });
+
+        delete_torrent_files_safely(&record, root, &cats)
+            .await
+            .unwrap_or_else(|e| panic!("delete legacy flat: {e}"));
+        assert!(!root.join("paw.mp4").exists());
+        assert!(!subs.join("paw.srt").exists());
+        assert!(root.join("whalefall.mp4").exists());
+        assert!(subs.join("whale.srt").exists());
+        assert!(root.exists());
     }
 }

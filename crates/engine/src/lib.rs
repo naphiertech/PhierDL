@@ -31,7 +31,9 @@ pub use model::{
 };
 pub use scheduler::{Clock, SystemClock, is_within_schedule};
 pub use torrent::{
-    compute_share_ratio, decode_base32_infohash, is_bare_info_hash, is_magnet_url,
-    is_torrent_http_url, is_torrent_input, is_v2_only_magnet, normalize_torrent_url,
-    parse_magnet_display_name, parse_magnet_info_hash, parse_torrent_bytes_metadata,
+    classify_torrent_category, compute_share_ratio, decode_base32_infohash,
+    delete_torrent_files_safely, is_bare_info_hash, is_magnet_url, is_safe_torrent_subfolder,
+    is_torrent_http_url, is_torrent_input, is_v2_only_magnet, move_path_with_fallback,
+    normalize_torrent_url, parse_magnet_display_name, parse_magnet_info_hash,
+    parse_torrent_bytes_metadata, reserve_unique_torrent_dir, sanitize_torrent_folder_name,
 };

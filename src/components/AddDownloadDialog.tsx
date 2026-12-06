@@ -34,6 +34,8 @@ import {
   isTorrentHttpUrl,
   isTorrentInput,
   parseMagnetDisplayName,
+  pickPrimaryTorrentFile,
+  sanitizeTorrentFolderName,
 } from "../lib/torrent";
 import type {
   AddDownloadRequest,
@@ -782,15 +784,29 @@ export function AddDownloadDialog({
     handoff?.filename?.trim() ||
     extractFilenameFromUrl(url) ||
     "download";
-  const fileExt = extractExtension(displayFilename);
-  const matchedCategory = classifyCategory(displayFilename, categories);
+  const primaryTorrentFile =
+    isTorrentCandidate && torrentProbe
+      ? pickPrimaryTorrentFile(torrentProbe.files, selectedTorrentFiles)
+      : null;
+  const classificationName = primaryTorrentFile
+    ? (primaryTorrentFile.path.split(/[\\/]/).pop() ?? primaryTorrentFile.path)
+    : displayFilename;
+  const fileExt = extractExtension(classificationName);
+  const matchedCategory = classifyCategory(classificationName, categories);
   const displayHost = extractDisplayHost(url);
-  const previewDir = resolvePreviewDir(
+  const basePreviewDir = resolvePreviewDir(
     destinationDir,
     defaultDir,
     autoCategorize,
     matchedCategory,
   );
+  const previewDir =
+    isTorrentCandidate && torrentProbe && torrentProbe.files.length > 1
+      ? joinDir(
+          basePreviewDir,
+          sanitizeTorrentFolderName(filename.trim() || torrentProbe.name),
+        )
+      : basePreviewDir;
   const selectedConnections =
     Number.parseInt(maxConnections, 10) || resolvedDefaultConnections;
 
@@ -864,9 +880,11 @@ export function AddDownloadDialog({
             value={destinationDir}
             onChange={(e) => setDestinationDir(e.target.value)}
             placeholder={
-              autoCategorize
-                ? `Auto (${defaultDir}/<Category>)`
-                : defaultDir || "Default folder"
+              isTorrentCandidate && torrentProbe
+                ? `Auto (${previewDir})`
+                : autoCategorize
+                  ? `Auto (${defaultDir}/<Category>)`
+                  : defaultDir || "Default folder"
             }
             className={`font-mono-tabular ${INPUT_CLASS}`}
           />
@@ -1183,6 +1201,13 @@ export function AddDownloadDialog({
                               .reduce((acc, f) => acc + f.length, 0),
                           )}{" "}
                           / {formatBytes(torrentProbe.totalBytes)}
+                        </p>
+                        <p
+                          data-testid="torrent-save-preview"
+                          className="font-mono-tabular truncate text-[11px] text-[var(--color-mute)]"
+                          title={previewDir}
+                        >
+                          Save to {previewDir}
                         </p>
                       </div>
 
