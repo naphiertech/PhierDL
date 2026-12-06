@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import {
   computeDailyDeviceHash,
+  extractClientCountry,
   extractClientIp,
   fetchUpstreamLatestJson,
   parseUpdateCheckParams,
@@ -32,6 +33,7 @@ export async function GET(request: Request) {
           version: params.version,
           target: params.target,
           arch: params.arch,
+          country: extractClientCountry(request.headers),
           deviceHash: computeDailyDeviceHash(
             dayUtc,
             extractClientIp(request.headers),

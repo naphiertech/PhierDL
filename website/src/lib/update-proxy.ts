@@ -54,6 +54,17 @@ export function extractClientIp(headers: Headers): string {
   return "unknown";
 }
 
+const COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+
+/**
+ * Reads Vercel's edge country header (`x-vercel-ip-country`) as an uppercase ISO-3166-1
+ * alpha-2 code, falling back to `"XX"` when unavailable or malformed.
+ */
+export function extractClientCountry(headers: Headers): string {
+  const raw = headers.get("x-vercel-ip-country")?.trim().toUpperCase() ?? "";
+  return COUNTRY_CODE_RE.test(raw) ? raw : "XX";
+}
+
 /**
  * Computes a one-way daily-salted SHA-256 hash so approximate unique daily device counts
  * can be aggregated without storing raw IPs or enabling cross-day tracking.
@@ -74,6 +85,7 @@ export async function recordUpdateCheckInSupabase(options: {
   target: string;
   arch: string;
   deviceHash: string;
+  country?: string;
   supabaseUrl?: string | undefined;
   serviceRoleKey?: string | undefined;
   fetchImpl?: FetchLike;
@@ -84,28 +96,47 @@ export async function recordUpdateCheckInSupabase(options: {
     return false;
   }
 
+  const rawCountry = options.country?.trim().toUpperCase() ?? "";
+  const country = COUNTRY_CODE_RE.test(rawCountry) ? rawCountry : "XX";
+
   const fetchImpl = options.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 2500);
 
-  try {
-    const response = await fetchImpl(`${baseUrl}/rest/v1/rpc/record_update_check`, {
+  const postRpc = (payload: Record<string, string>) =>
+    fetchImpl(`${baseUrl}/rest/v1/rpc/record_update_check`, {
       method: "POST",
       headers: {
         apikey: key,
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        p_day: options.dayUtc,
-        p_version: options.version,
-        p_target: options.target,
-        p_arch: options.arch,
-        p_device_hash: options.deviceHash,
-      }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    return response.ok;
+
+  const basePayload = {
+    p_day: options.dayUtc,
+    p_version: options.version,
+    p_target: options.target,
+    p_arch: options.arch,
+    p_device_hash: options.deviceHash,
+  };
+
+  try {
+    const response = await postRpc({
+      ...basePayload,
+      p_country: country,
+    });
+    if (response.ok) {
+      return true;
+    }
+    // Fall back once if the database still uses the pre-0002 5-argument RPC signature.
+    if (response.status === 404) {
+      const fallbackResponse = await postRpc(basePayload);
+      return fallbackResponse.ok;
+    }
+    return false;
   } catch {
     return false;
   } finally {
