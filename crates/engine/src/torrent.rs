@@ -426,6 +426,51 @@ pub struct ActiveTorrentEntry {
     pub handle: Arc<ManagedTorrent>,
 }
 
+fn build_session_options(
+    torrent_state_dir: &Path,
+    dht_enabled: bool,
+    listen_port: u16,
+    persist_dht: bool,
+    download_limit_bps: Option<u64>,
+    upload_limit_bps: u64,
+) -> SessionOptions {
+    let dht = if dht_enabled {
+        Some(DhtSessionConfig {
+            bootstrap_addrs: None,
+            // Explicitly pass `Some(listen_port)` (including `Some(0)`) so librqbit-dht
+            // requests a fresh ephemeral UDP port when Auto is selected instead of reusing
+            // a stale port from `dht.json` that Windows may have reserved after reboot.
+            port: Some(listen_port),
+            persistence: persist_dht.then(|| DhtPersistenceConfig {
+                config_filename: Some(torrent_state_dir.join("dht.json")),
+                ..DhtPersistenceConfig::default()
+            }),
+        })
+    } else {
+        None
+    };
+
+    let listen = Some(ListenerOptions {
+        mode: ListenerMode::TcpAndUtp,
+        listen_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, listen_port)),
+        enable_upnp_port_forwarding: true,
+        ..ListenerOptions::default()
+    });
+
+    SessionOptions {
+        dht,
+        fastresume: true,
+        persistence: None,
+        listen,
+        ratelimits: LimitsConfig {
+            download_bps: download_limit_bps.and_then(to_rqbit_bps_limit),
+            upload_bps: to_rqbit_bps_limit(upload_limit_bps),
+        },
+        client_name_and_version: Some(format!("PhierDL/{}", env!("CARGO_PKG_VERSION"))),
+        ..SessionOptions::default()
+    }
+}
+
 /// Lazy-initialized BitTorrent runtime wrapping a single shared [`librqbit::Session`].
 /// Zero DHT/socket resources are allocated until a user probes or starts a torrent.
 pub struct TorrentRuntime {
@@ -464,53 +509,43 @@ impl TorrentRuntime {
                 let _ = tokio::fs::create_dir_all(&torrent_state_dir).await;
                 let _ = tokio::fs::create_dir_all(&default_dir).await;
 
-                let dht = if dht_enabled {
-                    Some(DhtSessionConfig {
-                        bootstrap_addrs: None,
-                        port: if listen_port > 0 {
-                            Some(listen_port)
-                        } else {
-                            None
-                        },
-                        persistence: Some(DhtPersistenceConfig {
-                            config_filename: Some(torrent_state_dir.join("dht.json")),
-                            ..DhtPersistenceConfig::default()
-                        }),
-                    })
-                } else {
-                    None
-                };
+                let primary_opts = build_session_options(
+                    &torrent_state_dir,
+                    dht_enabled,
+                    listen_port,
+                    true,
+                    download_limit_bps,
+                    upload_limit_bps,
+                );
 
-                let listen = Some(ListenerOptions {
-                    mode: ListenerMode::TcpAndUtp,
-                    listen_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, listen_port)),
-                    enable_upnp_port_forwarding: true,
-                    ..ListenerOptions::default()
-                });
-
-                let opts = SessionOptions {
-                    dht,
-                    fastresume: true,
-                    persistence: None,
-                    listen,
-                    ratelimits: LimitsConfig {
-                        download_bps: download_limit_bps.and_then(to_rqbit_bps_limit),
-                        upload_bps: to_rqbit_bps_limit(upload_limit_bps),
-                    },
-                    client_name_and_version: Some(format!(
-                        "PhierDL/{}",
-                        env!("CARGO_PKG_VERSION")
-                    )),
-                    ..SessionOptions::default()
-                };
-
-                Session::new_with_opts(default_dir, opts)
-                    .await
-                    .map_err(|err| {
-                        EngineError::Io(std::io::Error::other(format!(
-                            "failed to initialize BitTorrent session: {err}"
-                        )))
-                    })
+                match Session::new_with_opts(default_dir.clone(), primary_opts).await {
+                    Ok(session) => Ok(session),
+                    Err(primary_err) if dht_enabled || listen_port > 0 => {
+                        tracing::warn!(
+                            error = %format!("{primary_err:#}"),
+                            listen_port,
+                            "BitTorrent session init failed; retrying on ephemeral port without persistent DHT cache"
+                        );
+                        let fallback_opts = build_session_options(
+                            &torrent_state_dir,
+                            dht_enabled,
+                            0,
+                            false,
+                            download_limit_bps,
+                            upload_limit_bps,
+                        );
+                        Session::new_with_opts(default_dir, fallback_opts)
+                            .await
+                            .map_err(|fallback_err| {
+                                EngineError::Io(std::io::Error::other(format!(
+                                    "failed to initialize BitTorrent session: {fallback_err:#}"
+                                )))
+                            })
+                    }
+                    Err(err) => Err(EngineError::Io(std::io::Error::other(format!(
+                        "failed to initialize BitTorrent session: {err:#}"
+                    )))),
+                }
             })
             .await?;
 
@@ -1513,5 +1548,60 @@ mod tests {
         assert!(root.join("whalefall.mp4").exists());
         assert!(subs.join("whale.srt").exists());
         assert!(root.exists());
+    }
+
+    #[test]
+    fn auto_listen_port_sets_explicit_zero_for_dht() {
+        let state_dir = Path::new("state");
+        let auto_opts = build_session_options(state_dir, true, 0, true, None, 0);
+        let dht = auto_opts
+            .dht
+            .unwrap_or_else(|| panic!("expected DHT config when enabled"));
+        assert_eq!(dht.port, Some(0));
+        assert!(dht.persistence.is_some());
+
+        let custom_opts = build_session_options(state_dir, true, 51413, false, None, 0);
+        let custom_dht = custom_opts
+            .dht
+            .unwrap_or_else(|| panic!("expected DHT config when enabled"));
+        assert_eq!(custom_dht.port, Some(51413));
+        assert!(custom_dht.persistence.is_none());
+    }
+
+    #[tokio::test]
+    async fn recovers_when_persisted_dht_port_is_occupied() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let data_dir = dir.path().join("data");
+        let download_dir = dir.path().join("downloads");
+        let torrent_dir = data_dir.join("torrent");
+        std::fs::create_dir_all(&torrent_dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        // Occupy a local UDP port and persist it in dht.json to simulate Windows reserving
+        // the previously stored ephemeral DHT port across a reboot.
+        let occupied = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
+            .or_else(|_| std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)))
+            .unwrap_or_else(|e| panic!("bind udp socket: {e}"));
+        let occupied_port = occupied
+            .local_addr()
+            .unwrap_or_else(|e| panic!("local_addr: {e}"))
+            .port();
+
+        let dht_json = format!(
+            r#"{{"addr":"[::]:{occupied_port}","table":{{"id":"2d7251393130302db2ea1802f30273e09a2322a6","size":0,"buckets":{{"data":[{{"bits":160,"start":"0000000000000000000000000000000000000000","end_inclusive":"ffffffffffffffffffffffffffffffffffffffff","data":{{"Leaf":{{"nodes":[]}}}}}}]}}}}}}"#
+        );
+        std::fs::write(torrent_dir.join("dht.json"), dht_json)
+            .unwrap_or_else(|e| panic!("write dht.json: {e}"));
+
+        let runtime = TorrentRuntime::new(data_dir, download_dir.clone());
+        let mut settings = AppSettings::default_with_dir(&download_dir);
+        settings.torrent_listen_port = 0;
+        settings.torrent_dht_enabled = true;
+
+        let result = runtime.get_or_init_session(&settings, None).await;
+        assert!(
+            result.is_ok(),
+            "expected session init to bypass occupied persisted port {occupied_port}, got: {:?}",
+            result.err()
+        );
     }
 }
