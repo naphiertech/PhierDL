@@ -85,6 +85,34 @@ export function extractBlobOrigin(raw) {
   }
 }
 
+const SERVICE_WORKER_VIRTUAL_DOWNLOAD_PREFIXES = [
+  ["web.telegram.org", ["/k/d/", "/a/download/", "/z/download/", "/k/stream/"]],
+  ["webk.telegram.org", ["/d/", "/stream/"]],
+  ["webz.telegram.org", ["/download/", "/stream/"]],
+];
+
+/**
+ * Returns `true` for client-decrypted Service Worker virtual download endpoints
+ * (such as Telegram Web `/k/d/<id>`). These URLs do not exist as downloadable files on
+ * the remote server and return redirects (`302`) outside the browser's Service Worker.
+ */
+export function isServiceWorkerVirtualDownloadUrl(rawUrl) {
+  if (!isHttpUrl(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    for (const [swHost, prefixes] of SERVICE_WORKER_VIRTUAL_DOWNLOAD_PREFIXES) {
+      if (host === swHost && prefixes.some((prefix) => path.startsWith(prefix))) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function isDomainExcluded(rawUrl, excludedDomains) {
   if (!rawUrl || !Array.isArray(excludedDomains) || !excludedDomains.length) {
     return false;
@@ -193,6 +221,13 @@ export function shouldInterceptDownload(item, config) {
     isDomainExcluded(url, excluded) ||
     (item?.url && isDomainExcluded(item.url, excluded)) ||
     (item?.referrer && isDomainExcluded(item.referrer, excluded))
+  ) {
+    return false;
+  }
+
+  if (
+    isServiceWorkerVirtualDownloadUrl(url) ||
+    (item?.url && isServiceWorkerVirtualDownloadUrl(item.url))
   ) {
     return false;
   }

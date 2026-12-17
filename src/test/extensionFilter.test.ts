@@ -8,6 +8,7 @@ import {
   isBlobOrDataUrl,
   isCanonicalMediaPage,
   isMagnetUrl,
+  isServiceWorkerVirtualDownloadUrl,
   normalizeConfig,
   resolveCookieLookupUrls,
   shouldInterceptDownload,
@@ -570,6 +571,58 @@ describe("Browser extension interception filter", () => {
           fileSize: 12 * 1024,
         },
         strictConfig,
+      ),
+    ).toBe(true);
+  });
+
+  it("bypasses browser Service Worker virtual download URLs such as Telegram Web", () => {
+    const config = normalizeConfig(DEFAULT_CONFIG);
+
+    const swUrls = [
+      {
+        url: "https://web.telegram.org/k/d/402617229",
+        filename: "fatiePort.zip",
+        mime: "application/zip",
+        fileSize: 1024 * 1024,
+      },
+      {
+        url: "https://web.telegram.org/a/download/12345",
+        filename: "pack.torrent",
+        mime: "application/x-bittorrent",
+        fileSize: 24 * 1024,
+      },
+      {
+        url: "https://web.telegram.org/z/download/999",
+        filename: "video.mp4",
+        mime: "video/mp4",
+        fileSize: 5 * 1024 * 1024,
+      },
+      {
+        url: "https://webk.telegram.org/d/42",
+        filename: "archive.7z",
+        mime: "application/x-7z-compressed",
+        fileSize: 512 * 1024,
+      },
+    ];
+
+    for (const entry of swUrls) {
+      expect(isServiceWorkerVirtualDownloadUrl(entry.url)).toBe(true);
+      expect(shouldInterceptDownload(entry, config)).toBe(false);
+    }
+
+    // Real Telegram binary downloads are not virtual Service Worker endpoints and remain intercepted.
+    expect(
+      isServiceWorkerVirtualDownloadUrl("https://telegram.org/dl/desktop/win64"),
+    ).toBe(false);
+    expect(
+      shouldInterceptDownload(
+        {
+          url: "https://telegram.org/dl/desktop/win64",
+          filename: "tsetup-x64.exe",
+          mime: "application/octet-stream",
+          fileSize: 45 * 1024 * 1024,
+        },
+        config,
       ),
     ).toBe(true);
   });

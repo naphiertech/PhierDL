@@ -24,6 +24,7 @@ export declare function normalizeConfig(
 export declare function isHttpUrl(raw: unknown): boolean;
 export declare function isMagnetUrl(raw: unknown): boolean;
 export declare function isBlobOrDataUrl(raw: unknown): boolean;
+export declare function isServiceWorkerVirtualDownloadUrl(rawUrl: unknown): boolean;
 export declare function extractBlobOrigin(raw: unknown): string | null;
 export declare function isDomainExcluded(
   rawUrl: string,
