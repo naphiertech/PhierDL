@@ -96,6 +96,8 @@ export interface MediaToolInfo {
   source: ToolSource;
   path: string | null;
   version: string | null;
+  latestVersion?: string | null;
+  updateAvailable?: boolean | null;
 }
 
 export interface MediaToolsStatus {
@@ -156,6 +158,7 @@ export interface AppSettings {
   themeMode: ThemeMode;
   accentColor: string;
   closeToTray: boolean;
+  trayReleaseWebview?: boolean;
   launchOnStartup: boolean;
   notifyOnComplete: boolean;
   notifyOnFailure: boolean;
@@ -182,6 +185,11 @@ export interface ClipboardUrlEvent {
 export interface NotificationClickEvent {
   downloadId: string | null;
   queueId: string | null;
+}
+
+export interface PendingUiEvents {
+  handoffs: BrowserHandoffEvent[];
+  notificationClicks: NotificationClickEvent[];
 }
 
 export interface BrowserHandoffEvent {

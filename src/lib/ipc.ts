@@ -20,6 +20,7 @@ import type {
   MediaToolKind,
   MediaToolsStatus,
   NotificationClickEvent,
+  PendingUiEvents,
   QueueRecord,
   RefreshLinkRequest,
   TorrentOpenEvent,
@@ -200,6 +201,14 @@ export async function testNotificationSound(kind?: ChimeKind): Promise<void> {
 
 export async function getMediaToolsStatus(): Promise<MediaToolsStatus> {
   return invoke<MediaToolsStatus>("get_media_tools_status");
+}
+
+export async function checkMediaToolsUpdates(): Promise<MediaToolsStatus> {
+  return invoke<MediaToolsStatus>("check_media_tools_updates");
+}
+
+export async function takePendingUiEvents(): Promise<PendingUiEvents> {
+  return invoke<PendingUiEvents>("take_pending_ui_events");
 }
 
 export async function installMediaTool(

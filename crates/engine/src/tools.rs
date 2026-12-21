@@ -227,7 +227,119 @@ async fn detect_single_tool(
         source,
         path: path.map(|p| p.to_string_lossy().into_owned()),
         version,
+        latest_version: None,
+        update_available: None,
     }
+}
+
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(6);
+const YT_DLP_LATEST_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest";
+const DENO_LATEST_URL: &str = "https://github.com/denoland/deno/releases/latest";
+const FFMPEG_LATEST_VERSION_URL: &str = "https://www.gyan.dev/ffmpeg/builds/release-version";
+
+/// Extracts a release version tag from a redirected GitHub `/releases/tag/<tag>` URL.
+pub fn parse_release_tag_from_url(url: &str) -> Option<String> {
+    let idx = url.find("/releases/tag/")?;
+    let rest = &url[idx + "/releases/tag/".len()..];
+    let tag = rest.split(['?', '#', '/']).next()?.trim();
+    let stripped = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
+    (!stripped.is_empty()).then(|| stripped.to_string())
+}
+
+/// Extracts leading dot-separated numeric version components (e.g. `"9.1-essentials"` -> `[9, 1]`).
+fn parse_numeric_version_parts(raw: &str) -> Vec<u64> {
+    let trimmed = raw.trim();
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let numeric_prefix: String = without_v
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    numeric_prefix
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+/// Returns `true` strictly when `latest` parses to a newer version than `installed`.
+pub fn is_tool_update_available(installed: Option<&str>, latest: Option<&str>) -> bool {
+    let (Some(inst), Some(lat)) = (installed, latest) else {
+        return false;
+    };
+    let inst_parts = parse_numeric_version_parts(inst);
+    let lat_parts = parse_numeric_version_parts(lat);
+    if inst_parts.is_empty() || lat_parts.is_empty() {
+        return inst.trim() != lat.trim();
+    }
+    let len = inst_parts.len().max(lat_parts.len());
+    for i in 0..len {
+        let a = inst_parts.get(i).copied().unwrap_or(0);
+        let b = lat_parts.get(i).copied().unwrap_or(0);
+        if b > a {
+            return true;
+        }
+        if b < a {
+            return false;
+        }
+    }
+    false
+}
+
+async fn fetch_github_latest_tag(client: &Client, url: &str) -> Option<String> {
+    let resp = client
+        .head(url)
+        .timeout(UPDATE_CHECK_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    parse_release_tag_from_url(resp.url().as_str())
+}
+
+async fn fetch_ffmpeg_latest_version(client: &Client) -> Option<String> {
+    let resp = client
+        .get(FFMPEG_LATEST_VERSION_URL)
+        .timeout(UPDATE_CHECK_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    let ver = text.lines().next()?.trim();
+    (!ver.is_empty() && ver.len() <= 40).then(|| ver.to_string())
+}
+
+fn apply_latest_version(info: &mut MediaToolInfo, latest: Option<String>) {
+    if info.installed {
+        info.update_available = latest
+            .as_deref()
+            .map(|lat| is_tool_update_available(info.version.as_deref(), Some(lat)));
+    } else {
+        info.update_available = None;
+    }
+    info.latest_version = latest;
+}
+
+/// Detects local media tools and concurrently checks upstream latest versions.
+pub async fn check_media_tools_updates(
+    client: &Client,
+    managed_bin_dir: &Path,
+    config: &ToolConfig,
+) -> MediaToolsStatus {
+    let (mut status, yt_latest, ff_latest, deno_latest) = tokio::join!(
+        detect_media_tools(managed_bin_dir, config),
+        fetch_github_latest_tag(client, YT_DLP_LATEST_URL),
+        fetch_ffmpeg_latest_version(client),
+        fetch_github_latest_tag(client, DENO_LATEST_URL),
+    );
+    apply_latest_version(&mut status.yt_dlp, yt_latest);
+    apply_latest_version(&mut status.ffmpeg, ff_latest);
+    apply_latest_version(&mut status.deno, deno_latest);
+    status
 }
 
 async fn probe_tool_version(tool: MediaToolKind, bin: &Path) -> Option<String> {
@@ -737,4 +849,39 @@ fn read_u32_le(slice: &[u8], offset: usize) -> Result<u32, EngineError> {
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| EngineError::MediaTool("unexpected end of ZIP header".to_string()))?;
     Ok(u32::from_le_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_tool_update_available, parse_release_tag_from_url};
+
+    #[test]
+    fn parses_github_release_tags_from_redirect_urls() {
+        assert_eq!(
+            parse_release_tag_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12"),
+            Some("2026.12.12".to_string())
+        );
+        assert_eq!(
+            parse_release_tag_from_url("https://github.com/denoland/deno/releases/tag/v2.9.9?ref=1"),
+            Some("2.9.9".to_string())
+        );
+        assert_eq!(parse_release_tag_from_url("https://github.com/yt-dlp/yt-dlp/releases"), None);
+    }
+
+    #[test]
+    fn compares_media_tool_versions_accurately() {
+        assert!(!is_tool_update_available(Some("2026.12.12"), Some("2026.12.12")));
+        assert!(is_tool_update_available(Some("2026.12.12"), Some("2026.12.20")));
+        assert!(!is_tool_update_available(
+            Some("9.1-essentials_build-www.gyan.dev"),
+            Some("9.1"),
+        ));
+        assert!(is_tool_update_available(
+            Some("9.1-essentials_build-www.gyan.dev"),
+            Some("9.2"),
+        ));
+        assert!(!is_tool_update_available(Some("2.9.9"), Some("v2.9.9")));
+        assert!(is_tool_update_available(Some("2.9.9"), Some("v2.10.0")));
+        assert!(!is_tool_update_available(Some("2.10.0"), Some("v2.9.9")));
+    }
 }

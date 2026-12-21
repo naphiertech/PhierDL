@@ -17,6 +17,7 @@ import type {
   ClipboardUrlEvent,
   DownloadRecord,
   EngineEvent,
+  MediaToolsStatus,
   NotificationClickEvent,
   QueueRecord,
   TorrentOpenEvent,
@@ -52,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   regenerateLoopbackToken: vi.fn(),
   testNotificationSound: vi.fn(),
   getMediaToolsStatus: vi.fn(),
+  checkMediaToolsUpdates: vi.fn(),
   installMediaTool: vi.fn(),
   probeMediaUrl: vi.fn(),
   probeTorrent: vi.fn(),
@@ -60,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   pickTorrentFile: vi.fn(),
   readLocalTorrentFile: vi.fn(),
   takePendingTorrentOpens: vi.fn(),
+  takePendingUiEvents: vi.fn(),
   registerTorrentAssociations: vi.fn(),
   listQueues: vi.fn(),
   createQueue: vi.fn(),
@@ -121,6 +124,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     regenerateLoopbackToken: mocks.regenerateLoopbackToken,
     testNotificationSound: mocks.testNotificationSound,
     getMediaToolsStatus: mocks.getMediaToolsStatus,
+    checkMediaToolsUpdates: mocks.checkMediaToolsUpdates,
     installMediaTool: mocks.installMediaTool,
     probeMediaUrl: mocks.probeMediaUrl,
     probeTorrent: mocks.probeTorrent,
@@ -129,6 +133,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
     pickTorrentFile: mocks.pickTorrentFile,
     readLocalTorrentFile: mocks.readLocalTorrentFile,
     takePendingTorrentOpens: mocks.takePendingTorrentOpens,
+    takePendingUiEvents: mocks.takePendingUiEvents,
     registerTorrentAssociations: mocks.registerTorrentAssociations,
     listQueues: mocks.listQueues,
     createQueue: mocks.createQueue,
@@ -161,6 +166,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   themeMode: "light",
   accentColor: "monochrome",
   closeToTray: true,
+  trayReleaseWebview: true,
   launchOnStartup: false,
   notifyOnComplete: true,
   notifyOnFailure: true,
@@ -295,38 +301,18 @@ describe("PhierDL App", () => {
         "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
     });
     mocks.testNotificationSound.mockResolvedValue(undefined);
-    mocks.getMediaToolsStatus.mockResolvedValue({
-      managedBinDir: "C:/Users/Test/AppData/Local/PhierDL/bin",
-      ytDlp: {
-        tool: "yt_dlp",
-        installed: false,
-        source: "missing",
-        path: null,
-        version: null,
-      },
-      ffmpeg: {
-        tool: "ffmpeg",
-        installed: true,
-        source: "system",
-        path: "C:/WinGet/ffmpeg.exe",
-        version: "9.0.2",
-      },
-      deno: {
-        tool: "deno",
-        installed: false,
-        source: "missing",
-        path: null,
-        version: null,
-      },
+    mocks.takePendingUiEvents.mockResolvedValue({
+      handoffs: [],
+      notificationClicks: [],
     });
-    mocks.installMediaTool.mockResolvedValue({
+    let currentMediaTools: MediaToolsStatus = {
       managedBinDir: "C:/Users/Test/AppData/Local/PhierDL/bin",
       ytDlp: {
         tool: "yt_dlp",
-        installed: true,
-        source: "managed",
-        path: "C:/Users/Test/AppData/Local/PhierDL/bin/yt-dlp.exe",
-        version: "2026.11.27",
+        installed: false,
+        source: "missing",
+        path: null,
+        version: null,
       },
       ffmpeg: {
         tool: "ffmpeg",
@@ -337,11 +323,40 @@ describe("PhierDL App", () => {
       },
       deno: {
         tool: "deno",
-        installed: true,
-        source: "managed",
-        path: "C:/Users/Test/AppData/Local/PhierDL/bin/deno.exe",
-        version: "2.3.1",
+        installed: false,
+        source: "missing",
+        path: null,
+        version: null,
       },
+    };
+    mocks.getMediaToolsStatus.mockImplementation(async () => currentMediaTools);
+    mocks.checkMediaToolsUpdates.mockImplementation(async () => currentMediaTools);
+    mocks.installMediaTool.mockImplementation(async () => {
+      currentMediaTools = {
+        managedBinDir: "C:/Users/Test/AppData/Local/PhierDL/bin",
+        ytDlp: {
+          tool: "yt_dlp",
+          installed: true,
+          source: "managed",
+          path: "C:/Users/Test/AppData/Local/PhierDL/bin/yt-dlp.exe",
+          version: "2026.11.27",
+        },
+        ffmpeg: {
+          tool: "ffmpeg",
+          installed: true,
+          source: "system",
+          path: "C:/WinGet/ffmpeg.exe",
+          version: "9.0.2",
+        },
+        deno: {
+          tool: "deno",
+          installed: true,
+          source: "managed",
+          path: "C:/Users/Test/AppData/Local/PhierDL/bin/deno.exe",
+          version: "2.3.1",
+        },
+      };
+      return currentMediaTools;
     });
     mocks.probeMediaUrl.mockResolvedValue({
       url: "https://www.youtube.com/watch?v=demo123&list=PLxyz",
@@ -783,7 +798,17 @@ describe("PhierDL App", () => {
       await screen.findByRole("heading", { name: /^settings$/i }),
     ).toBeInTheDocument();
 
-    // Switch to Dark mode via click, then ArrowRight to System and confirm DOM focus follows.
+    // Pick folder via native folder dialog and persist from General tab.
+    const browseButtons = screen.getAllByRole("button", { name: /^browse$/i });
+    await user.click(browseButtons[0]!);
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ defaultDownloadDir: "D:/PhierDownloads" }),
+      );
+    });
+
+    // Switch to Appearance tab, then Dark mode via click, ArrowRight to System and confirm DOM focus follows.
+    await user.click(screen.getByRole("tab", { name: /^appearance$/i }));
     const darkRadio = screen.getByRole("radio", { name: /^dark$/i });
     const systemRadio = screen.getByRole("radio", { name: /^system$/i });
     await user.click(darkRadio);
@@ -827,15 +852,6 @@ describe("PhierDL App", () => {
     await waitFor(() => {
       expect(mocks.updateSettings).toHaveBeenCalledWith(
         expect.objectContaining({ accentColor: "#0070f3" }),
-      );
-    });
-
-    // Pick folder via native folder dialog and persist.
-    const browseButtons = screen.getAllByRole("button", { name: /^browse$/i });
-    await user.click(browseButtons[0]!);
-    await waitFor(() => {
-      expect(mocks.updateSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ defaultDownloadDir: "D:/PhierDownloads" }),
       );
     });
   });
@@ -1075,6 +1091,7 @@ describe("PhierDL App", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+    await user.click(screen.getByRole("tab", { name: /^desktop$/i }));
 
     // Toggle Windows startup auto-launch on.
     const autostartCheckbox = screen.getByLabelText(
@@ -1085,6 +1102,18 @@ describe("PhierDL App", () => {
     await waitFor(() => {
       expect(mocks.updateSettings).toHaveBeenCalledWith(
         expect.objectContaining({ launchOnStartup: true }),
+      );
+    });
+
+    // Toggle low-RAM WebView teardown in tray off.
+    const releaseCheckbox = screen.getByLabelText(
+      /release ui memory when minimized to tray/i,
+    );
+    expect(releaseCheckbox).toBeChecked();
+    await user.click(releaseCheckbox);
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ trayReleaseWebview: false }),
       );
     });
 
@@ -1115,6 +1144,9 @@ describe("PhierDL App", () => {
         expect.objectContaining({ notifyOnFailure: false }),
       );
     });
+
+    // Switch to Browser tab for loopback port and pairing token.
+    await user.click(screen.getByRole("tab", { name: /^browser$/i }));
 
     // Update loopback port.
     const portInput = screen.getByLabelText(/loopback port/i);
@@ -1175,6 +1207,7 @@ describe("PhierDL App", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+    await user.click(screen.getByRole("tab", { name: /^desktop$/i }));
 
     // Toggle notification sounds off.
     await user.click(screen.getByLabelText(/enable notification sounds/i));
@@ -1188,6 +1221,9 @@ describe("PhierDL App", () => {
     await user.click(screen.getByRole("button", { name: /test sound/i }));
     expect(mocks.testNotificationSound).toHaveBeenCalledWith("complete");
 
+    // Switch to Browser tab for silent browser auto-start toggle.
+    await user.click(screen.getByRole("tab", { name: /^browser$/i }));
+
     // Toggle silent browser auto-start on.
     await user.click(
       screen.getByLabelText(/auto-start browser downloads silently/i),
@@ -1197,6 +1233,9 @@ describe("PhierDL App", () => {
         expect.objectContaining({ autoStartBrowserDownloads: true }),
       );
     });
+
+    // Switch back to Desktop tab for silent browser start notification toggle.
+    await user.click(screen.getByRole("tab", { name: /^desktop$/i }));
 
     // Toggle silent browser start desktop notification off.
     await user.click(
@@ -1343,6 +1382,7 @@ describe("PhierDL App", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+    await user.click(screen.getByRole("tab", { name: /^media tools$/i }));
     const mediaSection = screen.getByRole("region", { name: /media tools/i });
     expect(
       within(mediaSection).getAllByText("Missing").length,
@@ -1362,16 +1402,16 @@ describe("PhierDL App", () => {
     });
 
     await user.click(
-      within(mediaSection).getByRole("button", { name: /update ffmpeg/i }),
+      within(mediaSection).getByRole("button", { name: /reinstall ffmpeg/i }),
     );
     expect(mocks.installMediaTool).toHaveBeenCalledWith("ffmpeg");
 
-    // Failed install/update surfaces inline alert inside Media tools section.
+    // Failed install/reinstall surfaces inline alert inside Media tools section.
     mocks.installMediaTool.mockRejectedValueOnce(
       new Error("download failed with HTTP 503"),
     );
     await user.click(
-      within(mediaSection).getByRole("button", { name: /update yt-dlp/i }),
+      within(mediaSection).getByRole("button", { name: /reinstall yt-dlp/i }),
     );
     expect(await within(mediaSection).findByRole("alert")).toHaveTextContent(
       /503/i,
@@ -2126,6 +2166,7 @@ describe("PhierDL App", () => {
     render(<App />);
 
     await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    await user.click(screen.getByRole("tab", { name: /^media tools$/i }));
     const mediaSection = await screen.findByRole("region", {
       name: /media tools/i,
     });
@@ -2248,6 +2289,7 @@ describe("PhierDL App", () => {
     render(<App />);
 
     await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    await user.click(screen.getByRole("tab", { name: /^bittorrent$/i }));
     const torrentsSection = await screen.findByRole("region", {
       name: /torrents/i,
     });
@@ -2449,5 +2491,61 @@ describe("PhierDL App", () => {
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it("shows Up to date badges instead of Update buttons when media tools match upstream, and surfaces real updates", async () => {
+    const user = userEvent.setup();
+    mocks.checkMediaToolsUpdates.mockResolvedValue({
+      managedBinDir: "C:/Users/Test/AppData/Local/PhierDL/bin",
+      ytDlp: {
+        tool: "yt_dlp",
+        installed: true,
+        source: "managed",
+        path: "C:/Users/Test/AppData/Local/PhierDL/bin/yt-dlp.exe",
+        version: "2026.12.12",
+        latestVersion: "2026.12.20",
+        updateAvailable: true,
+      },
+      ffmpeg: {
+        tool: "ffmpeg",
+        installed: true,
+        source: "managed",
+        path: "C:/Users/Test/AppData/Local/PhierDL/bin/ffmpeg.exe",
+        version: "9.1-essentials_build-www.gyan.dev",
+        latestVersion: "9.1",
+        updateAvailable: false,
+      },
+      deno: {
+        tool: "deno",
+        installed: true,
+        source: "managed",
+        path: "C:/Users/Test/AppData/Local/PhierDL/bin/deno.exe",
+        version: "2.9.9",
+        latestVersion: "2.9.9",
+        updateAvailable: false,
+      },
+    });
+
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /^settings$/i }));
+    await user.click(screen.getByRole("tab", { name: /^media tools$/i }));
+
+    const mediaSection = await screen.findByRole("region", {
+      name: /media tools/i,
+    });
+    await waitFor(() => {
+      expect(mocks.checkMediaToolsUpdates).toHaveBeenCalledTimes(1);
+    });
+
+    expect(within(mediaSection).getAllByText(/up to date/i)).toHaveLength(2);
+    expect(
+      within(mediaSection).getByRole("button", { name: /update to 2026\.12\.20/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(mediaSection).queryByRole("button", { name: /update ffmpeg/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(mediaSection).queryByRole("button", { name: /update deno/i }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -32,7 +32,9 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
-use crate::bridge::{AutoStartCallback, BridgeController, HandoffCallback};
+use crate::bridge::{
+    AutoStartCallback, BridgeController, BrowserHandoffPayload, HandoffCallback,
+};
 use crate::clipboard::ClipboardUrlWatcher;
 use crate::sound::ChimeKind;
 
@@ -189,6 +191,13 @@ fn build_browser_start_notification(
     })
 }
 
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingUiEvents {
+    handoffs: Vec<BrowserHandoffPayload>,
+    notification_clicks: Vec<NotificationClickPayload>,
+}
+
 struct AppState {
     engine: Arc<DownloadEngine>,
     bridge: Arc<BridgeController>,
@@ -197,6 +206,7 @@ struct AppState {
     shutdown_token: CancellationToken,
     pending_update: Arc<AsyncMutex<Option<tauri_plugin_updater::Update>>>,
     pending_torrent_opens: Arc<std::sync::Mutex<Vec<associations::TorrentOpenPayload>>>,
+    pending_ui_events: Arc<std::sync::Mutex<PendingUiEvents>>,
 }
 
 #[tauri::command]
@@ -590,6 +600,20 @@ async fn get_media_tools_status(state: State<'_, AppState>) -> Result<MediaTools
 }
 
 #[tauri::command]
+async fn check_media_tools_updates(state: State<'_, AppState>) -> Result<MediaToolsStatus, String> {
+    Ok(state.engine.check_media_tools_updates().await)
+}
+
+#[tauri::command]
+fn take_pending_ui_events(state: State<'_, AppState>) -> PendingUiEvents {
+    state
+        .pending_ui_events
+        .lock()
+        .map(|mut guard| std::mem::take(&mut *guard))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 async fn install_media_tool(
     tool: MediaToolKind,
     state: State<'_, AppState>,
@@ -851,22 +875,53 @@ async fn reveal_in_file_manager(path: String, app: AppHandle) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
+fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(window) = app.get_webview_window("main") {
+        return Some(window);
+    }
+    let window_cfg = app.config().app.windows.first()?;
+    match tauri::WebviewWindowBuilder::from_config(app, window_cfg) {
+        Ok(builder) => match builder.build() {
+            Ok(window) => Some(window),
+            Err(err) => {
+                warn!("failed to recreate main window: {err}");
+                None
+            }
+        },
+        Err(err) => {
+            warn!("failed to configure recreated main window: {err}");
+            None
+        }
+    }
+}
+
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let visible = window.is_visible().unwrap_or(true);
         let minimized = window.is_minimized().unwrap_or(false);
         if visible && !minimized {
-            let _ = window.hide();
+            let release = app
+                .try_state::<AppState>()
+                .map(|s| {
+                    let st = s.engine.get_settings();
+                    st.close_to_tray && st.tray_release_webview
+                })
+                .unwrap_or(false);
+            if release {
+                let _ = window.close();
+            } else {
+                let _ = window.hide();
+            }
         } else {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
+            show_main_window(app);
         }
+    } else {
+        show_main_window(app);
     }
 }
 
 fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = ensure_main_window(app) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -1024,8 +1079,14 @@ fn show_desktop_notification(app: &AppHandle, spec: DesktopNotificationSpec) {
                 }
 
                 let payload = target.to_click_payload();
-                if let Err(err) = app_clone.emit("phierdl://notification-click", &payload) {
-                    warn!("failed to emit notification click event: {err}");
+                if app_clone.get_webview_window("main").is_some() {
+                    if let Err(err) = app_clone.emit("phierdl://notification-click", &payload) {
+                        warn!("failed to emit notification click event: {err}");
+                    }
+                } else if let Some(state) = app_clone.try_state::<AppState>()
+                    && let Ok(mut pending) = state.pending_ui_events.lock()
+                {
+                    pending.notification_clicks.push(payload);
                 }
                 let win_app = app_clone.clone();
                 if let Err(err) = app_clone.run_on_main_thread(move || {
@@ -1080,17 +1141,24 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-        show_main_window(app);
+        let has_window = app.get_webview_window("main").is_some();
         for target in associations::extract_torrent_cli_targets(&args) {
             match associations::load_target_payload(&target) {
                 Ok(payload) => {
-                    if let Err(err) = app.emit("phierdl://torrent-open", &payload) {
-                        warn!("failed to emit single-instance torrent-open event: {err}");
+                    if has_window {
+                        if let Err(err) = app.emit("phierdl://torrent-open", &payload) {
+                            warn!("failed to emit single-instance torrent-open event: {err}");
+                        }
+                    } else if let Some(state) = app.try_state::<AppState>()
+                        && let Ok(mut pending) = state.pending_torrent_opens.lock()
+                    {
+                        pending.push(payload);
                     }
                 }
                 Err(err) => warn!("failed to load single-instance torrent target: {err}"),
             }
         }
+        show_main_window(app);
     }));
 
     let app = builder
@@ -1104,7 +1172,8 @@ pub fn run() {
                 && let Some(state) = window.app_handle().try_state::<AppState>()
             {
                 let quitting = state.quitting.load(Ordering::SeqCst);
-                if !quitting && state.engine.get_settings().close_to_tray {
+                let settings = state.engine.get_settings();
+                if !quitting && settings.close_to_tray && !settings.tray_release_webview {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1130,10 +1199,16 @@ pub fn run() {
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
             let engine = Arc::new(engine);
 
+            let pending_ui_events = Arc::new(std::sync::Mutex::new(PendingUiEvents::default()));
             let handoff_app = app.handle().clone();
+            let handoff_pending = Arc::clone(&pending_ui_events);
             let on_handoff: HandoffCallback = Arc::new(move |payload| {
-                if let Err(err) = handoff_app.emit("phierdl://browser-handoff", &payload) {
-                    warn!("failed to emit browser handoff event: {err}");
+                if handoff_app.get_webview_window("main").is_some() {
+                    if let Err(err) = handoff_app.emit("phierdl://browser-handoff", &payload) {
+                        warn!("failed to emit browser handoff event: {err}");
+                    }
+                } else if let Ok(mut pending) = handoff_pending.lock() {
+                    pending.handoffs.push(payload);
                 }
                 let win_app = handoff_app.clone();
                 if let Err(err) = handoff_app.run_on_main_thread(move || {
@@ -1186,6 +1261,7 @@ pub fn run() {
                 shutdown_token: shutdown_token.clone(),
                 pending_update: Arc::new(AsyncMutex::new(None)),
                 pending_torrent_opens: Arc::new(std::sync::Mutex::new(initial_torrent_opens)),
+                pending_ui_events,
             });
 
             if let Err(err) =
@@ -1215,7 +1291,9 @@ pub fn run() {
                 loop {
                     match rx.recv().await {
                         Ok(event) => {
-                            if let Err(err) = app_handle.emit("phierdl://event", &event) {
+                            if app_handle.get_webview_window("main").is_some()
+                                && let Err(err) = app_handle.emit("phierdl://event", &event)
+                            {
                                 error!("failed to emit engine event: {err}");
                             }
                             let settings = notif_engine.get_settings();
@@ -1248,6 +1326,9 @@ pub fn run() {
                     }
                     if !clip_engine.get_settings().clipboard_monitor_enabled {
                         watcher.reset();
+                        continue;
+                    }
+                    if clip_app.get_webview_window("main").is_none() {
                         continue;
                     }
                     let reader_app = clip_app.clone();
@@ -1295,7 +1376,9 @@ pub fn run() {
             regenerate_loopback_token,
             test_notification_sound,
             get_media_tools_status,
+            check_media_tools_updates,
             install_media_tool,
+            take_pending_ui_events,
             probe_media_url,
             probe_torrent,
             update_torrent_files,
@@ -1322,17 +1405,26 @@ pub fn run() {
 
     match app {
         Ok(app) => {
-            app.run(|handle, event| {
-                if let RunEvent::Exit = event
-                    && let Some(state) = handle.try_state::<AppState>()
-                {
-                    state.quitting.store(true, Ordering::SeqCst);
-                    state.shutdown_token.cancel();
-                    tauri::async_runtime::block_on(async {
-                        state.bridge.shutdown().await;
-                        state.engine.shutdown().await;
-                    });
+            app.run(|handle, event| match event {
+                RunEvent::ExitRequested { api, .. } => {
+                    if let Some(state) = handle.try_state::<AppState>()
+                        && !state.quitting.load(Ordering::SeqCst)
+                        && state.engine.get_settings().close_to_tray
+                    {
+                        api.prevent_exit();
+                    }
                 }
+                RunEvent::Exit => {
+                    if let Some(state) = handle.try_state::<AppState>() {
+                        state.quitting.store(true, Ordering::SeqCst);
+                        state.shutdown_token.cancel();
+                        tauri::async_runtime::block_on(async {
+                            state.bridge.shutdown().await;
+                            state.engine.shutdown().await;
+                        });
+                    }
+                }
+                _ => {}
             });
         }
         Err(err) => error!("failed to build PhierDL desktop app: {err}"),

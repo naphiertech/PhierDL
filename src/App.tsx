@@ -40,6 +40,7 @@ import {
   addDownload,
   cancelDownload,
   checkForUpdate,
+  checkMediaToolsUpdates,
   createQueue,
   deleteQueue,
   discardStagedBlob,
@@ -87,6 +88,7 @@ import {
   subscribeTorrentOpens,
   subscribeUpdateProgress,
   takePendingTorrentOpens,
+  takePendingUiEvents,
   testNotificationSound,
   updateCategory,
   updateQueue,
@@ -129,6 +131,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   themeMode: "light",
   accentColor: "monochrome",
   closeToTray: true,
+  trayReleaseWebview: true,
   launchOnStartup: false,
   notifyOnComplete: true,
   notifyOnFailure: true,
@@ -473,7 +476,10 @@ export default function App() {
     let unlistenTorrentOpen: (() => void) | null = null;
     let unlistenNotification: (() => void) | null = null;
 
-    void subscribeNotificationClicks((payload) => {
+    const handleNotificationClick = (payload: {
+      downloadId: string | null;
+      queueId: string | null;
+    }) => {
       if (!active) return;
       if (payload.downloadId) {
         setSearchQuery("");
@@ -498,7 +504,9 @@ export default function App() {
         setSecondaryStatus("all");
         setActiveNav({ kind: "queue", queueId: payload.queueId });
       }
-    })
+    };
+
+    void subscribeNotificationClicks(handleNotificationClick)
       .then((fn) => {
         if (active) {
           unlistenNotification = fn;
@@ -508,19 +516,43 @@ export default function App() {
       })
       .catch(() => {});
 
-    void subscribeBrowserHandoffs((payload) => {
+    const enqueueBrowserHandoff = (
+      payload: Parameters<
+        Parameters<typeof subscribeBrowserHandoffs>[0]
+      >[0],
+    ) => {
       if (!active) return;
       const nextSeq = ++handoffSeqRef.current;
       setAddInitialUrl(undefined);
       setAddInitialTorrent(null);
       setHandoffQueue((prev) => [...prev, { payload, seq: nextSeq }]);
       setAddOpen(true);
-    })
+    };
+
+    void subscribeBrowserHandoffs(enqueueBrowserHandoff)
       .then((fn) => {
         if (active) {
           unlistenHandoff = fn;
         } else {
           fn();
+        }
+      })
+      .catch(() => {});
+
+    void takePendingUiEvents()
+      .then((pending) => {
+        if (!active || !pending) return;
+        if (Array.isArray(pending.handoffs)) {
+          for (const handoff of pending.handoffs) {
+            enqueueBrowserHandoff(handoff);
+          }
+        }
+        if (Array.isArray(pending.notificationClicks)) {
+          const lastClick =
+            pending.notificationClicks[pending.notificationClicks.length - 1];
+          if (lastClick) {
+            handleNotificationClick(lastClick);
+          }
         }
       })
       .catch(() => {});
@@ -1560,6 +1592,11 @@ export default function App() {
     setMediaTools(status);
   }
 
+  async function handleCheckMediaToolsUpdates() {
+    const status = await checkMediaToolsUpdates();
+    setMediaTools(status);
+  }
+
   async function handleInstallMediaTool(
     tool: MediaToolKind,
   ): Promise<MediaToolsStatus> {
@@ -2042,6 +2079,7 @@ export default function App() {
               onRegenerateToken={handleRegenerateToken}
               onTestSound={testNotificationSound}
               onRefreshMediaTools={handleRefreshMediaTools}
+              onCheckMediaToolsUpdates={handleCheckMediaToolsUpdates}
               onInstallMediaTool={handleInstallMediaTool}
               onCheckForUpdates={handleCheckForUpdates}
               onInstallUpdate={handleInstallUpdate}

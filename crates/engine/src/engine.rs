@@ -298,6 +298,16 @@ impl DownloadEngine {
         detect_media_tools(&self.inner.managed_bin_dir, &self.inner.tool_config).await
     }
 
+    /// Detects local media tools and concurrently checks upstream latest release versions.
+    pub async fn check_media_tools_updates(&self) -> MediaToolsStatus {
+        crate::tools::check_media_tools_updates(
+            &self.inner.client,
+            &self.inner.managed_bin_dir,
+            &self.inner.tool_config,
+        )
+        .await
+    }
+
     /// Downloads and atomically installs or updates `yt-dlp` or `ffmpeg` into PhierDL's managed `bin` directory.
     pub async fn install_media_tool(
         &self,

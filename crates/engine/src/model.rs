@@ -291,6 +291,8 @@ pub struct AppSettings {
     pub accent_color: String,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub tray_release_webview: bool,
     #[serde(default)]
     pub launch_on_startup: bool,
     #[serde(default = "default_true")]
@@ -356,6 +358,7 @@ impl AppSettings {
             theme_mode: ThemeMode::Light,
             accent_color: "monochrome".to_string(),
             close_to_tray: true,
+            tray_release_webview: true,
             launch_on_startup: false,
             notify_on_complete: true,
             notify_on_failure: true,
@@ -693,6 +696,10 @@ pub struct MediaToolInfo {
     pub source: ToolSource,
     pub path: Option<String>,
     pub version: Option<String>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub update_available: Option<bool>,
 }
 
 /// Combined status snapshot of managed/system media tools.
