@@ -41,7 +41,7 @@ export function Hero({ release }: HeroProps) {
             href={release.macDownloadUrl}
             target="_blank"
             rel="noreferrer"
-            className="phier-press inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border border-[var(--color-hairline)] bg-white px-6 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[#fafafa] sm:w-auto"
+            className="phier-press inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[#0070f3] px-6 text-[14px] font-medium text-white hover:bg-[#0060df] sm:w-auto"
           >
             <ArrowDownToLine size={16} strokeWidth={1.75} aria-hidden="true" />
             <span>Download for macOS</span>
