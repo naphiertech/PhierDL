@@ -13,7 +13,10 @@ pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const STARTUP_APPROVED_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-/// Returns `true` when process CLI arguments include the Windows startup flag (`--autostart`).
+/// Per-user macOS LaunchAgent label (`~/Library/LaunchAgents/dev.phierdl.app.plist`).
+pub const MACOS_LAUNCH_AGENT_LABEL: &str = "dev.phierdl.app";
+
+/// Returns `true` when process CLI arguments include the startup flag (`--autostart`).
 pub fn is_autostart_launch<I, S>(args: I) -> bool
 where
     I: IntoIterator<Item = S>,
@@ -27,8 +30,113 @@ pub fn format_run_command(exe_path: &Path) -> String {
     format!("\"{}\" {AUTOSTART_ARG}", exe_path.to_string_lossy())
 }
 
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Formats a per-user macOS LaunchAgent plist launching `exe_path` with `--autostart`.
+pub fn format_macos_launch_agent_plist(exe_path: &Path) -> String {
+    let escaped_exe = xml_escape(&exe_path.to_string_lossy());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{MACOS_LAUNCH_AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{escaped_exe}</string>
+    <string>{AUTOSTART_ARG}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn sync_macos_launch_agent_at(
+    plist_path: &Path,
+    exe_path: &Path,
+    enabled: bool,
+) -> Result<(), String> {
+    use std::io::ErrorKind;
+
+    if !enabled {
+        return match std::fs::remove_file(plist_path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!(
+                "failed to remove macOS LaunchAgent '{}': {err}",
+                plist_path.display()
+            )),
+        };
+    }
+
+    let expected = format_macos_launch_agent_plist(exe_path);
+    let up_to_date = std::fs::read_to_string(plist_path)
+        .map(|existing| existing == expected)
+        .unwrap_or(false);
+    if up_to_date {
+        return Ok(());
+    }
+
+    if let Some(parent) = plist_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "failed to create LaunchAgents directory '{}': {err}",
+                parent.display()
+            )
+        })?;
+    }
+
+    let tmp_path = plist_path.with_extension("plist.tmp");
+    std::fs::write(&tmp_path, expected.as_bytes()).map_err(|err| {
+        format!(
+            "failed to write temporary LaunchAgent '{}': {err}",
+            tmp_path.display()
+        )
+    })?;
+    std::fs::rename(&tmp_path, plist_path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!(
+            "failed to install macOS LaunchAgent '{}': {err}",
+            plist_path.display()
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_path() -> Result<std::path::PathBuf, String> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| "failed to resolve home directory for macOS LaunchAgents".to_string())?;
+    Ok(home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist")))
+}
+
 /// Seam abstracting per-user registry persistence so startup registration is unit-testable
 /// without mutating the host Windows registry.
+#[cfg(any(not(target_os = "macos"), test))]
 trait RegistryStore {
     fn get_string(&self, subkey: &str, name: &str) -> Result<Option<String>, String>;
     fn set_string(&mut self, subkey: &str, name: &str, value: &str) -> Result<(), String>;
@@ -91,10 +199,10 @@ impl RegistryStore for WinRegStore {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 struct NoopRegistryStore;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 impl RegistryStore for NoopRegistryStore {
     fn get_string(&self, _subkey: &str, _name: &str) -> Result<Option<String>, String> {
         Ok(None)
@@ -109,6 +217,7 @@ impl RegistryStore for NoopRegistryStore {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn sync_with_store(
     store: &mut impl RegistryStore,
     exe_path: &Path,
@@ -130,6 +239,7 @@ fn sync_with_store(
     Ok(())
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn reconcile_with_store(
     store: &mut impl RegistryStore,
     exe_path: &Path,
@@ -144,20 +254,30 @@ fn reconcile_with_store(
 }
 
 /// Applies the user's explicit auto-start toggle for the currently running executable.
-/// When enabling, clears any stale Windows Task Manager disabled override so the toggle takes effect.
+/// On Windows, clears any stale Task Manager disabled override; on macOS, writes or removes
+/// `~/Library/LaunchAgents/dev.phierdl.app.plist`.
 pub fn sync_for_current_exe(enabled: bool) -> Result<(), String> {
     let exe_path = std::env::current_exe()
         .map_err(|err| format!("failed to resolve current executable path: {err}"))?;
     #[cfg(target_os = "windows")]
-    let mut store = WinRegStore;
-    #[cfg(not(target_os = "windows"))]
-    let mut store = NoopRegistryStore;
-    sync_with_store(&mut store, &exe_path, enabled, true)
+    {
+        let mut store = WinRegStore;
+        sync_with_store(&mut store, &exe_path, enabled, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = macos_launch_agent_path()?;
+        sync_macos_launch_agent_at(&plist_path, &exe_path, enabled)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let mut store = NoopRegistryStore;
+        sync_with_store(&mut store, &exe_path, enabled, true)
+    }
 }
 
-/// Reconciles the Windows startup entry on app launch if `launch_on_startup` is enabled,
-/// self-healing the executable path after an update or relocation without overwriting
-/// a Windows Task Manager startup disable flag.
+/// Reconciles the OS startup entry on app launch if `launch_on_startup` is enabled,
+/// self-healing the executable path after an update or relocation.
 pub fn reconcile_on_startup(enabled: bool) -> Result<(), String> {
     if !enabled {
         return Ok(());
@@ -165,10 +285,20 @@ pub fn reconcile_on_startup(enabled: bool) -> Result<(), String> {
     let exe_path = std::env::current_exe()
         .map_err(|err| format!("failed to resolve current executable path: {err}"))?;
     #[cfg(target_os = "windows")]
-    let mut store = WinRegStore;
-    #[cfg(not(target_os = "windows"))]
-    let mut store = NoopRegistryStore;
-    reconcile_with_store(&mut store, &exe_path, enabled)
+    {
+        let mut store = WinRegStore;
+        reconcile_with_store(&mut store, &exe_path, enabled)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = macos_launch_agent_path()?;
+        sync_macos_launch_agent_at(&plist_path, &exe_path, true)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let mut store = NoopRegistryStore;
+        reconcile_with_store(&mut store, &exe_path, enabled)
+    }
 }
 
 #[cfg(test)]
@@ -318,5 +448,44 @@ mod tests {
             .unwrap_or_else(|e| panic!("reconcile disabled failed: {e}"));
         assert_eq!(store.writes, 0);
         assert_eq!(store.deletes, 0);
+    }
+
+    #[test]
+    fn format_macos_launch_agent_plist_escapes_xml_and_includes_autostart_arg() {
+        let exe = PathBuf::from("/Applications/PhierDL & Co.app/Contents/MacOS/phierdl-desktop");
+        let plist = format_macos_launch_agent_plist(&exe);
+        assert!(plist.contains("<string>dev.phierdl.app</string>"));
+        assert!(plist.contains(
+            "<string>/Applications/PhierDL &amp; Co.app/Contents/MacOS/phierdl-desktop</string>"
+        ));
+        assert!(plist.contains("<string>--autostart</string>"));
+        assert!(plist.contains("<true/>"));
+    }
+
+    #[test]
+    fn sync_macos_launch_agent_writes_updates_and_removes_plist_idempotently() {
+        let tmp = tempfile::TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let plist_path = tmp
+            .path()
+            .join("Library")
+            .join("LaunchAgents")
+            .join("dev.phierdl.app.plist");
+        let exe = PathBuf::from("/Applications/PhierDL.app/Contents/MacOS/phierdl-desktop");
+
+        sync_macos_launch_agent_at(&plist_path, &exe, true)
+            .unwrap_or_else(|e| panic!("enable launch agent: {e}"));
+        let written = std::fs::read_to_string(&plist_path).unwrap_or_else(|e| panic!("read: {e}"));
+        assert_eq!(written, format_macos_launch_agent_plist(&exe));
+
+        // Calling again with same path is a clean no-op.
+        sync_macos_launch_agent_at(&plist_path, &exe, true)
+            .unwrap_or_else(|e| panic!("enable idempotent: {e}"));
+
+        // Disabling removes the plist and is idempotent when already removed.
+        sync_macos_launch_agent_at(&plist_path, &exe, false)
+            .unwrap_or_else(|e| panic!("disable 1: {e}"));
+        assert!(!plist_path.exists());
+        sync_macos_launch_agent_at(&plist_path, &exe, false)
+            .unwrap_or_else(|e| panic!("disable 2: {e}"));
     }
 }

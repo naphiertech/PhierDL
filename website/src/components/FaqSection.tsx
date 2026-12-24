@@ -14,9 +14,9 @@ interface FaqItem {
 const FAQ_ITEMS: readonly FaqItem[] = [
   {
     id: "smartscreen",
-    question: "Why does Windows SmartScreen warn about the installer?",
+    question: "Why do Windows SmartScreen or macOS Gatekeeper warn on first launch?",
     answer:
-      "PhierDL ships as a free, independently built Windows Installer (.exe) without a paid code-signing certificate yet. Every release publishes SHA256SUMS.txt alongside the installer, and the entire Rust and TypeScript workspace is open source on GitHub.",
+      "PhierDL ships as a free, independently built open-source desktop app without paid Windows or Apple Developer code-signing certificates yet. On Windows, choose More info → Run anyway. On macOS, drag PhierDL.app into Applications and run `xattr -cr /Applications/PhierDL.app` in Terminal once before opening. Every release publishes SHA256SUMS.txt and full source on GitHub.",
   },
   {
     id: "bittorrent",
@@ -44,9 +44,9 @@ const FAQ_ITEMS: readonly FaqItem[] = [
   },
   {
     id: "platforms",
-    question: "Are macOS and Linux builds planned?",
+    question: "Which platforms are supported?",
     answer:
-      "Yes. PhierDL is built on Rust and Tauri v2 with cross-platform foundations. Windows 10/11 (x64) is the first target, with native macOS and Linux builds planned next.",
+      "Windows 10/11 (x64 .exe) and macOS 11+ (Universal Apple Silicon & Intel .dmg) are available now with built-in signed auto-updates. Linux builds are planned next.",
   },
 ] as const;
 

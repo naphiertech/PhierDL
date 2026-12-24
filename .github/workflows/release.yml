@@ -1,4 +1,4 @@
-name: Release Windows
+name: Release Desktop
 
 on:
   push:
@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify workspace & release metadata
+  verify-windows:
+    name: Verify workspace & release metadata (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -69,14 +69,37 @@ jobs:
           pnpm typecheck
           pnpm test
 
-      - name: Rust clippy & tests
+      - name: Rust clippy & tests (Windows)
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-  release-windows:
-    name: Build & publish Windows NSIS installer
-    needs: verify
+  verify-macos:
+    name: Verify Rust workspace (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure frontendDist directory exists for Tauri build script
+        run: mkdir -p dist
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Rust clippy & tests (macOS)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+  build-windows:
+    name: Build Windows x64 NSIS installer
+    needs: [verify-windows, verify-macos]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -116,76 +139,288 @@ jobs:
             exit 1
           }
 
-      - name: Package Browser Companion extension zip
+      - name: Build & sign Windows NSIS installer
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
-          Compress-Archive -Path extensions/browser/* -DestinationPath dist-assets/phierdl-browser-companion.zip -Force
-
-      - name: Determine release tag & prerelease flag
-        id: meta
-        shell: pwsh
-        run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v$version" }
-          $isPrerelease = if ($tag -match "-") { "true" } else { "false" }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
-      - name: Build Tauri NSIS installer & upload signed updater latest.json
-        uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ steps.meta.outputs.tag }}
-          releaseName: PhierDL ${{ steps.meta.outputs.tag }}
-          releaseBody: |
-            ## PhierDL ${{ steps.meta.outputs.tag }} (Windows x64)
+        run: |
+          pnpm dlx @tauri-apps/cli@2 build --bundles nsis
 
-            ### Installation
-            1. Download **`PhierDL_*_x64-setup.exe`** below and run the installer (per-user install, no administrator elevation required).
-            2. If Windows SmartScreen appears for an unsigned open-source installer, choose **More info → Run anyway** (you can verify integrity against **`SHA256SUMS.txt`**).
-            3. Inside PhierDL, open **Settings → Media tools → Install all** to install managed `yt-dlp`, `ffmpeg`, and `deno` in one click.
-            4. Optional: download **`phierdl-browser-companion.zip`**, unzip it, and load unpacked in Chrome/Edge/Brave/Firefox.
-
-            Existing installations will receive this release automatically via the in-app updater.
-          releaseDraft: false
-          prerelease: ${{ steps.meta.outputs.prerelease }}
-          includeUpdaterJson: true
-          args: --bundles nsis
-
-      - name: Generate SHA-256 checksums & upload companion zip
+      - name: Stage Windows release assets
         shell: pwsh
+        run: |
+          $nsisDir = if (Test-Path target/release/bundle/nsis) { "target/release/bundle/nsis" } else { "src-tauri/target/release/bundle/nsis" }
+          New-Item -ItemType Directory -Force -Path release-artifacts/windows | Out-Null
+          $exe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File | Select-Object -First 1
+          $sig = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe.sig" -File | Select-Object -First 1
+          if (-not $exe -or -not $sig) {
+            Write-Error "Expected NSIS .exe and .exe.sig artifacts in $nsisDir"
+            Get-ChildItem -Path $nsisDir
+            exit 1
+          }
+          Copy-Item $exe.FullName -Destination release-artifacts/windows/
+          Copy-Item $sig.FullName -Destination release-artifacts/windows/
+          Get-ChildItem release-artifacts/windows
+
+      - name: Upload Windows release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-artifacts/windows/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS Universal (.dmg & updater .app.tar.gz)
+    needs: [verify-windows, verify-macos]
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust stable (Apple Silicon + Intel targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build & sign macOS Universal bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          # Unset empty signing env vars so tauri.conf.json ad-hoc signingIdentity "-" applies when no Apple cert secret is configured.
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_ID APPLE_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              unset "$var"
+            fi
+          done
+          pnpm dlx @tauri-apps/cli@2 build --target universal-apple-darwin --bundles dmg,app
+
+      - name: Stage macOS release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts/macos
+          BASE_DIR="target/universal-apple-darwin/release/bundle"
+          if [ ! -d "$BASE_DIR" ]; then
+            BASE_DIR="src-tauri/target/universal-apple-darwin/release/bundle"
+          fi
+          DMG_FILE="$(find "$BASE_DIR/dmg" -maxdepth 1 -type f -name '*.dmg' | head -n 1)"
+          TAR_FILE="$(find "$BASE_DIR/macos" -maxdepth 1 -type f -name '*.app.tar.gz' | head -n 1)"
+          SIG_FILE="$(find "$BASE_DIR/macos" -maxdepth 1 -type f -name '*.app.tar.gz.sig' | head -n 1)"
+          if [ -z "$DMG_FILE" ] || [ -z "$TAR_FILE" ] || [ -z "$SIG_FILE" ]; then
+            echo "Missing expected macOS artifacts in $BASE_DIR" >&2
+            find "$BASE_DIR" -maxdepth 3 >&2 || true
+            exit 1
+          fi
+          cp "$DMG_FILE" release-artifacts/macos/
+          cp "$TAR_FILE" release-artifacts/macos/
+          cp "$SIG_FILE" release-artifacts/macos/
+          ls -la release-artifacts/macos
+
+      - name: Upload macOS release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release-artifacts/macos/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish unified GitHub Release & multi-platform updater manifest
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download Windows release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: dist-assets
+
+      - name: Download macOS release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: dist-assets
+
+      - name: Package Browser Companion extension zip
+        run: |
+          set -euo pipefail
+          (cd extensions/browser && zip -r ../../dist-assets/phierdl-browser-companion.zip .)
+
+      - name: Assemble release notes, multi-platform latest.json, and SHA256SUMS.txt
+        id: meta
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          node - <<'EOF'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const tauriConf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+          const version = tauriConf.version;
+          const ref = process.env.GITHUB_REF || "";
+          const refName = process.env.GITHUB_REF_NAME || "";
+          const tag = ref.startsWith("refs/tags/") ? refName : `v${version}`;
+          const isPrerelease = tag.includes("-");
+          const repo = process.env.GITHUB_REPOSITORY;
+
+          const assetsDir = path.resolve("dist-assets");
+          const files = fs.readdirSync(assetsDir).sort();
+
+          const winExe = files.find((f) => f.endsWith("-setup.exe"));
+          const winSigFile = files.find((f) => f.endsWith("-setup.exe.sig"));
+          const macDmg = files.find((f) => f.endsWith(".dmg"));
+          const macTar = files.find((f) => f.endsWith(".app.tar.gz"));
+          const macSigFile = files.find((f) => f.endsWith(".app.tar.gz.sig"));
+          const companionZip = files.find((f) => f === "phierdl-browser-companion.zip");
+
+          if (!winExe || !winSigFile || !macDmg || !macTar || !macSigFile || !companionZip) {
+            console.error("Missing required release asset(s). Found:", files);
+            process.exit(1);
+          }
+
+          const notes = [
+            `## PhierDL ${tag} (Windows x64 & macOS Universal)`,
+            "",
+            "### Windows Installation",
+            `1. Download **\`${winExe}\`** below and run the installer (per-user install, no administrator elevation required).`,
+            "2. If Windows SmartScreen appears for an unsigned open-source installer, choose **More info → Run anyway** (verify integrity against **`SHA256SUMS.txt`**).",
+            "",
+            "### macOS Installation (Apple Silicon & Intel)",
+            `1. Download **\`${macDmg}\`** below, open it, and drag **PhierDL.app** into **Applications**.`,
+            "2. Because PhierDL is currently an unsigned open-source build without a paid Apple Developer certificate, clear macOS Gatekeeper quarantine once in Terminal before opening:",
+            "   ```bash",
+            "   xattr -cr /Applications/PhierDL.app",
+            "   ```",
+            "",
+            "### Media Tools & Browser Companion",
+            "- Inside PhierDL, open **Settings → Media Tools → Install all** to install managed `yt-dlp`, `ffmpeg`, and `deno` in one click.",
+            "- Optional: download **`phierdl-browser-companion.zip`**, unzip it, and load unpacked in Chrome/Edge/Brave/Firefox.",
+            "",
+            "Existing Windows and macOS installations will receive future releases automatically via the in-app signed updater.",
+          ].join("\n");
+
+          fs.writeFileSync("dist-assets/release-notes.md", notes, "utf8");
+
+          const downloadBase = `https://github.com/${repo}/releases/download/${tag}`;
+          const winSig = fs.readFileSync(path.join(assetsDir, winSigFile), "utf8").trim();
+          const macSig = fs.readFileSync(path.join(assetsDir, macSigFile), "utf8").trim();
+          const winEntry = { signature: winSig, url: `${downloadBase}/${winExe}` };
+          const macEntry = { signature: macSig, url: `${downloadBase}/${macTar}` };
+
+          const latestJson = {
+            version,
+            notes,
+            pub_date: new Date().toISOString(),
+            platforms: {
+              "windows-x86_64": winEntry,
+              "windows-x86_64-nsis": winEntry,
+              "darwin-aarch64": macEntry,
+              "darwin-x86_64": macEntry,
+              "darwin-aarch64-app": macEntry,
+              "darwin-x86_64-app": macEntry,
+            },
+          };
+          fs.writeFileSync(
+            path.join(assetsDir, "latest.json"),
+            `${JSON.stringify(latestJson, null, 2)}\n`,
+            "utf8",
+          );
+
+          const checksumTargets = [winExe, macDmg, macTar, companionZip];
+          const checksumLines = checksumTargets.map((name) => {
+            const hash = crypto
+              .createHash("sha256")
+              .update(fs.readFileSync(path.join(assetsDir, name)))
+              .digest("hex");
+            return `${hash}  ${name}`;
+          });
+          fs.writeFileSync(
+            path.join(assetsDir, "SHA256SUMS.txt"),
+            `${checksumLines.join("\n")}\n`,
+            "utf8",
+          );
+
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `tag=${tag}\n`);
+          fs.appendFileSync(out, `prerelease=${isPrerelease}\n`);
+          console.log(`Prepared release ${tag} with assets:`, [
+            winExe,
+            winSigFile,
+            macDmg,
+            macTar,
+            macSigFile,
+            companionZip,
+            "latest.json",
+            "SHA256SUMS.txt",
+          ]);
+          EOF
+
+      - name: Create or update GitHub Release & upload all assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
-          $nsisDir = if (Test-Path target/release/bundle/nsis) { "target/release/bundle/nsis" } else { "src-tauri/target/release/bundle/nsis" }
-          $installers = Get-ChildItem -Path $nsisDir -Filter "*.exe" -File
-          $companion = Get-Item dist-assets/phierdl-browser-companion.zip
-          $targets = @($installers) + @($companion)
+          set -euo pipefail
+          NOTES_FILE="dist-assets/release-notes.md"
+          mv "$NOTES_FILE" release-notes.md
 
-          $lines = foreach ($file in $targets) {
-            $hash = (Get-FileHash -Algorithm SHA256 -Path $file.FullName).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)"
-          }
-          $checksumPath = "dist-assets/SHA256SUMS.txt"
-          Set-Content -Path $checksumPath -Value $lines -Encoding ascii
-
-          gh release upload $env:RELEASE_TAG `
-            $companion.FullName `
-            $checksumPath `
-            --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist-assets/* --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "PhierDL $RELEASE_TAG" \
+              --notes-file release-notes.md \
+              --draft=false
+          else
+            PRERELEASE_ARGS=()
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_ARGS+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" dist-assets/* \
+              --title "PhierDL $RELEASE_TAG" \
+              --notes-file release-notes.md \
+              "${PRERELEASE_ARGS[@]}"
+          fi
 
       - name: Trigger Vercel website rebuild (optional)
-        shell: pwsh
         env:
           VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:VERCEL_DEPLOY_HOOK_URL)) {
-            Write-Host "VERCEL_DEPLOY_HOOK_URL not set; skipping instant rebuild trigger."
+          if [ -z "$VERCEL_DEPLOY_HOOK_URL" ]; then
+            echo "VERCEL_DEPLOY_HOOK_URL not set; skipping instant rebuild trigger."
             exit 0
-          }
-          Invoke-RestMethod -Method Post -Uri $env:VERCEL_DEPLOY_HOOK_URL | Out-Null
+          fi
+          curl -fsSL -X POST "$VERCEL_DEPLOY_HOOK_URL" >/dev/null

@@ -2,6 +2,9 @@ export const WINDOWS_VERSION_OPTIONS = [
   "Windows 11 (24H2 / 23H2)",
   "Windows 11 (22H2 or older)",
   "Windows 10 (64-bit)",
+  "macOS 15 Sequoia (Apple Silicon / Intel)",
+  "macOS 14 Sonoma",
+  "macOS 13 Ventura or older",
   "Other / Not sure",
 ] as const;
 
@@ -123,7 +126,7 @@ export function validateBugReportFields(
       values.windowsVersion,
     )
   ) {
-    fieldErrors.windowsVersion = "Select one of the listed Windows versions.";
+    fieldErrors.windowsVersion = "Select one of the listed operating systems.";
   }
 
   if (values.description.length < 15 || values.description.length > 3000) {

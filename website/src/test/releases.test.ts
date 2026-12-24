@@ -8,7 +8,7 @@ import {
 } from "@/lib/releases";
 
 describe("fetchLatestRelease", () => {
-  it("prefers the Windows NSIS setup.exe installer and extracts companion zip URL", async () => {
+  it("prefers Windows NSIS setup.exe and macOS universal.dmg installers and extracts companion zip URL", async () => {
     const mockFetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -31,6 +31,16 @@ describe("fetchLatestRelease", () => {
               browser_download_url:
                 "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_x64-setup.exe",
             },
+            {
+              name: "PhierDL_1.0.0_aarch64.dmg",
+              browser_download_url:
+                "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_aarch64.dmg",
+            },
+            {
+              name: "PhierDL_1.0.0_universal.dmg",
+              browser_download_url:
+                "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_universal.dmg",
+            },
           ],
         }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -44,6 +54,9 @@ describe("fetchLatestRelease", () => {
       downloadUrl:
         "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_x64-setup.exe",
       assetName: "PhierDL_1.0.0_x64-setup.exe",
+      macDownloadUrl:
+        "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_universal.dmg",
+      macAssetName: "PhierDL_1.0.0_universal.dmg",
       companionZipUrl:
         "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/phierdl-browser-companion.zip",
       publishedAt: "2026-12-01T10:00:00Z",
@@ -51,7 +64,7 @@ describe("fetchLatestRelease", () => {
     });
   });
 
-  it("falls back to the release html_url when no Windows .exe or companion zip asset is attached", async () => {
+  it("falls back to the release html_url when no Windows .exe, macOS .dmg, or companion zip asset is attached", async () => {
     const mockFetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -68,6 +81,9 @@ describe("fetchLatestRelease", () => {
 
     expect(release.version).toBe("v1.0.1");
     expect(release.downloadUrl).toBe(
+      "https://github.com/naphiertech/PhierDL/releases/tag/v1.0.1",
+    );
+    expect(release.macDownloadUrl).toBe(
       "https://github.com/naphiertech/PhierDL/releases/tag/v1.0.1",
     );
     expect(release.companionZipUrl).toBe(
@@ -111,7 +127,7 @@ describe("fetchReleaseVersions", () => {
 
     const versions = await fetchReleaseVersions(mockFetch);
 
-    expect(versions).toEqual(["v1.2.6", "v1.2.5", "v1.2.4", "v1.2.3", "v1.2.2", "v1.2.1", "v1.2.0", "v1.1.0", "v1.0.0"]);
+    expect(versions).toEqual(["v1.2.7", "v1.2.6", "v1.2.5", "v1.2.4", "v1.2.3", "v1.2.2", "v1.2.1", "v1.2.0", "v1.1.0", "v1.0.0"]);
     expect(mergeSortedVersions(["v1.0.0", "1.2.0", "v1.1.0"])).toEqual([
       "v1.2.0",
       "v1.1.0",

@@ -10,7 +10,7 @@ Every release MUST bump the exact same SemVer (`X.Y.Z`, no `v` prefix in manifes
 2. `package.json` (`version`)
 3. `src-tauri/tauri.conf.json` (`version`)
 4. `extensions/browser/manifest.json` (`version`)
-5. `website/src/config/site.ts` (`fallbackRelease.version` as `vX.Y.Z` and `fallbackRelease.assetName` as `PhierDL_X.Y.Z_x64-setup.exe`)
+5. `website/src/config/site.ts` (`fallbackRelease.version` as `vX.Y.Z`, `fallbackRelease.assetName` as `PhierDL_X.Y.Z_x64-setup.exe`, and `fallbackRelease.macAssetName` as `PhierDL_X.Y.Z_universal.dmg`)
 
 `.github/workflows/release.yml` enforces manifest-to-tag parity and fails the build on any mismatch.
 
@@ -53,9 +53,11 @@ Update the matching feature spec under `.scratch/<slug>/spec.md` (with `Status:`
    git push origin vX.Y.Z
    ```
    or via GitHub UI **Actions -> Release Windows -> Run workflow** on `main` (which reads `version` from `src-tauri/tauri.conf.json` and creates tag `vX.Y.Z`).
-3. Confirm the published GitHub Release contains all 5 expected assets:
+3. Confirm the published GitHub Release contains all 8 expected assets:
    - `PhierDL_X.Y.Z_x64-setup.exe` + `.sig`
-   - `latest.json`
+   - `PhierDL_X.Y.Z_universal.dmg`
+   - `PhierDL.app.tar.gz` + `.sig`
+   - `latest.json` (with `windows-x86_64`, `windows-x86_64-nsis`, `darwin-aarch64`, `darwin-x86_64`, `darwin-aarch64-app`, `darwin-x86_64-app`)
    - `phierdl-browser-companion.zip`
    - `SHA256SUMS.txt`
 4. Sync local tags if triggered via `workflow_dispatch`:

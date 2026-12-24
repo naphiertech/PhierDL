@@ -22,6 +22,9 @@ const TEST_RELEASE: ReleaseInfo = {
   downloadUrl:
     "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_x64-setup.exe",
   assetName: "PhierDL_1.0.0_x64-setup.exe",
+  macDownloadUrl:
+    "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/PhierDL_1.0.0_universal.dmg",
+  macAssetName: "PhierDL_1.0.0_universal.dmg",
   companionZipUrl:
     "https://github.com/naphiertech/PhierDL/releases/download/v1.0.0/phierdl-browser-companion.zip",
   publishedAt: "2026-12-01T10:00:00Z",
@@ -121,9 +124,17 @@ describe("LandingPageView", () => {
       expect(link).toHaveAttribute("href", TEST_RELEASE.downloadUrl);
     }
 
+    const macDownloadLinks = screen.getAllByRole("link", {
+      name: /download for macos/i,
+    });
+    expect(macDownloadLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of macDownloadLinks) {
+      expect(link).toHaveAttribute("href", TEST_RELEASE.macDownloadUrl);
+    }
+
     expect(screen.getAllByText(/v1\.0\.0/i).length).toBeGreaterThanOrEqual(1);
     expect(
-      screen.getAllByText(/macOS & Linux builds planned/i).length,
+      screen.getAllByText(/Linux builds planned/i).length,
     ).toBeGreaterThanOrEqual(1);
 
     // Browser Companion onboarding section & direct companion zip link

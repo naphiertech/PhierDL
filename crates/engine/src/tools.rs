@@ -236,6 +236,12 @@ const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const YT_DLP_LATEST_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest";
 const DENO_LATEST_URL: &str = "https://github.com/denoland/deno/releases/latest";
 const FFMPEG_LATEST_VERSION_URL: &str = "https://www.gyan.dev/ffmpeg/builds/release-version";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const FFMPEG_MACOS_DOWNLOAD_URL: &str =
+    "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const FFMPEG_MACOS_DOWNLOAD_URL: &str =
+    "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip";
 
 /// Extracts a release version tag from a redirected GitHub `/releases/tag/<tag>` URL.
 pub fn parse_release_tag_from_url(url: &str) -> Option<String> {
@@ -244,6 +250,24 @@ pub fn parse_release_tag_from_url(url: &str) -> Option<String> {
     let tag = rest.split(['?', '#', '/']).next()?.trim();
     let stripped = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
     (!stripped.is_empty()).then(|| stripped.to_string())
+}
+
+/// Extracts the FFmpeg release version from a redirected Martin Riedl macOS download URL
+/// (e.g. `https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip` -> `"9.1"`).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_martin_riedl_ffmpeg_version(url: &str) -> Option<String> {
+    let path_only = url.split(['?', '#']).next()?;
+    let trimmed = path_only.strip_suffix("/ffmpeg.zip")?;
+    let segment = trimmed.rsplit('/').next()?;
+    let (_, version) = segment.rsplit_once('_')?;
+    let ver = version.trim();
+    let valid = !ver.is_empty()
+        && ver.len() <= 40
+        && ver.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && ver
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    valid.then(|| ver.to_string())
 }
 
 /// Extracts leading dot-separated numeric version components (e.g. `"9.1-essentials"` -> `[9, 1]`).
@@ -299,6 +323,19 @@ async fn fetch_github_latest_tag(client: &Client, url: &str) -> Option<String> {
 }
 
 async fn fetch_ffmpeg_latest_version(client: &Client) -> Option<String> {
+    #[cfg(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        if let Ok(resp) = client
+            .head(FFMPEG_MACOS_DOWNLOAD_URL)
+            .timeout(UPDATE_CHECK_TIMEOUT)
+            .send()
+            .await
+            && let Some(ver) = parse_martin_riedl_ffmpeg_version(resp.url().as_str())
+        {
+            return Some(ver);
+        }
+    }
+
     let resp = client
         .get(FFMPEG_LATEST_VERSION_URL)
         .timeout(UPDATE_CHECK_TIMEOUT)
@@ -427,10 +464,18 @@ fn default_download_url(tool: MediaToolKind) -> Result<&'static str, EngineError
             {
                 Ok("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip")
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")))]
+            {
+                Ok(FFMPEG_MACOS_DOWNLOAD_URL)
+            }
+            #[cfg(not(any(
+                target_os = "windows",
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(target_os = "macos", target_arch = "x86_64"),
+            )))]
             {
                 Err(EngineError::MediaTool(
-                    "automatic ffmpeg download is currently configured for Windows; install ffmpeg via your system package manager".to_string(),
+                    "automatic ffmpeg download is not configured for this platform; install ffmpeg via your system package manager".to_string(),
                 ))
             }
         }
@@ -853,7 +898,9 @@ fn read_u32_le(slice: &[u8], offset: usize) -> Result<u32, EngineError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_tool_update_available, parse_release_tag_from_url};
+    use super::{
+        is_tool_update_available, parse_martin_riedl_ffmpeg_version, parse_release_tag_from_url,
+    };
 
     #[test]
     fn parses_github_release_tags_from_redirect_urls() {
@@ -866,6 +913,28 @@ mod tests {
             Some("2.9.9".to_string())
         );
         assert_eq!(parse_release_tag_from_url("https://github.com/yt-dlp/yt-dlp/releases"), None);
+    }
+
+    #[test]
+    fn parses_martin_riedl_macos_ffmpeg_versions() {
+        assert_eq!(
+            parse_martin_riedl_ffmpeg_version(
+                "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip"
+            ),
+            Some("9.1".to_string())
+        );
+        assert_eq!(
+            parse_martin_riedl_ffmpeg_version(
+                "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_8.0.1/ffmpeg.zip?v=1"
+            ),
+            Some("8.0.1".to_string())
+        );
+        assert_eq!(
+            parse_martin_riedl_ffmpeg_version(
+                "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip"
+            ),
+            None
+        );
     }
 
     #[test]

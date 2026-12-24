@@ -37,11 +37,11 @@ export function Footer({ release }: FooterProps) {
               Own your downloads.
             </h2>
             <p className="mt-3 text-[16px] text-[var(--color-body)]">
-              Windows installer (.exe) with automatic updates. Free and open
-              source.
+              Windows (.exe) and macOS Universal (.dmg) installers with
+              automatic updates. Free and open source.
             </p>
 
-            <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
+            <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row sm:flex-wrap">
               <a
                 href={release.downloadUrl}
                 target="_blank"
@@ -54,6 +54,20 @@ export function Footer({ release }: FooterProps) {
                   aria-hidden="true"
                 />
                 <span>Download for Windows</span>
+              </a>
+
+              <a
+                href={release.macDownloadUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="phier-press inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border border-black/[0.08] bg-white px-6 text-[14px] font-medium text-[var(--color-ink)] hover:bg-[#fafafa] sm:w-auto"
+              >
+                <ArrowDownToLine
+                  size={16}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>Download for macOS</span>
               </a>
 
               <a

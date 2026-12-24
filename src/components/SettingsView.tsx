@@ -80,6 +80,10 @@ interface SettingsViewProps {
   onNotify?: (message: string, tone?: "success" | "info" | "error") => void;
 }
 
+const IS_MACOS =
+  typeof navigator !== "undefined" &&
+  /mac/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
+
 const INPUT_CLASS =
   "h-9 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-surface)] px-3 text-[13px] text-[var(--color-ink)] placeholder:text-[var(--color-faint)]";
 const GHOST_BTN =
@@ -174,7 +178,7 @@ export function SettingsView({
   settings,
   categories,
   mediaTools,
-  appVersion = "1.2.6",
+  appVersion = "1.2.7",
   availableUpdate = null,
   checkingUpdate = false,
   installingUpdate = false,
@@ -858,7 +862,11 @@ export function SettingsView({
           >
             <SettingRow
               label="Theme mode"
-              description="Switch between light, dark, or match your Windows theme."
+              description={
+                IS_MACOS
+                  ? "Switch between light, dark, or match your macOS appearance."
+                  : "Switch between light, dark, or match your Windows theme."
+              }
             >
               <div
                 role="radiogroup"
@@ -994,7 +1002,11 @@ export function SettingsView({
               </h2>
               <div className="divide-y divide-[var(--color-hairline)] border-t border-[var(--color-hairline)]">
                 <CheckboxRow
-                  label="Launch PhierDL on Windows startup (starts in system tray)"
+                  label={
+                    IS_MACOS
+                      ? "Launch PhierDL on macOS login (starts in menu bar)"
+                      : "Launch PhierDL on Windows startup (starts in system tray)"
+                  }
                   checked={settings.launchOnStartup}
                   onChange={(checked) =>
                     void commitDesktopPatch({ launchOnStartup: checked })
@@ -1002,7 +1014,11 @@ export function SettingsView({
                 />
 
                 <CheckboxRow
-                  label="Minimize to system tray when closing window"
+                  label={
+                    IS_MACOS
+                      ? "Keep running in menu bar when closing window"
+                      : "Minimize to system tray when closing window"
+                  }
                   checked={settings.closeToTray}
                   onChange={(checked) =>
                     void commitDesktopPatch({ closeToTray: checked })
@@ -1010,8 +1026,16 @@ export function SettingsView({
                 />
 
                 <CheckboxRow
-                  label="Release UI memory when minimized to tray"
-                  description="Tears down WebView2 while idle (~159 MB down to ~7 MB) and recreates the window on demand. Downloads, browser handoffs, and notifications stay active."
+                  label={
+                    IS_MACOS
+                      ? "Release UI memory when closed to menu bar"
+                      : "Release UI memory when minimized to tray"
+                  }
+                  description={
+                    IS_MACOS
+                      ? "Tears down WKWebView while idle and recreates the window on demand. Downloads, browser handoffs, and notifications stay active."
+                      : "Tears down WebView2 while idle (~159 MB down to ~7 MB) and recreates the window on demand. Downloads, browser handoffs, and notifications stay active."
+                  }
                   checked={settings.trayReleaseWebview ?? true}
                   disabled={!settings.closeToTray}
                   onChange={(checked) =>
@@ -1314,7 +1338,7 @@ export function SettingsView({
               </form>
             </SettingRow>
 
-            {onRegisterTorrentAssociations ? (
+            {onRegisterTorrentAssociations && !IS_MACOS ? (
               <SettingRow
                 label="Windows file associations"
                 description="Register PhierDL as a handler for magnet: links and .torrent files."

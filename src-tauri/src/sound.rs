@@ -142,11 +142,35 @@ fn play_chime_serialized(data_dir: &Path, kind: ChimeKind) -> Result<(), String>
         res
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let res = play_wav_macos(&wav_path);
+        *guard = Some((kind, Instant::now()));
+        res
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = wav_path;
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn play_wav_macos(wav_path: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/afplay")
+        .arg("-v")
+        .arg("0.6")
+        .arg(wav_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|err| format!("failed to launch afplay: {err}"))?;
+    if !status.success() {
+        return Err(format!("afplay exited with status {status}"));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

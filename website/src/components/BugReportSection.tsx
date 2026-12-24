@@ -338,8 +338,8 @@ export function BugReportSection({
             Report a bug.
           </h2>
           <p className="mt-3 text-[15px] leading-[1.55] text-[var(--color-body)]">
-            Hit an issue on Windows? Send a structured report straight to the
-            public tracker — no GitHub account required.
+            Hit an issue on Windows or macOS? Send a structured report straight
+            to the public tracker — no GitHub account required.
           </p>
           <p className="mt-4 text-[12px] leading-[1.55] text-[var(--color-mute)]">
             Reports become public GitHub Issues. Never paste passwords, cookies,
@@ -499,7 +499,7 @@ export function BugReportSection({
                       htmlFor={`${baseId}-windows`}
                       className="mb-1.5 block text-[13px] font-medium text-[var(--color-ink)]"
                     >
-                      Windows version
+                      Operating system
                     </label>
                     <select
                       id={`${baseId}-windows`}

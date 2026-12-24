@@ -48,6 +48,28 @@ where
     out
 }
 
+/// Converts macOS/OS URL open events (`magnet:` URIs and `file://.../*.torrent` URLs) into
+/// [`TorrentCliTarget`] values so they flow through the same import pipeline as CLI arguments.
+pub fn extract_torrent_open_urls(urls: &[url::Url]) -> Vec<TorrentCliTarget> {
+    let mut out = Vec::new();
+    for url in urls {
+        if url.scheme().eq_ignore_ascii_case("magnet") {
+            out.push(TorrentCliTarget::Magnet(url.as_str().to_string()));
+            continue;
+        }
+        if url.scheme().eq_ignore_ascii_case("file")
+            && let Ok(path) = url.to_file_path()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+        {
+            out.push(TorrentCliTarget::TorrentFile(path));
+        }
+    }
+    out
+}
+
 /// Converts a [`TorrentCliTarget`] into a frontend-ready [`TorrentOpenPayload`].
 pub fn load_target_payload(target: &TorrentCliTarget) -> Result<TorrentOpenPayload, String> {
     match target {
@@ -307,5 +329,33 @@ mod tests {
         assert_eq!(payload.filename.as_deref(), Some("demo.torrent"));
         assert!(payload.torrent_bytes_b64.is_some());
         assert!(payload.url.is_none());
+    }
+
+    #[test]
+    fn extracts_magnet_and_file_torrent_urls_from_os_open_events() {
+        let dir = tempfile::TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let torrent_path = dir.path().join("My Release.torrent");
+        let text_path = dir.path().join("notes.txt");
+        let torrent_url =
+            url::Url::from_file_path(&torrent_path).unwrap_or_else(|()| panic!("torrent url"));
+        let text_url = url::Url::from_file_path(&text_path).unwrap_or_else(|()| panic!("text url"));
+        let magnet_url = url::Url::parse(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu",
+        )
+        .unwrap_or_else(|e| panic!("magnet url: {e}"));
+        let https_url =
+            url::Url::parse("https://example.com/file.torrent").unwrap_or_else(|e| panic!("{e}"));
+
+        let targets = extract_torrent_open_urls(&[magnet_url, torrent_url, text_url, https_url]);
+        assert_eq!(
+            targets,
+            vec![
+                TorrentCliTarget::Magnet(
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu"
+                        .to_string()
+                ),
+                TorrentCliTarget::TorrentFile(torrent_path),
+            ]
+        );
     }
 }

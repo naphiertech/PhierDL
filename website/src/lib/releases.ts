@@ -5,6 +5,8 @@ export interface ReleaseInfo {
   version: string;
   downloadUrl: string;
   assetName: string;
+  macDownloadUrl: string;
+  macAssetName: string;
   companionZipUrl: string;
   publishedAt: string | null;
   isFallback: boolean;
@@ -91,6 +93,24 @@ function findPreferredWindowsAsset(
   return chosen ? { name: chosen.name, url: chosen.browser_download_url } : null;
 }
 
+function findPreferredMacAsset(
+  assets: readonly GitHubReleaseAsset[],
+): { name: string; url: string } | null {
+  const validDmgAssets = assets.filter(
+    (asset): asset is { name: string; browser_download_url: string } =>
+      typeof asset.name === "string" &&
+      asset.name.toLowerCase().endsWith(".dmg") &&
+      isSafeHttpsUrl(asset.browser_download_url),
+  );
+
+  // Prefer universal Apple Silicon + Intel DMG over single-arch DMGs.
+  const universalDmg = validDmgAssets.find((asset) =>
+    /universal\.dmg$/i.test(asset.name),
+  );
+  const chosen = universalDmg ?? validDmgAssets[0];
+  return chosen ? { name: chosen.name, url: chosen.browser_download_url } : null;
+}
+
 function findCompanionZipUrl(
   assets: readonly GitHubReleaseAsset[],
   fallbackUrl: string,
@@ -145,12 +165,17 @@ export async function fetchLatestRelease(
       ? data.html_url
       : SITE_CONFIG.github.releasesUrl;
     const exeAsset = findPreferredWindowsAsset(assets);
+    const macAsset = findPreferredMacAsset(assets);
     const companionZipUrl = findCompanionZipUrl(assets, releasePageUrl);
 
     return {
       version: data.tag_name.trim(),
       downloadUrl: exeAsset ? exeAsset.url : releasePageUrl,
       assetName: exeAsset ? exeAsset.name : SITE_CONFIG.fallbackRelease.assetName,
+      macDownloadUrl: macAsset ? macAsset.url : releasePageUrl,
+      macAssetName: macAsset
+        ? macAsset.name
+        : SITE_CONFIG.fallbackRelease.macAssetName,
       companionZipUrl,
       publishedAt:
         typeof data.published_at === "string" ? data.published_at : null,

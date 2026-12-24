@@ -84,6 +84,7 @@ struct NotificationClickPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 enum NotificationTarget {
     Download {
         id: String,
@@ -94,6 +95,7 @@ enum NotificationTarget {
     },
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl NotificationTarget {
     fn to_click_payload(&self) -> NotificationClickPayload {
         match self {
@@ -112,6 +114,7 @@ impl NotificationTarget {
 struct DesktopNotificationSpec {
     title: String,
     body: String,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     target: NotificationTarget,
 }
 
@@ -1120,6 +1123,26 @@ fn show_desktop_notification(app: &AppHandle, spec: DesktopNotificationSpec) {
     }
 }
 
+fn dispatch_torrent_targets(app: &AppHandle, targets: Vec<associations::TorrentCliTarget>) {
+    let has_window = app.get_webview_window("main").is_some();
+    for target in targets {
+        match associations::load_target_payload(&target) {
+            Ok(payload) => {
+                if has_window {
+                    if let Err(err) = app.emit("phierdl://torrent-open", &payload) {
+                        warn!("failed to emit torrent-open event: {err}");
+                    }
+                } else if let Some(state) = app.try_state::<AppState>()
+                    && let Ok(mut pending) = state.pending_torrent_opens.lock()
+                {
+                    pending.push(payload);
+                }
+            }
+            Err(err) => warn!("failed to load torrent target: {err}"),
+        }
+    }
+}
+
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -1141,23 +1164,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-        let has_window = app.get_webview_window("main").is_some();
-        for target in associations::extract_torrent_cli_targets(&args) {
-            match associations::load_target_payload(&target) {
-                Ok(payload) => {
-                    if has_window {
-                        if let Err(err) = app.emit("phierdl://torrent-open", &payload) {
-                            warn!("failed to emit single-instance torrent-open event: {err}");
-                        }
-                    } else if let Some(state) = app.try_state::<AppState>()
-                        && let Ok(mut pending) = state.pending_torrent_opens.lock()
-                    {
-                        pending.push(payload);
-                    }
-                }
-                Err(err) => warn!("failed to load single-instance torrent target: {err}"),
-            }
-        }
+        dispatch_torrent_targets(app, associations::extract_torrent_cli_targets(&args));
         show_main_window(app);
     }));
 
@@ -1180,6 +1187,7 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            #[cfg(target_os = "windows")]
             if let Err(err) = aumid::register_windows_aumid(&data_dir) {
                 warn!("failed to register Windows notification identity: {err}");
             }
@@ -1406,6 +1414,23 @@ pub fn run() {
     match app {
         Ok(app) => {
             app.run(|handle, event| match event {
+                #[cfg(target_os = "macos")]
+                RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } => {
+                    if !has_visible_windows {
+                        show_main_window(handle);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                RunEvent::Opened { urls } => {
+                    let targets = associations::extract_torrent_open_urls(&urls);
+                    if !targets.is_empty() {
+                        dispatch_torrent_targets(handle, targets);
+                        show_main_window(handle);
+                    }
+                }
                 RunEvent::ExitRequested { api, .. } => {
                     if let Some(state) = handle.try_state::<AppState>()
                         && !state.quitting.load(Ordering::SeqCst)
