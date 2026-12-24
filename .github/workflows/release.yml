@@ -74,32 +74,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-  verify-macos:
-    name: Verify Rust workspace (macOS)
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Ensure frontendDist directory exists for Tauri build script
-        run: mkdir -p dist
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Rust clippy & tests (macOS)
-        run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
-
   build-windows:
     name: Build Windows x64 NSIS installer
-    needs: [verify-windows, verify-macos]
+    needs: [verify-windows]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -171,9 +148,10 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS Universal (.dmg & updater .app.tar.gz)
-    needs: [verify-windows, verify-macos]
-    runs-on: macos-latest
+    name: Verify & build macOS Universal (.dmg & updater .app.tar.gz)
+    # Use pinned macos-15-intel to avoid GitHub Actions macOS arm64 pool starvation while still
+    # compiling both aarch64-apple-darwin and x86_64-apple-darwin into one Universal bundle.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -191,6 +169,7 @@ jobs:
       - name: Setup Rust stable (Apple Silicon + Intel targets)
         uses: dtolnay/rust-toolchain@stable
         with:
+          components: clippy
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
@@ -198,6 +177,14 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Ensure frontendDist directory exists for clippy/test
+        run: mkdir -p dist
+
+      - name: Rust clippy & tests (macOS)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
 
       - name: Build & sign macOS Universal bundle
         env:
@@ -248,7 +235,7 @@ jobs:
 
   publish-release:
     name: Publish unified GitHub Release & multi-platform updater manifest
-    needs: [build-windows, build-macos]
+    needs: [verify-windows, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
