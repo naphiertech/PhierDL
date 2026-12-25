@@ -1,7 +1,8 @@
-import { ArrowDownToLine, ArrowRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 
 import { AsciiHeroCanvas } from "@/components/AsciiHeroCanvas";
 import { LaptopPreview } from "@/components/laptop-preview";
+import { AppleIcon, WindowsIcon } from "@/components/PlatformIcons";
 import { RustHighlight } from "@/components/RustHighlight";
 import { SITE_CONFIG } from "@/config/site";
 import type { ReleaseInfo } from "@/lib/releases";
@@ -33,7 +34,7 @@ export function Hero({ release }: HeroProps) {
             rel="noreferrer"
             className="phier-press inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[var(--color-primary)] px-6 text-[14px] font-medium text-[var(--color-on-primary)] hover:opacity-90 sm:w-auto"
           >
-            <ArrowDownToLine size={16} strokeWidth={1.75} aria-hidden="true" />
+            <WindowsIcon size={14} />
             <span>Download for Windows</span>
           </a>
 
@@ -43,7 +44,7 @@ export function Hero({ release }: HeroProps) {
             rel="noreferrer"
             className="phier-press inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[#0070f3] px-6 text-[14px] font-medium text-white hover:bg-[#0060df] sm:w-auto"
           >
-            <ArrowDownToLine size={16} strokeWidth={1.75} aria-hidden="true" />
+            <AppleIcon size={16} className="-mt-0.5" />
             <span>Download for macOS</span>
           </a>
 
